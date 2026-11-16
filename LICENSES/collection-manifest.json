@@ -4,8 +4,8 @@
   "scope": "锁内组件原文＋明确版本/制品关联的原生组件通知；历史安装、官方发行包及标签来源分别注明，不代表最终制品权利放行",
   "redistribution_approved": false,
   "locks": {
-    "uv": "374fd029b896327c91c737ad5ee8ed1079b74449f0b5a064b55fde6066e7fb84",
-    "npm": "9f0db84464598e1e56d151509fda6cb15f3a55d0bb903ffdc4cb39f4bcaf5cb1"
+    "uv": "180b772c54f0b519228f6ce1a9032dc99c48e3dc8af728d38a12ddae3f01163f",
+    "npm": "962b074580dbc9e99e8e1006fc2104a292365c72dcf9b0ee3c477338d7cfd6b2"
   },
   "packages": [
     {

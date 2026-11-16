@@ -51,7 +51,7 @@
       "path": "LICENSES/collection-manifest.json",
       "category": "license-evidence",
       "license": "NOASSERTION",
-      "sha256": "70ceeca17a72509b9e82468ac0a33457c285d9a5d5feed6cc163aff7bffe4047",
+      "sha256": "d81b854c79f000f25b13880c23a378d17e9c376aa53684af81c6a3e6905a73c9",
       "size": 185671
     },
     {
@@ -5457,6 +5457,13 @@
       "license": "NOASSERTION",
       "sha256": "bac1d9a3b186969bebf834d2acd01858362b476d52010ef9423b5eb9b7dfa3f9",
       "size": 3642
+    },
+    {
+      "path": "tools/assemble_v5_delivery.py",
+      "category": "engineering",
+      "license": "NOASSERTION",
+      "sha256": "325ae7388200012a8af5a785b61d7ca2efbfd4323778a614a701485f2d1594d6",
+      "size": 4147
     },
     {
       "path": "tools/audit_public_source.py",
