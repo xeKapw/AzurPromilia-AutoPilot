@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Download, RefreshCw, PackageCheck } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { useHealth, useResourceSetup, useResourceSetupStart, useResourceSetupCancel } from '@/lib/queries'
+import { useAppRestart, useHealth, useResourceSetup, useResourceSetupStart, useResourceSetupCancel } from '@/lib/queries'
 
 const sourceLink = (value: string) => {
   try { const url = new URL(value); return url.protocol === 'https:' && !url.username && !url.password ? url.href : null } catch { return null }
@@ -19,6 +19,7 @@ export function ResourceSetupPanel() {
   const health = useHealth()
   const start = useResourceSetupStart()
   const cancel = useResourceSetupCancel()
+  const restart = useAppRestart()
   const [selection, setSelection] = useState<string[] | null>(null)
   const data = query.data
   const packages = data?.packages.filter((item) => item.kind === 'map') ?? []
@@ -26,7 +27,9 @@ export function ResourceSetupPanel() {
   const running = data?.status === 'running' || data?.status === 'cancelling'
   const locked = !data || data.readonly || data.busy || running || start.isPending
   const chosen = packages.filter((item) => selected.includes(item.id) && item.available && !item.installed)
-  const error = query.error ?? start.error ?? cancel.error
+  const error = query.error ?? start.error ?? cancel.error ?? restart.error
+  // 冻结 EXE 才提供自动重启；源码模式只保留手动重启提示。
+  const canRestart = data?.status === 'completed' && health.data?.build?.kind === 'frozen'
   return (
     <section aria-labelledby="resource-setup-heading" className="space-y-5">
       <header className="flex items-center justify-between gap-3">
@@ -82,7 +85,15 @@ export function ResourceSetupPanel() {
           <p className="text-xs text-muted-foreground">{data.progress.speed_bps != null && data.progress.speed_bps > 0 ? `${sizeText(data.progress.speed_bps)}/s` : '正在测量速度'}{remainingText(data.progress.eta_seconds) ? ` · 剩余${remainingText(data.progress.eta_seconds)}` : ''}{data.progress.tiles_cached ? ` · 复用 ${data.progress.tiles_cached} 块` : ''}</p>
         </div>}
         {data.error && <p role="alert" className="text-sm text-warning">{data.error}</p>}
-        {data.status === 'completed' && <p role="status" className="flex items-center gap-2 text-sm text-primary"><PackageCheck className="size-4" />所选地图已准备完成。请退出并重新打开软件后使用，不会自动开始巡航。</p>}
+        {data.status === 'completed' && <div role="status" className="space-y-2 text-sm text-primary">
+          <p className="flex items-center gap-2"><PackageCheck className="size-4" />所选地图已准备完成。请退出并重新打开软件后使用，不会自动开始巡航。</p>
+          {canRestart && <div className="flex flex-wrap items-center gap-3">
+            <Button size="sm" variant="outline" disabled={restart.isPending} onClick={() => restart.mutate()}>
+              <RefreshCw />{restart.isPending ? '正在重启…' : '重启软件'}
+            </Button>
+            <p className="text-xs text-muted-foreground">点击后将自动启动新实例并关闭当前窗口；如未自动退出，请手动关闭。</p>
+          </div>}
+        </div>}
         <div className="flex flex-wrap items-center gap-3">
           <Button disabled={locked || !chosen.length || data.catalog_status !== 'ready'} onClick={() => start.mutate(chosen.map((item) => item.id))}><Download />{data.status !== 'completed' && (data.progress.tiles_completed ?? 0) > 0 ? '继续下载' : '下载所选地图'}</Button>
           {running && <Button variant="outline" disabled={cancel.isPending || data.status === 'cancelling'} onClick={() => cancel.mutate()}>取消</Button>}

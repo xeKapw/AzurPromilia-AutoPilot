@@ -93,6 +93,50 @@ def _start_server(app, port: int):
     return server
 
 
+def _restart_shutdown(window, runtime, server, *, grace_seconds=0.5, deadline_seconds=3.0):
+    """重启的受控关闭；仅由 request_app_restart 在后台线程调用（用户显式重启才触发）。
+
+    新实例已由 Api.restart_app 先行启动。有原生窗口时直接销毁——用户主动重启，
+    无需再经 close_guard 的草稿确认——main() 的 finally 会停止 runtime/server 并让
+    进程自然退出；无窗口的 serve-only/浏览器工作台则在此显式停机。
+    超过时限仍未退出时以 os._exit(0) 兜底，避免新旧实例同时驻留。
+    """
+    try:
+        time.sleep(grace_seconds)  # 让 /api/app/restart 的响应先送达界面。
+        if window is not None:
+            try:
+                window.destroy()
+            except Exception:
+                pass
+        else:
+            try:
+                runtime.shutdown()
+            except Exception:
+                pass
+            try:
+                server.should_exit = True
+            except Exception:
+                pass
+        deadline = time.monotonic() + deadline_seconds
+        while time.monotonic() < deadline:
+            time.sleep(0.1)
+        os._exit(0)  # 兜底：受控关闭超时，强制结束当前进程。
+    except Exception:
+        os._exit(0)
+
+
+def request_app_restart(window_ref, runtime, server):
+    """构造 api.on_restart 钩子：仅由用户在界面显式点击“重启软件”触发。
+
+    与验收专用的 force_mock_test_close 同样直接销毁窗口，但本钩子只来自用户的
+    显式重启操作；在后台线程执行受控关闭，保证重启响应先送达前端。
+    """
+    def hook():
+        threading.Thread(target=_restart_shutdown, args=(window_ref.get('window'), runtime, server),
+                         name='kibo-app-restart', daemon=True).start()
+    return hook
+
+
 def main():
     args = _parse_args()
     # 无控制台 EXE 的标准流为 None；uvicorn 日志格式器仍需要 isatty 接口。
@@ -208,6 +252,9 @@ def main():
     app = create_app(runtime, root, token=token, readonly=readonly,
                      static_dir=None if args.dev else DIST, allow_resource_install=True)
     server = _start_server(app, port)
+    # 重启钩子：仅由用户在界面显式点击“重启软件”触发；窗口稍后创建，用引用占位延迟绑定。
+    window_ref = {'window': None}
+    app.state.api.on_restart = request_app_restart(window_ref, runtime, server)
     if args.real:
         from src.core.logger import configure_session_log
         try:
@@ -251,6 +298,7 @@ def main():
             import webview
             window = webview.create_window(TITLE, url, width=1440, height=900, min_size=(1100, 700),
                                            background_color='#0b0f14', frameless=True, easy_drag=False, shadow=True)
+            window_ref['window'] = window
             from skibo.desktop_chrome import DesktopChrome
             app.state.api.desktop_chrome = DesktopChrome(window)
             from skibo.desktop_close import DesktopCloseGuard

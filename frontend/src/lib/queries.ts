@@ -46,6 +46,11 @@ export const useWindowCommand = () => useMutation({ mutationKey: ['desktop-windo
 
 export const useOpenOutput = () => useMutation({ mutationFn: api.openOutput })
 
+/** 用户显式请求重启软件；仅冻结版后端会自动重启，源码模式返回手动重启提示。 */
+export function useAppRestart() {
+  return useMutation({ mutationKey: ['app-restart'], mutationFn: api.restartApp })
+}
+
 export const useMaps = () => useQuery({ queryKey: ['maps'], queryFn: api.maps, staleTime: Infinity })
 
 export function useMapReadiness(mid: string) {

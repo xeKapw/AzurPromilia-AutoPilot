@@ -11,6 +11,8 @@ from copy import deepcopy
 import json
 import math
 import os
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -69,6 +71,9 @@ DESKTOP_LAYERS = [
 ]
 RAINBOW = ['#ff91ce', '#c99bff', '#80b4ff', '#75e6fa', '#9cf1ce', '#ffe6a0']
 
+# 重启新实例不继承的构建/会话环境变量：令牌、构建信息与OCR模型目录由新进程自行确定。
+RESTART_STRIPPED_ENV = frozenset({'KIBO_TOKEN', 'KIBO_STAGE_ROOT', 'KIBO_BUILD_INFO', 'SKIBO_OCR_MODEL_DIR'})
+
 
 class Api:
     def __init__(self, runtime, root: Path, readonly: bool | None = None):
@@ -95,6 +100,7 @@ class Api:
         self.frontend_dir = None
         self._resource_setup = None
         self.resource_install_enabled = False
+        self.on_restart = None  # 桌面层注册的重启钩子；仅由用户显式点击“重启软件”触发。
 
     def _resource_busy(self):
         try:
@@ -1346,3 +1352,34 @@ class Api:
             return self.desktop_chrome.command(action)
         except Exception as exc:
             return {'ok': False, 'error': str(exc)}
+
+    def restart_app(self) -> dict:
+        """用户显式请求的重启：不写用户数据，仅冻结 EXE 支持自动重启。
+
+        流程：先以 DETACHED 方式启动冻结 EXE 自身（--data-root 指向当前数据根，
+        不继承令牌/构建/会话环境变量），成功后才调用桌面层注册的 on_restart 钩子
+        受控关闭当前进程；源码模式或无钩子宿主一律拒绝，只提示手动重启，不启动进程。
+        """
+        if not getattr(sys, 'frozen', False):
+            return {'ok': False, 'error': '当前以源码方式运行，请手动重启软件使新资源生效。'}
+        hook = getattr(self, 'on_restart', None)
+        if not callable(hook):
+            # 无桌面层宿主（如纯服务进程）不启动新实例，避免留下无人管理的进程。
+            return {'ok': False, 'error': '当前会话未注册自动重启，请手动退出并重新打开软件。'}
+        resource_setup = getattr(self, '_resource_setup', None)
+        if resource_setup is not None and resource_setup.status()['status'] in ('running', 'cancelling'):
+            return {'ok': False, 'error': '运行资源正在准备，请完成或取消后再重启'}
+        executable = Path(sys.executable).resolve()
+        env = {key: value for key, value in os.environ.items() if key not in RESTART_STRIPPED_ENV}
+        command = [str(executable), '--data-root', str(self.root)]
+        detached = {'creationflags': subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP} \
+            if os.name == 'nt' else {'start_new_session': True}
+        try:
+            subprocess.Popen(command, cwd=str(executable.parent), env=env, close_fds=True, **detached)
+        except OSError as exc:
+            return {'ok': False, 'error': f'重启进程启动失败：{exc}'}
+        try:
+            hook()  # 桌面层在后台线程受控关闭；先返回本响应，再销毁窗口。
+        except Exception as exc:
+            return {'ok': False, 'error': f'已启动新实例，但关闭当前软件失败：{exc}。请手动退出。'}
+        return {'ok': True, 'restarting': True, 'message': '已启动新实例，正在关闭当前软件。'}

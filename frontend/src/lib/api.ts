@@ -106,6 +106,7 @@ export const api = {
       (result) => result.data,
     ),
   openOutput: () => post<{ ok: boolean; readonly?: boolean }>('/api/native/open-output'),
+  restartApp: () => post<{ ok: boolean; restarting?: boolean; message?: string }>('/api/app/restart'),
   health: () => get<HealthStatus>('/api/health'),
   snapshot: () => get<{ snapshot: Snapshot }>('/api/snapshot').then((r) => r.snapshot),
   command: (command: EngineCommand) => {

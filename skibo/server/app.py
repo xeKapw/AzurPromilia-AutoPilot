@@ -437,6 +437,13 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
     def open_output():
         return _ok(api.open_output())
 
+    @app.post('/api/app/restart')
+    def restart_app():
+        # 用户显式重启：写保护由令牌/Host中间件承担，业务在 Api.restart_app，不写用户数据。
+        response = _ok(api.restart_app())
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
     # ── 外观 ────────────────────────────────────────────────
 
     @app.get('/api/appearance')
