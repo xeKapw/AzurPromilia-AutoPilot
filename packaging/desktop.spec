@@ -19,6 +19,8 @@ build_info = Path(os.environ['KIBO_BUILD_INFO']).resolve()
 if not build_info.is_file():
     raise RuntimeError('缺少实际构建身份，请用tools/build_desktop.py构建')
 datas += [(str(build_info), '.')]
+if (root / 'assets/brand/apap.ico').is_file():
+    datas += [(str(root / 'assets/brand/apap.ico'), 'assets/brand')]
 # 桌面后端仅使用 WebView2，不收 Android / CEF / Qt WebEngine 等多余宿主。
 datas += collect_data_files('webview', includes=['js/**/*.js', 'lib/**/*.dll'])
 datas += collect_data_files('pythonnet', includes=['runtime/*.dll', 'runtime/*.json'])

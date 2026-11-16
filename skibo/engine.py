@@ -58,6 +58,7 @@ class EngineRuntime:
         self._pending_starts = set()
         self._shutting_down = False
         self._boot_error: str | None = None
+        self._waiting_for_map: str | None = None
         self._boot_stage = '未启动'
         self._boot_started_at = None
         self._boot_timed_out = False
@@ -105,12 +106,24 @@ class EngineRuntime:
             self.stateChanged.emit(self.snapshot())
 
     def _boot_inner(self):
+        from skibo.live_setup import MapDownloadRequired, navigation_map
+        self._set_boot_stage('检查已安装地图底图…')
+        try:
+            world, _shape = navigation_map(self.root)
+        except MapDownloadRequired as exc:
+            # 正常的首次安装状态，不导入任务、不初始化OCR或游戏通道；下载后明确重启。
+            self._waiting_for_map = str(exc)
+            self._set_boot_stage('待下载地图：' + self._waiting_for_map)
+            self.stateChanged.emit(self.snapshot())
+            return
         self._set_boot_stage('导入扫描任务模块…')
         from src.tasks.onetime.special_kibo_scan_task import SpecialKiboScanTask
         from src.core.task_engine import TaskRunner
 
         self._set_boot_stage('构造扫描任务与配置…')
         task = SpecialKiboScanTask(data_root=self.root, ui_icons=False)
+        # 随包可有两图metadata但仅下载一图；首次默认值必须是有效底图，不能按名称误选。
+        task.default_config['地图'] = world.name
         task.after_init()
         self._set_boot_stage('加载本地OCR模型（尚未连接输入）…')
         ocr = task.ocr_engine
@@ -179,7 +192,7 @@ class EngineRuntime:
             if self._shutting_down:
                 raise RuntimeError('引擎已关闭，不能启动任务')
             if self.runner is None or self.task is None or self.simulate or getattr(self.task, 'metadata_only', False):
-                raise RuntimeError(self._boot_error or '真实任务尚未初始化完成，不能启动')
+                raise RuntimeError(self._boot_error or self._waiting_for_map or '真实任务尚未初始化完成，不能启动')
             if self._pending_starts or getattr(self.task, '_perception_preparing', False):
                 raise RuntimeError('任务正在准备启动，请等待完成或先停止')
             generation = self._start_generation
@@ -384,7 +397,7 @@ class EngineRuntime:
         if task is None:
             elapsed = max(0.0, time.monotonic() - self._boot_started_at) if self._boot_started_at is not None else 0.0
             thread = self._boot_thread
-            if thread is not None and not self._boot_error:
+            if thread is not None and not self._boot_error and not self._waiting_for_map:
                 if not thread.is_alive():
                     self._boot_error = '初始化线程已退出但未提供任务，请保留会话日志'
                 elif elapsed > 60:

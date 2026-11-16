@@ -134,49 +134,52 @@ def main():
         print(text, flush=True)
         notify_error(text, show_dialog=target is None)
         return 0 if report['ok'] else 1
+    if getattr(sys, 'frozen', False) and not args.preflight:
+        from skibo.builtin_resources import ensure_builtin_resources
+        try:
+            ensure_builtin_resources(root, ROOT)
+        except (ValueError, OSError) as exc:
+            notify_error(f'随包资源检查或部署失败，尚未启动引擎：{exc}', show_dialog=not args.serve_only)
+            return 1
     if args.ocr_model_dir:
         os.environ['SKIBO_OCR_MODEL_DIR'] = str(args.ocr_model_dir.expanduser().resolve())
     elif not os.environ.get('SKIBO_OCR_MODEL_DIR'):
         local_models = root / 'local-ocr'
         if all((local_models / value).is_file() for value in ('det/det.onnx', 'rec/rec.onnx', 'ppocrv5_dict.txt')):
             os.environ['SKIBO_OCR_MODEL_DIR'] = str(local_models)
-    if args.preflight or args.real:
+    # 自检仍是严格只读命令；真实入口的缺图状态交给引擎和UI，不能窗口前退出。
+    if args.preflight:
         from skibo.live_setup import inspect_setup
         report = inspect_setup(root, ROOT, model_dir=args.ocr_model_dir)
-        if args.preflight:
-            passed = report['offline_prerequisites_ok']
-            if args.probe_ocr and passed:
-                from skibo.live_setup import ocr_smoke
-                report['ocr_smoke'] = ocr_smoke(root, args.ocr_model_dir)
-                passed = bool(report['ocr_smoke']['ok'])
-            if args.probe_task and passed:
-                from skibo.live_setup import task_setup_smoke
-                try:
-                    report['task_smoke'] = task_setup_smoke(root)
-                except BaseException as exc:
-                    report['task_smoke'] = {'ok': False, 'error': f'{type(exc).__name__}: {exc}', 'no_game_io': True}
-                passed = bool(report['task_smoke']['ok'])
-            if args.probe_logging and passed:
-                from src.core.logger import session_logging_smoke
-                report['logging_smoke'] = session_logging_smoke()
-                passed = bool(report['logging_smoke']['ok'])
-            report['ok'] = passed
-            text = json.dumps(report, ensure_ascii=False, indent=2)
-            if args.preflight_output:
-                target = args.preflight_output.resolve()
-                if not target.is_relative_to(root):
-                    raise SystemExit('自检报告只能新建在指定测试data-root内。')
-                with target.open('x', encoding='utf-8') as handle:
-                    handle.write(text + '\n')
-            print(text)
-            if not passed and not args.preflight_output:
-                failed = '\n'.join(row['key'] + '：' + row['detail'] for row in report['checks'] if not row['ok'])
-                notify_error('启动自检未通过：\n' + (failed or '合成推理或任务构造失败，请查看自检报告。'), show_dialog=not args.serve_only)
-            return 0 if passed else 1
-        if not report['offline_prerequisites_ok']:
+        passed = report['offline_prerequisites_ok']
+        if args.probe_ocr and passed:
+            from skibo.live_setup import ocr_smoke
+            report['ocr_smoke'] = ocr_smoke(root, args.ocr_model_dir)
+            passed = bool(report['ocr_smoke']['ok'])
+        if args.probe_task and passed:
+            from skibo.live_setup import task_setup_smoke
+            try:
+                report['task_smoke'] = task_setup_smoke(root)
+            except BaseException as exc:
+                report['task_smoke'] = {'ok': False, 'error': f'{type(exc).__name__}: {exc}', 'no_game_io': True}
+            passed = bool(report['task_smoke']['ok'])
+        if args.probe_logging and passed:
+            from src.core.logger import session_logging_smoke
+            report['logging_smoke'] = session_logging_smoke()
+            passed = bool(report['logging_smoke']['ok'])
+        report['ok'] = passed
+        text = json.dumps(report, ensure_ascii=False, indent=2)
+        if args.preflight_output:
+            target = args.preflight_output.resolve()
+            if not target.is_relative_to(root):
+                raise SystemExit('自检报告只能新建在指定测试data-root内。')
+            with target.open('x', encoding='utf-8') as handle:
+                handle.write(text + '\n')
+        print(text)
+        if not passed and not args.preflight_output:
             failed = '\n'.join(row['key'] + '：' + row['detail'] for row in report['checks'] if not row['ok'])
-            notify_error('真实运行前置条件未通过：\n' + failed, show_dialog=not args.serve_only)
-            return 1
+            notify_error('启动自检未通过：\n' + (failed or '合成推理或任务构造失败，请查看自检报告。'), show_dialog=not args.serve_only)
+        return 0 if passed else 1
     os.chdir(root)
     if args.real and not is_admin():
         notify_error('真实引擎需要管理员权限。请显式使用管理员入口并添加 --real；默认入口始终为无游戏输入的演示模式。')

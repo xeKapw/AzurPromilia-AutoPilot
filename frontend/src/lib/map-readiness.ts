@@ -23,8 +23,8 @@ export function mapReadinessText(status: MapReadinessStatus) {
   return {
     loading: '正在读取地图目录…',
     error: '地图目录读取失败，请重试。',
-    empty: '还没有可用地图，请通过左上角地图管理导入或重新扫描。',
-    unavailable: '当前地图已不可用，正在等待有效地图选择。',
+    empty: '还没有可用地图。请先下载至少一张地图，完成后重启软件；已有本地地图也可通过地图管理导入。',
+    unavailable: '当前地图不可用。请下载所需地图后重启，或通过地图管理选择已安装的地图。',
     ready: '',
   }[status]
 }

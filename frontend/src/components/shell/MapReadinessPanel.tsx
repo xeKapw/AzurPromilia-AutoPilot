@@ -33,7 +33,7 @@ export function MapReadinessPanel({
       <Button variant="outline" size="sm" className="mt-3" onClick={async () => {
         await useUi.getState().setPage('settings')
         if (useUi.getState().page === 'settings') useUi.getState().setSettingsSection('resources')
-      }}>准备运行资源</Button>
+      }}>下载地图</Button>
       {children}
     </Panel>
   )

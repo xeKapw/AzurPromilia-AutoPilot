@@ -1,5 +1,6 @@
 """资源准备只在临时目录，禁止网络和真实游戏输入。"""
 import hashlib
+import io
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -118,6 +119,48 @@ class ResourceSetupTests(unittest.TestCase):
         self.assertEqual(restarted.status()['status'],'completed')
         self.assertTrue(restarted.status()['packages'][0]['installed'])
         self.assertEqual((self.root/'assets/map/fixture.json').read_bytes(),self.raw)
+
+    def test_explicit_file_kind_preserves_legacy_bundled_contract(self):
+        self.catalog['packages'][0]['files'][0]['kind']='file';self.write_catalog()
+        service=self.service(readonly=False)
+        self.assertEqual(service.local_package_ids(),['map'])
+        with patch('urllib.request.OpenerDirector.open',side_effect=AssertionError('no network')):
+            service.start(['map']);service._thread.join(5.)
+        result=service.status()
+        self.assertEqual(result['status'],'completed')
+        self.assertEqual(result['progress']['bytes'],len(self.raw))
+        self.assertEqual(result['progress']['total'],len(self.raw))
+        self.assertEqual(result['progress']['packages']['map']['bytes'],len(self.raw))
+
+    def test_legacy_remote_file_entry_still_uses_verified_https_source(self):
+        entry=self.catalog['packages'][0]['files'][0]
+        del entry['bundled_path']
+        entry['url']='https://files.example/map.json'
+        self.catalog['download_hosts']=['files.example'];self.write_catalog()
+        service=self.service(readonly=False)
+        response=io.BytesIO(self.raw)
+        response.geturl=lambda:entry['url']
+        with patch('socket.getaddrinfo',return_value=[(2,1,6,'',('8.8.8.8',443))]), \
+                patch('urllib.request.OpenerDirector.open',return_value=response) as opened:
+            service.start(['map']);service._thread.join(5.)
+        self.assertEqual(service.status()['status'],'completed')
+        self.assertEqual((self.root/entry['path']).read_bytes(),self.raw)
+        opened.assert_called_once()
+        self.assertEqual(opened.call_args.args[0].full_url,entry['url'])
+        self.assertEqual(opened.call_args.kwargs['timeout'],15)
+
+    def test_unknown_file_kind_and_implicit_recipe_rejected(self):
+        entry=self.catalog['packages'][0]['files'][0]
+        entry['kind']='other';self.write_catalog()
+        self.assertEqual(self.service().status()['catalog_status'],'invalid')
+        del entry['kind'];entry['tiles']={};self.write_catalog()
+        self.assertEqual(self.service().status()['catalog_status'],'invalid')
+
+    def test_malformed_catalog_shapes_fail_closed(self):
+        for raw in ([],dict(schema=1,packages=[None]),dict(schema=1,packages=[dict(
+                id='map',version='v1',kind='map',files=[None])])):
+            self.catalog=raw;self.write_catalog()
+            self.assertEqual(self.service().status()['catalog_status'],'invalid')
 
     def test_https_host_and_private_address_checks(self):
         service=self.service()

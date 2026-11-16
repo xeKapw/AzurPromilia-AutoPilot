@@ -77,6 +77,12 @@ class EngineBootContracts(unittest.TestCase):
         directory=root/'assets/map';directory.mkdir(parents=True)
         Image.new('RGB',(8,8),(1,2,3)).save(directory/'special_kibo_core8_source.png')
         Image.new('L',(12,14),255).save(directory/'bigmap_arrow_south_mask.png')
+        (directory/'island.json').write_text(json.dumps({'name':'中文地图','base_image':'中文底图.png',
+            'boundary':[[0,0],[10,0],[10,10],[0,10]]}),encoding='utf-8')
+        Image.new('RGB',(12,14),(23,61,89)).save(directory/'中文底图.png')
+        # 另一张地图仅随包metadata，未下载不能阻塞单地图任务自检。
+        (directory/'other.json').write_text(json.dumps({'name':'未下载地图','base_image':'missing.png',
+            'boundary':[[0,0],[10,0],[10,10],[0,10]]}),encoding='utf-8')
         result=task_setup_smoke(root)
         self.assertTrue(result['ok'])
         self.assertEqual(path.read_bytes(),before)

@@ -3,16 +3,18 @@ from __future__ import annotations
 
 from copy import deepcopy
 import hashlib
-import ipaddress
+import io
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
-import socket
 import threading
 from urllib.parse import urlsplit
 from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler, Request
+
+from skibo.map_download import assemble, validate_recipe, valid_digest
+from skibo.resource_https import PublicDNS, PinnedHTTPSHandler
 
 MAX_BYTES = 1024 * 1024 * 1024
 IDENTITY = re.compile(r'^[a-z0-9][a-z0-9._-]{0,63}$')
@@ -52,6 +54,7 @@ class ResourceSetup:
         self._verified_files = {}
         self._packages, self._hosts = [], set()
         self._catalog_state, self._hint = 'configuration_required', '尚未配置可下载资源。可先通过地图管理导入本地地图。'
+        self._dns=PublicDNS(())
         self._load()
 
     def _load(self):
@@ -60,44 +63,60 @@ class ResourceSetup:
             if not path.exists():return
             if path.stat().st_size>1_000_000:raise ValueError('资源清单超限')
             raw=json.loads(path.read_text(encoding='utf-8'))
-            if raw.get('schema')!=1 or not isinstance(raw.get('packages'),list) or len(raw['packages'])>16:raise ValueError('资源清单格式无效')
+            if not isinstance(raw,dict) or raw.get('schema')!=1 or not isinstance(raw.get('packages'),list) or len(raw['packages'])>16:raise ValueError('资源清单格式无效')
             hosts=raw.get('download_hosts',[])
             if not isinstance(hosts,list) or any(not isinstance(h,str) or not re.fullmatch(r'[a-z0-9.-]+',h) or h in ('localhost',) for h in hosts):raise ValueError('资源下载域名无效')
             self._hosts=set(hosts)
+            self._dns=PublicDNS(hosts)
             ids, destinations=set(),set()
             for package in raw['packages']:
                 item=deepcopy(package)
+                if not isinstance(item,dict):raise ValueError('资源包身份无效')
                 if not IDENTITY.fullmatch(item.get('id','')) or item['id'] in ids or not IDENTITY.fullmatch(item.get('version','')):raise ValueError('资源包身份无效')
                 if item.get('kind') not in ('map','ocr','icons','templates') or not isinstance(item.get('files'),list) or not 1<=len(item['files'])<=512:raise ValueError('资源包内容无效')
                 ids.add(item['id'])
                 for entry in item['files']:
+                    if not isinstance(entry,dict):raise ValueError('资源文件条目无效')
                     relative=entry.get('path','')
                     safe_path(self.root,relative)
                     if not install_path(relative) or relative.casefold() in destinations:raise ValueError('资源目标重复或不允许')
                     destinations.add(relative.casefold())
-                    if type(entry.get('size')) is not int or not 0<entry['size']<=MAX_BYTES or not re.fullmatch('[a-f0-9]{64}',entry.get('sha256','')):raise ValueError('资源大小或校验值无效')
-                    if bool(entry.get('url')) == bool(entry.get('bundled_path')):raise ValueError('资源需声明唯一来源')
-                    if entry.get('url'):self._url(entry['url'],resolve=False)
-                    else:
-                        if not entry['bundled_path'].startswith('resources/bundles/'):raise ValueError('内置资源来源无效')
-                        safe_path(self.resources,entry['bundled_path'])
+                    if type(entry.get('size')) is not int or not 0<entry['size']<=MAX_BYTES or not valid_digest(entry.get('sha256')):raise ValueError('资源大小或校验值无效')
+                    kind=entry.get('kind','file')
+                    if kind=='tile_recipe':
+                        if (item['kind']!='map' or not relative.startswith('assets/map/') or not relative.endswith('.png')
+                                or 'url' in entry or 'bundled_path' in entry):raise ValueError('地图瓦片输出或来源无效')
+                        validate_recipe(entry,validate_url=lambda url:self._url(url,resolve=False),max_bytes=MAX_BYTES)
+                    elif kind=='file':
+                        if 'tiles' in entry or bool(entry.get('url')) == bool(entry.get('bundled_path')):raise ValueError('资源需声明唯一来源')
+                        if entry.get('url'):self._url(entry['url'],resolve=False)
+                        else:
+                            if not isinstance(entry['bundled_path'],str) or not entry['bundled_path'].startswith('resources/bundles/'):raise ValueError('内置资源来源无效')
+                            safe_path(self.resources,entry['bundled_path'])
+                    else:raise ValueError('资源文件类型无效')
                 item['size']=sum(f['size'] for f in item['files'])
+                item['download_size']=sum(self._source_size(f) for f in item['files'])
                 self._packages.append(item)
-            if sum(p['size'] for p in self._packages)>MAX_BYTES:raise ValueError('资源总大小超限')
+            if (sum(p['size'] for p in self._packages)>MAX_BYTES
+                    or sum(p['download_size'] for p in self._packages)>MAX_BYTES):raise ValueError('资源总大小超限')
             if self._packages:self._catalog_state,self._hint='ready','选择所需资源后准备；完成后请重启软件，程序不会自动开始巡航。'
         except (OSError,ValueError,TypeError,KeyError):
             self._packages=[]
+            self._hosts=set()
+            self._dns=PublicDNS(())
             self._catalog_state,self._hint='invalid','资源清单校验失败，请使用完整的安装目录。'
 
+    @staticmethod
+    def _source_size(entry):
+        return sum(tile['size'] for tile in entry['tiles']['files']) if entry.get('kind')=='tile_recipe' else entry['size']
+
     def _url(self,url,*,resolve=True):
+        if not isinstance(url,str):raise ValueError('资源下载地址无效')
         p=urlsplit(url)
         if (any(ord(char)<=32 for char in url) or '\\' in url or p.scheme!='https'
                 or p.hostname not in self._hosts or p.username or p.password or p.port not in (None,443) or p.fragment):
             raise ValueError('资源下载地址不在可信清单内')
-        if resolve:
-            addresses=socket.getaddrinfo(p.hostname,443,type=socket.SOCK_STREAM)
-            if not addresses or any(not ipaddress.ip_address(row[4][0]).is_global for row in addresses):
-                raise ValueError('资源地址不能指向本机或内网')
+        if resolve:self._dns.resolve(p.hostname)
         return url
 
     @staticmethod
@@ -127,7 +146,7 @@ class ResourceSetup:
             packages=[]
             for item in self._packages:
                 installed=all(self._known_installed(safe_path(self.root,f['path']),f) for f in item['files'])
-                available=all(bool(f.get('url')) or safe_path(self.resources,f['bundled_path']).is_file() for f in item['files'])
+                available=all(f.get('kind')=='tile_recipe' or bool(f.get('url')) or safe_path(self.resources,f['bundled_path']).is_file() for f in item['files'])
                 packages.append({**{key:item.get(key,'') for key in ('id','label','version','kind','source_url','license_note')},
                     'required':bool(item.get('required')), 'installed':installed,'available':available,'size':item['size'],
                     'reason':'' if available else '安装目录中缺少对应资源，且没有可用下载项。'})
@@ -152,12 +171,49 @@ class ResourceSetup:
             if len(selected)!=len(package_ids):raise ValueError('选择的资源不在当前清单中')
             # 已有资源完整性由工作器校验，不让大文件hash占用API/取消锁。
             self._state,self._error='running',''
-            self._progress=dict(bytes=0,total=sum(p['size'] for p in selected),
-                packages={p['id']:dict(bytes=0,total=p['size'],status='waiting') for p in selected})
+            self._progress=dict(bytes=0,total=sum(p['download_size'] for p in selected),
+                packages={p['id']:dict(bytes=0,total=p['download_size'],status='waiting') for p in selected})
             self._cancel.clear()
             self._thread=threading.Thread(target=self._run,args=(selected,),name='resource-setup',daemon=True)
             self._thread.start()
         return self.status()
+
+    def _check_cancel(self):
+        if self._cancel.is_set() or self.is_busy():raise InterruptedError('资源准备已取消')
+
+    def _advance(self,package_id,count):
+        with self._lock:
+            self._progress['bytes']+=count
+            self._progress['packages'][package_id]['bytes']+=count
+
+    def _phase(self,package_id,value):
+        with self._lock:
+            self._progress['phase']=value
+            self._progress['packages'][package_id]['phase']=value
+
+    def _copy_source(self,opener,entry,writer,package_id):
+        """文件和瓦片共用URL/DNS/跳转校验及有界读取；不放宽代理策略。"""
+        self._check_cancel()
+        source=(safe_path(self.resources,entry['bundled_path']).open('rb') if entry.get('bundled_path')
+            else opener.open(Request(self._url(entry['url']),headers={'User-Agent':'APAP-resource-setup/1'}),timeout=15))
+        count=0;digest=hashlib.sha256()
+        with source:
+            if entry.get('url'):self._url(source.geturl())
+            while True:
+                self._check_cancel()
+                chunk=source.read(min(128*1024,entry['size']-count+1))
+                if not chunk:break
+                count+=len(chunk)
+                if count>entry['size']:raise ValueError('资源大小超过清单')
+                writer.write(chunk);digest.update(chunk)
+                self._advance(package_id,len(chunk))
+        if count!=entry['size'] or digest.hexdigest()!=entry['sha256']:raise ValueError('资源大小或SHA256校验不符')
+        self._check_cancel()
+
+    def _fetch_tile(self,opener,tile,package_id):
+        with io.BytesIO() as writer:
+            self._copy_source(opener,tile,writer,package_id)
+            return writer.getvalue()
 
     def _run(self,packages):
         stage=None
@@ -172,49 +228,45 @@ class ResourceSetup:
                 def redirect_request(self,req,fp,code,msg,headers,newurl):
                     outer._url(newurl)
                     return super().redirect_request(req,fp,code,msg,headers,newurl)
-            opener=build_opener(ProxyHandler({}),Redirects())
+            opener=build_opener(ProxyHandler({}),Redirects(),PinnedHTTPSHandler(self._dns,self._url))
             for package in packages:
                 with self._lock:self._progress['packages'][package['id']]['status']='running'
                 for index,entry in enumerate(package['files']):
-                    if self._cancel.is_set() or self.is_busy():raise InterruptedError('资源准备已取消')
+                    self._check_cancel()
                     with self._lock:self._progress.update(package_id=package['id'],file=entry['path'])
                     destination=safe_path(self.root,entry['path'])
                     if destination.exists():
+                        self._phase(package['id'],'verifying')
                         if not self._matches(destination,entry):raise ValueError('已存在不同版本的资源；原文件保持不变，请使用新的数据目录。')
-                        with self._lock:
-                            self._progress['bytes']+=entry['size']
-                            self._progress['packages'][package['id']]['bytes']+=entry['size']
-                            self._verified_files[str(destination)]=(self._identity(destination),entry['sha256'])
+                        self._advance(package['id'],self._source_size(entry))
+                        with self._lock:self._verified_files[str(destination)]=(self._identity(destination),entry['sha256'])
                         continue
                     temporary=stage/(package['id']+'-'+str(index))
-                    source=(safe_path(self.resources,entry['bundled_path']).open('rb') if entry.get('bundled_path')
-                        else opener.open(Request(self._url(entry['url']),headers={'User-Agent':'APAP-resource-setup/1'}),timeout=15))
-                    count=0;digest=hashlib.sha256()
-                    with source,temporary.open('xb') as writer:
-                        while True:
-                            if self._cancel.is_set() or self.is_busy():raise InterruptedError('资源准备已取消')
-                            chunk=source.read(128*1024)
-                            if not chunk:break
-                            count+=len(chunk)
-                            if count>entry['size']:raise ValueError('资源大小超过清单')
-                            writer.write(chunk);digest.update(chunk)
-                            with self._lock:
-                                self._progress['bytes']+=len(chunk)
-                                self._progress['packages'][package['id']]['bytes']+=len(chunk)
-                    if count!=entry['size'] or digest.hexdigest()!=entry['sha256']:raise ValueError('资源大小或SHA256校验不符')
-                    ready.append((temporary,entry))
+                    if entry.get('kind')=='tile_recipe':
+                        assemble(entry,temporary,fetch_tile=lambda tile:self._fetch_tile(opener,tile,package['id']),
+                            check_cancel=self._check_cancel,phase=lambda value:self._phase(package['id'],value))
+                    else:
+                        self._phase(package['id'],'downloading')
+                        with temporary.open('xb') as writer:self._copy_source(opener,entry,writer,package['id'])
+                    ready.append((temporary,entry,package['id']))
                 with self._lock:self._progress['packages'][package['id']]['status']='verified'
-            if self._cancel.is_set() or self.is_busy():raise InterruptedError('资源准备已取消')
-            for temporary,entry in ready:
+            self._check_cancel()
+            for temporary,entry,package_id in ready:
+                self._phase(package_id,'installing')
                 destination=safe_path(self.root,entry['path'])
                 destination.parent.mkdir(parents=True,exist_ok=True)
-                if self._cancel.is_set() or self.is_busy():raise InterruptedError('资源准备已取消')
+                self._check_cancel()
                 # 同卷原子硬链接仅创建不存在的目标，不暴露半写文件、不覆盖旧资源。
                 os.link(temporary,destination)
                 identity=self._identity(destination)
                 installed.append((destination,entry,identity))
                 with self._lock:self._verified_files[str(destination)]=(identity,entry['sha256'])
-            with self._lock:self._state='completed'
+                self._check_cancel()
+            with self._lock:
+                self._check_cancel()
+                self._state='completed'
+                self._progress['phase']='completed'
+                for package in packages:self._progress['packages'][package['id']]['phase']='completed'
         except InterruptedError:
             with self._lock:self._state,self._error='idle','准备已取消，可重新开始。'
         except Exception as exc:

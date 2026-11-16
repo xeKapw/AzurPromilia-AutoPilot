@@ -81,11 +81,12 @@ export function MapView() {
       <div className="grid h-full place-items-center p-10 text-center text-sm text-muted-foreground">
         <div>
           <p className="mb-3 font-medium text-foreground">尚未导入地图</p>
-          <p>先准备地图与识别资源，再开始巡航。</p>
+          <p>首次使用请先下载至少一张地图，完成后重启软件。</p>
+          <p className="mt-2 text-xs">通用模板、图标和 OCR 已随包提供，无需另行下载。</p>
           <Button variant="outline" className="mt-4" onClick={async () => {
             await useUi.getState().setPage('settings')
             if (useUi.getState().page === 'settings') useUi.getState().setSettingsSection('resources')
-          }}>准备运行资源</Button>
+          }}>下载地图</Button>
           <p className="mt-3 text-xs">已有本地地图也可通过左上角“地图”管理入口导入。</p>
         </div>
       </div>

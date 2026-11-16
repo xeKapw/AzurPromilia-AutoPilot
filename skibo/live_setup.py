@@ -24,6 +24,38 @@ def default_model_dir():
         return None
 
 
+class MapDownloadRequired(ValueError):
+    """地图定义或有效底图尚未就绪；允许进入界面下载，不能构造运行任务。"""
+
+
+def navigation_map(root):
+    """只读选择一张可解码底图；已保存的选择不静默替换为另一张地图。"""
+    from src.map.map_data import MapRegistry
+    from src.image.detection_assets import read_image
+    import cv2
+
+    root = Path(root)
+    path = root/'configs/SpecialKiboScanTask.json'
+    config = json.loads(path.read_text(encoding='utf-8-sig')) if path.is_file() else {}
+    if not isinstance(config, dict):
+        raise ValueError('任务配置必须是对象')
+    registry = MapRegistry(root/'assets/map')
+    selected = config.get('地图')
+    if selected and selected not in registry:
+        raise MapDownloadRequired(f'所选地图“{selected}”的定义或底图未安装；请准备该地图，完成后重启软件。')
+    candidates = [registry.get(selected)] if selected else (registry.get(name) for name in registry.names())
+    for world in candidates:
+        image_path = world.base_image_path
+        image = read_image(image_path, cv2.IMREAD_COLOR) if image_path is not None else None
+        shape = tuple(image.shape) if image is not None else ()
+        del image
+        if len(shape) == 3 and shape[2] == 3:
+            return world, shape
+        if selected:
+            raise MapDownloadRequired(f'所选地图“{world.name}”的底图缺失或无法解码；请下载该地图，完成后重启软件。')
+    raise MapDownloadRequired('尚无已安装的有效底图。请在“下载地图”中至少准备一张地图，完成后重启软件；不会自动开始巡航。')
+
+
 def inspect_setup(root, resources, *, model_dir=None, distribution=metadata.distribution,
                   system=None, python_version=None, bits=None):
     root, resources = Path(root).resolve(), Path(resources).resolve()
@@ -56,21 +88,12 @@ def inspect_setup(root, resources, *, model_dir=None, distribution=metadata.dist
             config = json.loads(path.read_text(encoding='utf-8-sig'))
             if not isinstance(config, dict):raise ValueError('任务配置必须是对象')
         add('task_config', True, '已读取任务配置' if config else '首次启动，进入界面后直接选择地图和航线')
-        from src.map.map_data import MapRegistry
-        registry = MapRegistry(root/'assets/map')
-        selected = registry.get(config['地图']) if config.get('地图') else registry.first()
-        if selected is None:
-            raise ValueError('没有已安装地图，请先准备资源')
+        selected, shape = navigation_map(root)
         add('selected_map', True, selected.name)
-        from src.image.detection_assets import read_image
-        import cv2
-        image_path = selected.base_image_path
-        image = read_image(image_path, cv2.IMREAD_COLOR) if image_path is not None else None
-        image_ok = image is not None and image.ndim == 3 and image.shape[2] == 3
-        add('map_image', image_ok,
-            f'{image_path}；已解码{image.shape[1]}×{image.shape[0]}' if image_ok
-            else f'底图缺失或无法解码：{image_path}')
-        del image
+        add('map_image', True, f'{selected.base_image_path}；已解码{shape[1]}×{shape[0]}')
+    except MapDownloadRequired as exc:
+        add('selected_map', False, exc)
+        add('map_image', False, exc)
     except Exception as exc:
         add('selected_map', False, f'{type(exc).__name__}: {exc}')
     try:
@@ -111,6 +134,7 @@ def ocr_smoke(root, model_dir=None, *, factory=None):
 
 def task_setup_smoke(root):
     """只构造无通道扫描任务，不创建EngineRuntime、不初始化输入或截图。"""
+    world, _shape = navigation_map(root)
     from src.tasks.onetime.special_kibo_scan_task import SpecialKiboScanTask
     task = SpecialKiboScanTask(data_root=Path(root), ui_icons=False)
     # 不运行after_init/load_config，避免只读自检触发旧配置迁移写盘。
@@ -121,13 +145,11 @@ def task_setup_smoke(root):
     arrow = _compact_bank((1.0,), 30, _mask_key(Path(root)/'assets/map/bigmap_arrow_south_mask.png'))
     # 调用巡航真正使用的底图函数，不再只凭文件存在判断导航资源可用。
     maps = []
-    for name in task._registry.names():
-        world = task._registry.get(name)
-        base = task._patrol_load_base_image(world)
-        if base is None:
-            raise ValueError('导航底图无法解码：' + name)
-        maps.append({'name': name, 'shape': list(base.shape)})
-        del base
+    base = task._patrol_load_base_image(world)
+    if base is None:
+        raise ValueError('导航底图无法解码：' + world.name)
+    maps.append({'name': world.name, 'shape': list(base.shape)})
+    del base
     channels = any(value is not None for value in (task._capture, task._interaction, task._ocr_engine))
     return {'ok': bool(maps) and not channels and task.icon is None, 'no_game_io': not channels,
             'scope': 'task_construction_templates_and_navigation_map_decode', 'task': task.name,
