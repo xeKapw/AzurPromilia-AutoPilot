@@ -40,6 +40,7 @@ import cv2
 
 # 复用 minimap_local 的走廊 margin（400 单位 ≈ 一个多小地图视野），保证存盘
 # 走廊图与 matcher 现裁的 bbox 语义一致。该模块刻意不依赖 ok 框架，import 安全。
+from src.image.detection_assets import read_image, write_image
 from src.image.minimap_local import DEFAULT_MARGIN_UNITS
 
 #: 走廊图输出根目录（仓库根下，与任务 OUTPUT_DIR 同级的子目录名）。
@@ -145,7 +146,7 @@ def capture_corridor(base_image_path, world_size, waypoints, units_per_meter,
         raise CorridorError(f"world_size 必须为正：{size!r}")
     pts = _normalize_waypoints(waypoints)
 
-    base = cv2.imread(str(base_path), cv2.IMREAD_COLOR)
+    base = read_image(base_path, cv2.IMREAD_COLOR)
     if base is None:
         raise CorridorError(f"底图不可读：{base_path}")
     base_h, base_w = base.shape[:2]
@@ -168,7 +169,7 @@ def capture_corridor(base_image_path, world_size, waypoints, units_per_meter,
 
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    if not cv2.imwrite(str(out_path), base[y0:y1, x0:x1]):
+    if not write_image(out_path, base[y0:y1, x0:x1]):
         raise CorridorError(f"走廊图写入失败：{out_path}")
 
     created_at = time.time()

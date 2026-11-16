@@ -15,6 +15,26 @@ def read_image(path, flags=cv2.IMREAD_UNCHANGED):
         return None
 
 
+def write_image(path, image, params=None):
+    """通过字节编码写入，支持Windows中文目录；父目录缺失时自动创建。
+
+    Windows的cv2.imwrite/imread走ANSI路径API，含中文的用户数据目录会静默
+    失败；编码后经numpy tofile写盘与read_image的fromfile读取成对。
+    """
+    if image is None or getattr(image, 'size', 0) == 0:
+        return False
+    try:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        ok, buffer = cv2.imencode(path.suffix.lower() or '.png', image, params)
+        if not ok:
+            return False
+        buffer.tofile(str(path))
+        return path.is_file()
+    except (OSError, ValueError, cv2.error):
+        return False
+
+
 def inspect_detection_assets(data_root):
     directory = Path(data_root).resolve() / 'assets/map'
     core = read_image(directory / CORE_ICON)

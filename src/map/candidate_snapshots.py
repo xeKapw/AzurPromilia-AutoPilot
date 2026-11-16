@@ -16,6 +16,8 @@ import math
 
 import cv2
 
+from src.image.detection_assets import write_image
+
 from src.image.minimap_special_icon import minimap_icon_geometry
 
 SAME_KEY_SECONDS = 5.
@@ -98,7 +100,7 @@ class CandidateSnapshots:
             self.directory.mkdir(parents=True, exist_ok=True)
             lines = []
             for name, crop, meta in self._pending:
-                if crop is not None and not cv2.imwrite(str(self.directory / name), crop):
+                if crop is not None and not write_image(self.directory / name, crop):
                     raise OSError(f"候选快照写入失败: {name}")
                 lines.append(json.dumps(meta, ensure_ascii=False, allow_nan=False))
             with open(self.directory / "candidates.jsonl", "a", encoding="utf-8") as handle:

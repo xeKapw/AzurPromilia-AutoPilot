@@ -65,6 +65,7 @@ from src.tasks.screen_state import (ADVENTURE_MAP, ScreenClassifier,
                                     WORLD_MAP, name_matches, read_texts,
                                     BOTTOM_RIGHT, MIDDLE, TOP_BANNER)
 from src.image.bigmap_marker import BigMapMarkerDetector
+from src.image.detection_assets import write_image
 from src.interaction.flight import TAKEOFF_DOUBLE_PRESS, TAKEOFF_HOLD, FlightController, \
     CardinalPulse, game_input_allowed
 from src.map.map_data import MapRegistry
@@ -1428,7 +1429,7 @@ class SpecialKiboScanTask(BaseGameTask):
 
             if last_frame is not None:
                 try:
-                    cv2.imwrite(str(self._first_out / f'stability_timeout_{target}.png'), last_frame)
+                    write_image(self._first_out / f'stability_timeout_{target}.png', last_frame)
                 except Exception:
                     pass
             probe = (diagnostic['last_post_capture'] or diagnostic['last_capture'] or {}).get('screen', '?')
@@ -2469,7 +2470,7 @@ class SpecialKiboScanTask(BaseGameTask):
             raise NavigationError("需要新鲜的大地图截图")
         frame = frame.copy()
         prefix = self._first_out / label
-        if not cv2.imwrite(str(prefix.with_suffix('.png')), frame):
+        if not write_image(prefix.with_suffix('.png'), frame):
             raise OSError("巡航地图截图写入失败")
         detector = BigMapMarkerDetector(diagnostic_only=False, locate_only=True,
                                        mask_path=self.storage_root / 'assets/map/bigmap_arrow_south_mask.png',
@@ -2562,7 +2563,7 @@ class SpecialKiboScanTask(BaseGameTask):
         frame, stamp = self._first_fresh_frame()
         result = detect_flight_pixels(frame)
         path = self._first_out / f"flight_{label}.png"
-        if not cv2.imwrite(str(path), frame):
+        if not write_image(path, frame):
             raise OSError("飞行 HUD 截图写入失败")
         # 证据里的采样参数必须来自检测器本身，不能另写字面量（曾把容差
         # 写成 20 而检测器实际用 22，导致诊断报告与实施不一致）。
@@ -2947,7 +2948,7 @@ class SpecialKiboScanTask(BaseGameTask):
         if (frame.shape[:2] != (1080, 1920)
                 or not 0 <= time.perf_counter()-stamp <= .75):
             return None
-        if not cv2.imwrite(str(self._first_out / "teleport_selected_panel.png"), frame):
+        if not write_image(self._first_out / "teleport_selected_panel.png", frame):
             raise OSError("TP 选择截图写入失败")
         # 弗利斯城·星脉节点：点击 TP 后通常弹出城市/地点多选项列表（没有传送按钮），
         # 必须等待选项通过 OCR 确认出现后才点击，绝不盲点（避免点在大地图空白处误触发标点）。

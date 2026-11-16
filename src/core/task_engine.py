@@ -650,11 +650,10 @@ class BaseTask:
         folder.mkdir(parents=True, exist_ok=True)
         ts_str = time.strftime("%Y%m%d_%H%M%S")
         path = folder / f"{prefix}_{ts_str}.png"
-        try:
-            cv2.imwrite(str(path), frame)
-            return str(path)
-        except Exception:
+        from src.image.detection_assets import write_image
+        if not write_image(path, frame):
             return None
+        return str(path)
 
     # ── 任务生命周期 ──────────────────────────────────────────
 

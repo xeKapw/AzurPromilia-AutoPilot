@@ -11,6 +11,7 @@ import numpy as np
 from src.core.file_util import read_json_file
 from src.core.geometry import Box
 from src.core.logger import Logger
+from src.image.detection_assets import read_image
 
 logger = Logger.get_logger(__name__)
 
@@ -78,7 +79,7 @@ class TemplateMatcher:
         if not img_path.exists():
             return None
 
-        full_img = cv2.imread(str(img_path))
+        full_img = read_image(img_path)
         if full_img is None:
             return None
 
@@ -110,7 +111,7 @@ class TemplateMatcher:
                 cache_key = str(candidate)
                 if cache_key in self._image_cache:
                     return self._image_cache[cache_key], None
-                img = cv2.imread(str(candidate))
+                img = read_image(candidate)
                 if img is not None:
                     self._image_cache[cache_key] = img
                     return img, None

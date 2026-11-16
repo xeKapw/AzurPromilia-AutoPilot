@@ -194,6 +194,7 @@ class EggTrialSession:
         """调用方已松键才调用；有界ROI证据和摘要写本run专属目录。"""
         with self._lock:
             import cv2
+            from src.image.detection_assets import write_image
             directory = Path(directory)/'perception_trial'
             directory.mkdir(parents=True, exist_ok=True)
             for name, image in self._evidence:
@@ -202,7 +203,7 @@ class EggTrialSession:
                 path = directory/name
                 if path.exists():
                     raise FileExistsError('试验截图已存在，拒绝覆盖')
-                if not cv2.imwrite(str(path), image):
+                if not write_image(path, image):
                     raise OSError('无法写入试验差异截图')
                 self._evidence_written.add(name)
             temporary = directory/'summary.tmp'

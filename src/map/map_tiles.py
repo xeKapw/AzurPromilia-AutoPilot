@@ -194,9 +194,11 @@ def build_tiles(source: Path, index: TileIndex, quality: int = 95, fmt: str = 'j
     import cv2
     import numpy as np
 
+    from src.image.detection_assets import read_image, write_image
+
     log = log or (lambda *a, **k: None)
     source = Path(source)
-    img = cv2.imread(str(source), cv2.IMREAD_UNCHANGED)
+    img = read_image(source, cv2.IMREAD_UNCHANGED)
     if img is None:
         raise RuntimeError(f'无法读取源图：{source}')
     h, w = img.shape[:2]
@@ -267,7 +269,7 @@ def build_tiles(source: Path, index: TileIndex, quality: int = 95, fmt: str = 'j
                     block = cv2.resize(block, (tile, tile), interpolation=cv2.INTER_AREA)
                 p = index.path(z, tx, ty, ext)
                 p.parent.mkdir(parents=True, exist_ok=True)
-                cv2.imwrite(str(p), block, enc)
+                write_image(p, block, enc)
                 cnt += 1
             if progress:
                 progress((max_z - z) / float(max_z + 1))

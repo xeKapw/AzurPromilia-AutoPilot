@@ -8,9 +8,11 @@ import threading
 import unittest
 from unittest.mock import Mock,patch
 
+import cv2
 import numpy as np
 from PIL import Image,ImageDraw
-from src.image.detection_assets import inspect_detection_assets,require_detection_assets,CORE_ICON,ARROW_MASK
+from src.image.detection_assets import (inspect_detection_assets,require_detection_assets,
+                                        write_image,CORE_ICON,ARROW_MASK)
 from src.image.actual_special_kibo import ActualSpecialKiboDetector
 from src.image.bigmap_marker import _bank,_compact_bank,_mask_key
 from skibo.engine import EngineRuntime
@@ -65,20 +67,34 @@ class DetectionAssetContracts(unittest.TestCase):
 
     def test_start_rejects_missing_assets_before_queue_or_focus(self):
         runtime=EngineRuntime(self.a)
-        runtime.task=SimpleNamespace(metadata_only=False,validate_detection_assets=Mock(side_effect=ValueError('缺少特殊模板')))
+        runtime.task=SimpleNamespace(metadata_only=False,enabled=False,paused=False,
+            validate_detection_assets=Mock(side_effect=ValueError('缺少特殊模板')))
         runtime.runner=Mock();api=Api(runtime,self.a,readonly=False)
         result=api.command('start')
         self.assertFalse(result['ok']);self.assertIn('缺少特殊模板',result['error'])
         self.assertIsNone(runtime._action_thread);runtime.runner.start.assert_not_called()
 
     def test_task_probe_initializes_both_private_templates_without_channels(self):
+        map_dir=self.a/'assets/map';Image.new('RGB',(64,64)).save(map_dir/'felis.png')
+        (map_dir/'felis.json').write_text(json.dumps({'name':'弗利斯城邦','world_size':[64,64],
+            'base_image':'felis.png','boundary':[[-32,-32],[32,-32],[32,32],[-32,32]]}),encoding='utf-8')
         before={p.relative_to(self.a).as_posix():p.read_bytes() for p in self.a.rglob('*') if p.is_file()}
         with patch('src.image.actual_special_kibo.ASSET_DIR',self.root/'空_internal'),patch('src.image.bigmap_marker.SOUTH_MASK',self.root/'空_internal/mask.png'):
             result=task_setup_smoke(self.a)
         self.assertTrue(result['ok']);self.assertTrue(result['no_game_io'])
         self.assertEqual(result['special_icon_shape'],[8,8,3]);self.assertEqual(result['arrow_templates'],12)
+        self.assertEqual([row['name'] for row in result['navigation_maps']],['弗利斯城邦'])
         after={p.relative_to(self.a).as_posix():p.read_bytes() for p in self.a.rglob('*') if p.is_file()}
         self.assertEqual(before,after)
+
+    def test_all_source_screenshot_writes_use_unicode_safe_helper(self):
+        root=Path(__file__).resolve().parents[1]
+        leftovers=[]
+        for directory in ('src','viewer'):
+            for path in (root/directory).rglob('*.py'):
+                if 'cv2.imwrite(' in path.read_text(encoding='utf-8'):
+                    leftovers.append(path.relative_to(root).as_posix())
+        self.assertEqual(leftovers,[],'src/viewer仍存在cv2.imwrite：'+str(leftovers))
 
     def test_runtime_checks_before_first_world_focus_and_passes_explicit_paths(self):
         root=Path(__file__).resolve().parents[1]
@@ -92,3 +108,37 @@ class DetectionAssetContracts(unittest.TestCase):
         self.assertLess(validate,focus)
         self.assertIn("ActualSpecialKiboDetector(self.storage_root / 'assets/map/special_kibo_core8_source.png')",text)
         self.assertIn("mask_path=self.storage_root / 'assets/map/bigmap_arrow_south_mask.png'",text)
+
+
+class UnicodeImageWriteContracts(unittest.TestCase):
+    """用户数据目录常含中文；全部落盘截图必须经字节编码写入。"""
+    def setUp(self):
+        directory=TemporaryDirectory();self.addCleanup(directory.cleanup)
+        self.root=Path(directory.name).resolve()/'实机测试 目录'
+        self.frame=np.full((9,17,3),(7,88,200),np.uint8)
+
+    def test_write_image_round_trips_chinese_path_and_creates_parents(self):
+        target=self.root/'巡航证据'/'ground_origin.png'
+        self.assertTrue(write_image(target,self.frame))
+        read=cv2.imdecode(np.fromfile(target,dtype=np.uint8),cv2.IMREAD_COLOR)
+        np.testing.assert_array_equal(read,self.frame)
+
+    def test_write_image_rejects_blank_frame_and_reports_failure(self):
+        self.assertFalse(write_image(self.root/'a.png',None))
+        self.assertFalse(write_image(self.root/'a.png',np.empty((0,0,3),np.uint8)))
+        self.assertFalse(write_image(self.root/'a.png',object()))
+        self.assertFalse(self.root.exists())
+
+    def test_corridor_capture_writes_chinese_directory(self):
+        from src.map.route_corridor import capture_corridor,corridor_path,check_corridor
+        base_dir=self.root/'assets/map';base_dir.mkdir(parents=True)
+        base=np.zeros((40,40,3),np.uint8)
+        ok,encoded=cv2.imencode('.png',base)
+        assert ok
+        encoded.tofile(str(base_dir/'felis.png'))
+        out=corridor_path(self.root/'special_kibo_outputs','felis','202')
+        waypoints=[(0,0),(20,20)]
+        info=capture_corridor(base_dir/'felis.png',(40,40),waypoints,units_per_meter=1.0,
+                              margin_units=1.0,out_path=out)
+        self.assertTrue(out.is_file())
+        self.assertEqual(check_corridor(out,base_dir/'felis.png',waypoints)['status'],'valid',info)

@@ -14,6 +14,7 @@ import math
 import time
 import cv2
 
+from src.image.detection_assets import write_image
 from src.image.minimap_special_icon import minimap_icon_edge_clamped, minimap_icon_geometry
 from src.map.map_data import DEFAULT_MINIMAP_RADIUS_M
 from src.map.tracker import (
@@ -516,8 +517,8 @@ class SpecialKiboSightings:
         """
         for identity, (full_frame, minimap) in list(self._pending_evidence.items()):
             try:
-                if (not cv2.imwrite(str(self.directory / f"{identity}_world.png"), full_frame)
-                        or not cv2.imwrite(str(self.directory / f"{identity}_minimap.png"), minimap)):
+                if (not write_image(self.directory / f"{identity}_world.png", full_frame)
+                        or not write_image(self.directory / f"{identity}_minimap.png", minimap)):
                     raise OSError("特殊图标证据截图写入失败")
             except (OSError, cv2.error) as exc:
                 self.write_error = str(exc)

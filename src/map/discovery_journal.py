@@ -18,6 +18,8 @@ from types import SimpleNamespace
 
 import cv2
 
+from src.image.detection_assets import write_image
+
 #: 两次小地图识别的最短间隔（非 force 调用）。
 CAPTURE_INTERVAL_SECONDS = .35
 #: 帧时间戳距今不超过该值，位姿才可作坐标锚点。
@@ -789,7 +791,7 @@ class DiscoveryJournal:
             for relative, frame in self._egg_pending_evidence:
                 image_path = path.parent / relative
                 image_path.parent.mkdir(parents=True, exist_ok=True)
-                if not cv2.imwrite(str(image_path), frame):
+                if not write_image(image_path, frame):
                     raise OSError('彩蛋证据截图写入失败')
             from src.map.special_kibo_sightings import egg_category_confirmed
             for egg in self.eggs:
