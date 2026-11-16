@@ -4,7 +4,7 @@
 
 ## 项目与操作边界
 
-- 产品正式标识 `Autopliot-AzurPromilia`，简称APAP；展示为两行 `Autopilot` / `AzurPromilia`。游戏是《蓝色星原：旅谣》。当前工作区为 `APAP-GitHub-Source`，父目录不是项目。
+- 产品正式标识 `Autopilot-AzurPromilia`，简称APAP；展示为两行 `Autopilot` / `AzurPromilia`。游戏是《蓝色星原：旅谣》。当前工作区为 `APAP-GitHub-Source`，父目录不是项目。
 - 原开发目录保留用户配置、样本及历史证据，不整仓覆盖；`configs/`、`special_kibo_outputs/`、`checkpoints/`、`logs/`、`cache/`不改写。测试使用临时副本。
 - 助手开发测试只用Mock，不发真实游戏输入；需要新样本或实机时由用户提供/操作。不能从旧报告重新推导输入授权。
 - 未获本次明确授权不commit/push、公开或发Release。不得更改发布批准状态或编造授权。

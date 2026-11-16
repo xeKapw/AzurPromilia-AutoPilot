@@ -41,7 +41,7 @@ def prepare(bundle, sidecar, output):
             raise ValueError('侧包大小或哈希不符')
     builtin = [row for row in provenance['files'] if row['path'] not in MAP_IMAGES]
     dirs, files = _tree(bundle)
-    required = {'Autopliot-AzurPromilia.exe', 'APAP-实机.exe',
+    required = {'Autopilot-AzurPromilia.exe', 'APAP-实机.exe',
                 '_internal/resources/setup-catalog.json', '_internal/assets/brand/apap.ico',
                 '_internal/frontend/dist/apap-icon.png', '_internal/frontend/dist/apap.ico'}
     if not required <= set(files):
@@ -78,7 +78,7 @@ def prepare(bundle, sidecar, output):
             '首次在运行资源页面选择弗利斯或新芽地图下载；至少一图完成后重启软件。\n'
             '选地图、勾选航线、点开始；设置自动保存，没有保存按钮。\n'
             '游戏1920×1080，小地图北向锁定。先验证一条短航线、暂停/继续/停止，再扩大连续测试。\n'
-            'Autopliot-AzurPromilia.exe仅演示；APAP-实机.exe才连接真实引擎，不自动开始任务。\n'
+            'Autopilot-AzurPromilia.exe仅演示；APAP-实机.exe才连接真实引擎，不自动开始任务。\n'
             '本包供本机测试，不代表真实巡航稳定性验收或资源公开分发批准。\n', encoding='utf-8')
         for checked in checked_all:
             _unchanged(checked)

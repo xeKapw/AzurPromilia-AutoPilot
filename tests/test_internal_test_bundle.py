@@ -25,7 +25,7 @@ class InternalTestBundleTests(unittest.TestCase):
         self.output = self.root / 'out' / 'copy'
         (self.bundle / '_internal/resources').mkdir(parents=True)
         (self.sidecar / 'resources/bundles/map').mkdir(parents=True)
-        (self.bundle / 'Autopliot-AzurPromilia.exe').write_bytes(b'EXE')
+        (self.bundle / 'Autopilot-AzurPromilia.exe').write_bytes(b'EXE')
         self.raw = b'synthetic-map'
         self.resource = self.sidecar / 'resources/bundles/map/felis.json'
         self.resource.write_bytes(self.raw)
@@ -65,7 +65,7 @@ class InternalTestBundleTests(unittest.TestCase):
     def test_success_copies_verified_exe_catalog_manifest_and_bundle(self):
         result = self.run_prepare()
         self.assertEqual(result['redistribution'], 'not_approved')
-        self.assertEqual((self.output / 'Autopliot-AzurPromilia.exe').read_bytes(), b'EXE')
+        self.assertEqual((self.output / 'Autopilot-AzurPromilia.exe').read_bytes(), b'EXE')
         self.assertEqual((self.output / '_internal/resources/setup-catalog.json').read_bytes(),
                          (self.sidecar / 'resources/setup-catalog.json').read_bytes())
         self.assertEqual((self.output / '_internal/internal-resource-manifest.json').read_bytes(),
@@ -83,7 +83,7 @@ class InternalTestBundleTests(unittest.TestCase):
             raw = (self.output / relative).read_bytes()
             self.assertEqual(row['size'], len(raw))
             self.assertEqual(row['sha256'], hashlib.sha256(raw).hexdigest())
-        self.assertEqual((self.bundle / 'Autopliot-AzurPromilia.exe').read_bytes(), b'EXE')
+        self.assertEqual((self.bundle / 'Autopilot-AzurPromilia.exe').read_bytes(), b'EXE')
         self.assertFalse((self.bundle / '_internal/internal-resource-manifest.json').exists())
         self.assertEqual(self.resource.read_bytes(), self.raw)
 

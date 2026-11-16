@@ -1,6 +1,6 @@
 <div align="center">
 
-# Autopliot-AzurPromilia
+# Autopilot-AzurPromilia
 
 _飞遍星原，记录每一次特别的发现。_
 
@@ -35,8 +35,8 @@ APAP面向《蓝色星原：旅谣》（Azur Promilia）。目前优先适配 **
 * [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)
 
 ```powershell
-git clone https://github.com/xeKapw/Autopliot-AzurPromilia.git
-cd Autopliot-AzurPromilia
+git clone https://github.com/xeKapw/Autopilot-AzurPromilia.git
+cd Autopilot-AzurPromilia
 uv sync --locked
 .\tools\frontend.ps1 ci
 .\tools\frontend.ps1 run build

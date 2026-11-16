@@ -1,6 +1,6 @@
 # 许可证适用范围
 
-Autopliot-AzurPromilia（APAP）的项目代码按 **GNU Affero General Public License version 3 only**（SPDX：`AGPL-3.0-only`）提供，完整英文正文见 [LICENSE](LICENSE)。这是明确的第3版授权，不自动授权采用未来版本；若某第三方文件另有声明，依其原声明处理，不能用项目元数据覆盖。
+Autopilot-AzurPromilia（APAP）的项目代码按 **GNU Affero General Public License version 3 only**（SPDX：`AGPL-3.0-only`）提供，完整英文正文见 [LICENSE](LICENSE)。这是明确的第3版授权，不自动授权采用未来版本；若某第三方文件另有声明，依其原声明处理，不能用项目元数据覆盖。
 
 ## 项目代码
 

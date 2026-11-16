@@ -54,19 +54,19 @@ class ArtifactContracts(unittest.TestCase):
     def test_old_bundle_is_not_accepted_as_current_apap(self):
         report = artifact.inspect_bundle(self.bundle, self.manifest)
         self.assertFalse(report['ok'])
-        self.assertEqual(report['product'], 'Autopliot-AzurPromilia')
+        self.assertEqual(report['product'], 'Autopilot-AzurPromilia')
         self.assertFalse(self.inspect()['current_product'])
 
     def test_apap_bundle_uses_new_executable_names(self):
         for item in self.manifest_data['files'][:2]:
             old = item['path']
-            item['path'] = old.replace('SPECIAL-Kibo-Scan', 'Autopliot-AzurPromilia')
+            item['path'] = old.replace('SPECIAL-Kibo-Scan', 'Autopilot-AzurPromilia')
             (self.bundle / old).rename(self.bundle / item['path'])
         self.save_manifest()
         report = artifact.inspect_bundle(self.bundle, self.manifest)
         self.assertTrue(report['ok'], report)
         self.assertTrue(report['current_product'])
-        self.assertEqual(set(report['levels']), {'Autopliot-AzurPromilia.exe', 'Autopliot-AzurPromilia-Admin.exe'})
+        self.assertEqual(set(report['levels']), {'Autopilot-AzurPromilia.exe', 'Autopilot-AzurPromilia-Admin.exe'})
 
     def test_frozen_baseline_and_dependency_notices_are_preserved(self):
         for relative in ('_internal/special_kibo_outputs/patrol_routes_baseline.json',

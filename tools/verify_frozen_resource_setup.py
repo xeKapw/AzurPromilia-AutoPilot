@@ -46,7 +46,7 @@ def verify(bundle, output):
     checks = []
     log_path = output / 'server.log'
     with log_path.open('wb') as log:
-        process = subprocess.Popen([str(bundle/'Autopliot-AzurPromilia.exe'), '--serve-only',
+        process = subprocess.Popen([str(bundle/'Autopilot-AzurPromilia.exe'), '--serve-only',
             '--port', str(port), '--data-root', str(data)], cwd=bundle, env=env,
             stdout=subprocess.DEVNULL, stderr=log)
         def request(path, body=None, authorized=True):

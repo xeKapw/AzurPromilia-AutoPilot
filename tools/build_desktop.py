@@ -12,7 +12,7 @@ import time
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-PRODUCT_NAME = 'Autopliot-AzurPromilia'
+PRODUCT_NAME = 'Autopilot-AzurPromilia'
 LEGACY_PRODUCT_NAME = 'SPECIAL-Kibo-Scan'
 # 最小启动/构建合同；其余项目Python源码仍按原有三个代码目录收集。
 REQUIRED_INPUTS = (
@@ -230,9 +230,9 @@ for d in metadata.distributions():
     shutil.copyfile(ROOT / 'docs/COMMERCIAL_RELEASE.md', notices / 'COMMERCIAL-BOUNDARY.md')
     (bundle / '工程验收说明.txt').write_text(
         '本包仅供本地工程验收，不代表已获商业发布授权。\n'
-        '双击 Autopliot-AzurPromilia.exe：MockRuntime 演示，不发送游戏输入。\n'
+        '双击 Autopilot-AzurPromilia.exe：MockRuntime 演示，不发送游戏输入。\n'
         '双击 APAP-实机.exe：请求管理员权限，进入真实界面，选地图和航线后点开始；不自动执行航线。\n'
-        'Autopliot-AzurPromilia-Admin.exe 为兼容入口，直接双击仍为演示。\n'
+        'Autopilot-AzurPromilia-Admin.exe 为兼容入口，直接双击仍为演示。\n'
         '未附地图、点位、游戏素材或OCR权重；OCR代码与运行依赖已包含，用户须指定私有模型目录。\n'
         '用户可在 exe 同级 assets/map 放入自有授权地图，数据默认保存在 exe 旁；也可用 --data-root 指向可写目录。\n'
         '需要 Windows WebView2 Evergreen Runtime，缺失时会给出官方下载提示。\n'

@@ -170,7 +170,7 @@ class DesktopContracts(unittest.TestCase):
         spec = (ROOT / 'packaging/desktop.spec').read_text(encoding='utf-8')
         self.assertIn("icon=str(root / 'assets/brand/apap.ico') if (root / 'assets/brand/apap.ico').is_file() else 'NONE'", spec)
         self.assertIn("contract['validate_stage']", spec)
-        self.assertIn("name='Autopliot-AzurPromilia'", spec)
+        self.assertIn("name='Autopilot-AzurPromilia'", spec)
         self.assertEqual(spec.count('**common)'), 3)
         self.assertIn("name='APAP-实机', uac_admin=True", spec)
 

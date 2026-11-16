@@ -26,7 +26,7 @@ from skibo.desktop import (WEBVIEW2_DOWNLOAD, data_root, is_admin, notify_error,
 ROOT = resource_root()
 DIST = ROOT / 'frontend' / 'dist'
 VITE_URL = 'http://localhost:5173'
-TITLE = 'Autopliot-AzurPromilia · APAP'
+TITLE = 'Autopilot-AzurPromilia · APAP'
 
 
 def _parse_args():
@@ -271,7 +271,7 @@ def main():
     base = VITE_URL if args.dev else f'http://127.0.0.1:{port}'
     url = f'{base}/?t={token}'
     print('=' * 64)
-    print(f"  Autopliot-AzurPromilia 桌面端（{'真引擎' if args.real else '契约替身 · 不发游戏输入'}）")
+    print(f"  Autopilot-AzurPromilia 桌面端（{'真引擎' if args.real else '契约替身 · 不发游戏输入'}）")
     print(f'  后端：http://127.0.0.1:{port}/docs')
     print(f'  界面：{url}')
     print('=' * 64, flush=True)

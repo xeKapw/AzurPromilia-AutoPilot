@@ -63,7 +63,7 @@ config = {
         "min_size": (1920, 1080),
     },
     "screenshots_folder": "screenshots",
-    "gui_title": "Autopliot-AzurPromilia",
+    "gui_title": "Autopilot-AzurPromilia",
     "template_matching": {
         "coco_feature_json": os.path.join("assets", "coco_annotations.json"),
         "default_horizontal_variance": 0.002,

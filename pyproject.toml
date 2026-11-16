@@ -1,7 +1,7 @@
 [project]
-name = "autopliot-azurpromilia"
+name = "autopilot-azurpromilia"
 version = "2.0.0"
-description = "Autopliot-AzurPromilia（APAP）—— 蓝色星原：旅谣自动巡航与特殊奇波发现工作台"
+description = "Autopilot-AzurPromilia（APAP）—— 蓝色星原：旅谣自动巡航与特殊奇波发现工作台"
 requires-python = ">=3.12,<3.13"
 license = "AGPL-3.0-only"
 license-files = ["LICENSE", "NOTICE", "LICENSE_SCOPE.md", "LICENSES/**/*"]

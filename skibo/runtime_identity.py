@@ -159,7 +159,7 @@ class RuntimeIdentity:
                             'frontend': str(frontend_dir) if frontend_dir is not None else None,
                             'models': str(models) if models is not None else None}}
         # 脱敏摘要用固定白名单构造，不拼路径/命令行/任意环境变量或日志。
-        result['redacted_summary'] = json.dumps({'application': 'Autopliot-AzurPromilia', 'checked_at': checked_at, 'build': result['build'],
+        result['redacted_summary'] = json.dumps({'application': 'Autopilot-AzurPromilia', 'checked_at': checked_at, 'build': result['build'],
             'runtime': result['runtime'], 'system': system, 'frontend_matches_build': match,
             'model_source': model_source, 'resource_status': [{'key': row['key'], 'status': row['status']} for row in rows],
             'scope': '仅文件存在性/大小与构建摘要，不验证游戏采集、OCR内容或通行'}, ensure_ascii=False, indent=2)

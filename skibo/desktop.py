@@ -51,4 +51,4 @@ def notify_error(message, *, show_dialog=True):
         print(message, file=sys.stderr, flush=True)
     if show_dialog and sys.platform == 'win32':
         import ctypes
-        ctypes.windll.user32.MessageBoxW(None, message, 'Autopliot-AzurPromilia · 无法启动', 0x10)
+        ctypes.windll.user32.MessageBoxW(None, message, 'Autopilot-AzurPromilia · 无法启动', 0x10)

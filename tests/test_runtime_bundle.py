@@ -13,7 +13,7 @@ class RuntimeBundleTests(unittest.TestCase):
         temporary=tempfile.TemporaryDirectory();self.addCleanup(temporary.cleanup)
         self.root=Path(temporary.name).resolve()
         self.bundle=self.root/'base';self.sidecar=self.root/'sidecar';self.output=self.root/'output'
-        required=['Autopliot-AzurPromilia.exe','APAP-实机.exe','_internal/assets/brand/apap.ico',
+        required=['Autopilot-AzurPromilia.exe','APAP-实机.exe','_internal/assets/brand/apap.ico',
                   '_internal/frontend/dist/apap-icon.png','_internal/frontend/dist/apap.ico']
         for name in required:
             p=self.bundle/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(b'fixture')

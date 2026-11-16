@@ -18,7 +18,7 @@ class LiveEntryTests(unittest.TestCase):
         self.assertTrue(self.parse('APAP-实机.exe').real)
 
     def test_other_entrypoints_remain_simulated(self):
-        for name in ('Autopliot-AzurPromilia.exe', 'Autopliot-AzurPromilia-Admin.exe', 'python.exe'):
+        for name in ('Autopilot-AzurPromilia.exe', 'Autopilot-AzurPromilia-Admin.exe', 'python.exe'):
             with self.subTest(name=name):
                 self.assertFalse(self.parse(name).real)
         self.assertFalse(self.parse('APAP-实机.exe', frozen=False).real)
@@ -29,7 +29,7 @@ class LiveEntryTests(unittest.TestCase):
                 self.assertFalse(self.parse('APAP-实机.exe', [flag]).real)
 
     def test_explicit_modes_are_preserved(self):
-        self.assertTrue(self.parse('Autopliot-AzurPromilia.exe', ['--real']).real)
+        self.assertTrue(self.parse('Autopilot-AzurPromilia.exe', ['--real']).real)
         self.assertFalse(self.parse('APAP-实机.exe', ['--simulate']).real)
 
     def test_live_packaging_is_admin_and_uses_same_source(self):

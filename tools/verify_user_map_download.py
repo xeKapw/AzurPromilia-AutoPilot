@@ -37,7 +37,7 @@ def verify(bundle, output, timeout=1800):
                 return response.status, json.load(response)
         except HTTPError as exc:
             return exc.code, {'error': exc.read().decode('utf-8', errors='replace')}
-    exe = bundle / 'Autopliot-AzurPromilia.exe'
+    exe = bundle / 'Autopilot-AzurPromilia.exe'
     with (output/'server.log').open('wb') as log:
         process = subprocess.Popen([str(exe), '--serve-only', '--port', str(port), '--data-root', str(data)],
                                    cwd=output, env=env, stdout=log, stderr=subprocess.STDOUT)

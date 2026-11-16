@@ -139,7 +139,7 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
             api.close_resource_setup()
             hub.stop()
 
-    app = FastAPI(title='Autopliot-AzurPromilia API', version='2.0.0', lifespan=lifespan)
+    app = FastAPI(title='Autopilot-AzurPromilia API', version='2.0.0', lifespan=lifespan)
     app.state.api = api
     app.state.hub = hub
 

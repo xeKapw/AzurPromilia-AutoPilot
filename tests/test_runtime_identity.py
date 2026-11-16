@@ -131,7 +131,7 @@ class RuntimeIdentityContracts(unittest.TestCase):
                  for value,raw in sorted(content.items())]
         info=make_build_info('2.0.0',sources,'2026-10-26T04:00:00Z')
         text=json.dumps(info)
-        embedded=build/'dist/Autopliot-AzurPromilia/_internal';embedded.mkdir(parents=True)
+        embedded=build/'dist/Autopilot-AzurPromilia/_internal';embedded.mkdir(parents=True)
         frontend=embedded/'frontend/dist/index.html';frontend.parent.mkdir(parents=True);frontend.write_bytes(b'content')
         for path in (build/'build-info.json',embedded/'build-info.json'):path.write_text(text,encoding='utf-8')
         payload={'source_files':sources,'build_info':info,'build_info_sha256':hashlib.sha256(text.encode()).hexdigest()}

@@ -1388,7 +1388,7 @@
       "path": "LICENSE_SCOPE.md",
       "category": "license-evidence",
       "license": "NOASSERTION",
-      "sha256": "75ddbeec640dba3a21e2c6f0dd9cb41c8283547ee5d421d532f9a152db091485",
+      "sha256": "46a8350cf73f2bcf540c8774178a1401de4b401d0de75a8792f175cc9737f61a",
       "size": 3111
     },
     {
@@ -1402,14 +1402,14 @@
       "path": "NOTICE",
       "category": "license-evidence",
       "license": "NOASSERTION",
-      "sha256": "c956ba0595a949b3dfff72be013e5b2f1e9158ee15a98c7e21a509b9b1552cef",
+      "sha256": "7efcaa4ef0b5e78566b7ef1b9f36a93c2ca54fd62ab5354eaa0f574aca497794",
       "size": 2379
     },
     {
       "path": "README.md",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "604d85f4edde253fb3fe7888aa49893f32f525140026947eb026d407f413ad2c",
+      "sha256": "57d6fc2138b6bc7f635d27f57975427b53f42764ba00f8090e884a8d00c34ae6",
       "size": 4315
     },
     {
@@ -1423,7 +1423,7 @@
       "path": "app_desktop.py",
       "category": "project-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "ac3d024d90181f83c601d9012d61aef7e6a62e4733028298b44be1cc808fab30",
+      "sha256": "cdbe33b855bcab567f708574a3ce1c3f19720d109199840d803352850e45d44d",
       "size": 26519
     },
     {
@@ -1535,21 +1535,21 @@
       "path": "frontend/index.html",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "2389548e17bf2e27229c2cf7b93f945aa11cad326f526e9bdf2874e6cbde4480",
+      "sha256": "d16c178532fe1ba712ee2f929b1e323d65e217fe982ee9817229292890f8b84b",
       "size": 417
     },
     {
       "path": "frontend/package-lock.json",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "9f0db84464598e1e56d151509fda6cb15f3a55d0bb903ffdc4cb39f4bcaf5cb1",
+      "sha256": "962b074580dbc9e99e8e1006fc2104a292365c72dcf9b0ee3c477338d7cfd6b2",
       "size": 191224
     },
     {
       "path": "frontend/package.json",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "5e56686a044b655479a8fc44ffac16184fbc6c92d9c634bc16618c0b18745b1c",
+      "sha256": "b3f0b9565beab26d72ad33a1d1ddcd210c9a1663f2ba74ac40688e2281c55336",
       "size": 2577
     },
     {
@@ -2298,7 +2298,7 @@
       "path": "frontend/src/lib/product.ts",
       "category": "frontend-source",
       "license": "NOASSERTION",
-      "sha256": "2ecb606a89039c20be5db0666d55c28494e524ed0d7cd7e59709500a8057eee0",
+      "sha256": "c547dd48adb202fa6fa71344b02cc995184b86ae3993bdfaa6ddabfac54944c0",
       "size": 449
     },
     {
@@ -2410,14 +2410,14 @@
       "path": "packaging/desktop.spec",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "67814b51304bedef9ad8deb8666c3da2f75dd0d35e8c4b2fbca0feff5b1d8b38",
+      "sha256": "5891b6aa2c1d2c33a8366ef0c5ae3685c76aaba57ce7cbb3141b91db85611a5d",
       "size": 5470
     },
     {
       "path": "pyproject.toml",
       "category": "engineering",
       "license": "NOASSERTION; engineering record is not a project rights grant",
-      "sha256": "7df839fc510da8f5454bbe9cdedf16e606711918802e1544048f3181737bbb4a",
+      "sha256": "b8e65e2cead913887bd7b1a077555151aaf33491974af196ec4d5cc7bff9b2f0",
       "size": 1002
     },
     {
@@ -2431,7 +2431,7 @@
       "path": "resources/setup-catalog.json",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "6ade87afb4115abf368c253ea9b1a95d63c58a985820cf72619440a8237d3f22",
+      "sha256": "c04a73f290e4c1116012b87ed881484662b2be5c655e16a8aa2769c9675dfb87",
       "size": 149186
     },
     {
@@ -2452,7 +2452,7 @@
       "path": "skibo/desktop.py",
       "category": "project-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "99e33ebda5d2729f4e465c241325e3640ce79788b367bd8413e179022ca30c25",
+      "sha256": "9531274a443b4795c8a882892d73eee9fad610bd411caa5e9f464f86e4683fa7",
       "size": 1944
     },
     {
@@ -2606,7 +2606,7 @@
       "path": "skibo/runtime_identity.py",
       "category": "project-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "e43a42637b8837e0debbebfdbaa695d159388c2f034bb9fc0640c42046046331",
+      "sha256": "127d71b95a178cb9d136f9669b0672bb41200322435cb099cb0acaee778940d7",
       "size": 9542
     },
     {
@@ -2627,7 +2627,7 @@
       "path": "skibo/server/app.py",
       "category": "project-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "9375f58188cdd5bbeb711ac5c0c7d4d9c6848d01c7c7436ad21586fcc258480d",
+      "sha256": "52e60c9e689969abf118458c126ed838fb05d6a0d7a8cc846d2645855a5b1a5a",
       "size": 21252
     },
     {
@@ -2949,7 +2949,7 @@
       "path": "src/config.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "aa0d740c56de8914e42155c2387965449a7205f823b5006c6b087ff1bf692366",
+      "sha256": "3cf8bd6b74c994558fe1bde82be3ab6021ba3463102f2a68808215fecff1e9c3",
       "size": 2366
     },
     {
@@ -4482,7 +4482,7 @@
       "path": "tests/test_desktop_artifact.py",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "8e15ba03b4becd219e7e9f698fe2b184112639dbf40653782aa2bfa304289968",
+      "sha256": "650ddcbd770e85aec5ec933514e54c5155507048f1d5b0fce64fa6ab5d48be91",
       "size": 12175
     },
     {
@@ -4496,7 +4496,7 @@
       "path": "tests/test_desktop_contracts.py",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "c286e52bbe4245ab614e0821578c2e646e493a91335e57fc9f9a3f9056a9b0c5",
+      "sha256": "6a8dcb94ece9d8f5b51c5c024861567ebdefd29dcd25abb4edcd96f99ab4ae8e",
       "size": 10818
     },
     {
@@ -4881,7 +4881,7 @@
       "path": "tests/test_internal_test_bundle.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "e73fe47f4f7e83e11797d247874e8e95aa13bf43daf4d5dcf575aadfa7a6cdaf",
+      "sha256": "1dbc66877a6ed524d0b1fbddd6c89feab67dd6f81179901f94242b385cf8940f",
       "size": 13188
     },
     {
@@ -4902,7 +4902,7 @@
       "path": "tests/test_live_entry.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "6684a5e9ef06f474faf86b1ecf8688d632f97e967f101dd019b5cfa244716864",
+      "sha256": "8806b961f72c9b51e32ff8db46fb761a2225c57cd6d55e675dc8cca7448f6b4c",
       "size": 1863
     },
     {
@@ -5238,7 +5238,7 @@
       "path": "tests/test_runtime_bundle.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "76ced5dbd9659590c0396c3990c02edf1cb6790ee92c7661aeba92f7706f71b6",
+      "sha256": "1ea12c9d7985c4925275b649decf67f0c63317934e950c815f5e410e01fe8f91",
       "size": 3579
     },
     {
@@ -5252,7 +5252,7 @@
       "path": "tests/test_runtime_identity.py",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "6149e23e1df2cc2f2b3b46e06a134ed392f924ce0af11182fc85bdd581ae6cc5",
+      "sha256": "f3715f8193c1afaafa943e3e9c217edbdf2ad791230fd777cf29e16c823eabc2",
       "size": 10731
     },
     {
@@ -5452,6 +5452,13 @@
       "size": 5971
     },
     {
+      "path": "tools/assemble_v4_delivery.py",
+      "category": "engineering",
+      "license": "NOASSERTION",
+      "sha256": "bac1d9a3b186969bebf834d2acd01858362b476d52010ef9423b5eb9b7dfa3f9",
+      "size": 3642
+    },
+    {
       "path": "tools/audit_public_source.py",
       "category": "engineering",
       "license": "NOASSERTION",
@@ -5504,7 +5511,7 @@
       "path": "tools/build_desktop.py",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "490a4be8bcce3f269dcddfa4b92d7423c50c54a6347a57478715e76e28d1be0a",
+      "sha256": "c9cd557121593de3e389b011fa6ee54e998e61de288a8daf7f0c6d5b47f48382",
       "size": 17129
     },
     {
@@ -5718,6 +5725,13 @@
       "size": 2859
     },
     {
+      "path": "tools/make_v4_image_review.py",
+      "category": "engineering",
+      "license": "NOASSERTION",
+      "sha256": "dd89af94d5409c81adc4e2bd4557bcc5b7dbd38b849964a9c8e0e91937b87a7c",
+      "size": 6572
+    },
+    {
       "path": "tools/map_performance_fixture.py",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
@@ -5777,7 +5791,7 @@
       "path": "tools/prepare_internal_test_bundle.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "e2214ade7fb0d1c028f8670f27a5614a46785c34ebd22aa8f45abda2e1add9ff",
+      "sha256": "b4defdb850aef0195034259c626da363d35d94cf1ae9e5e167c3ef562884f865",
       "size": 20477
     },
     {
@@ -5805,7 +5819,7 @@
       "path": "tools/prepare_runtime_bundle.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "2c272db2b17aa66df912221d958f879ff7233ad0a4f6057a27a4a6d34a871c84",
+      "sha256": "b6d24d8b89918682e71ac49614d063d86d46dea893e405d6e87cc1fcfe327785",
       "size": 5936
     },
     {
@@ -5931,7 +5945,7 @@
       "path": "tools/verify_frozen_resource_setup.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "fc926b8b9da6126e5b92c1388221ab1570ece7388edfc5ca7a9b0dea4241c71d",
+      "sha256": "8eda0665e69f46f01af1d8079df83a6183138b8de88a6933d3b4e4d6b109e7c3",
       "size": 5709
     },
     {
@@ -5959,14 +5973,14 @@
       "path": "tools/verify_user_map_download.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "60da67dac72886d489e39c67cbadde37213f2c4b93b2f8c7b9b14f99e0199ebd",
+      "sha256": "a7a623f5ebc6ffe389d0a231db26e04619470abc720e8d4ad6b47965ca5be248",
       "size": 7340
     },
     {
       "path": "uv.lock",
       "category": "engineering",
       "license": "NOASSERTION; engineering record is not a project rights grant",
-      "sha256": "374fd029b896327c91c737ad5ee8ed1079b74449f0b5a064b55fde6066e7fb84",
+      "sha256": "180b772c54f0b519228f6ce1a9032dc99c48e3dc8af728d38a12ddae3f01163f",
       "size": 79240
     },
     {
