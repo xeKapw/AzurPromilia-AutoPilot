@@ -1848,7 +1848,8 @@ class SpecialKiboScanTask(BaseGameTask):
             cache = getattr(SpecialKiboScanTask, '_base_image_cache', None)
             if cache is not None and cache[0] == key:
                 return cache[1]
-            base = cv2.imread(str(path))
+            from src.image.detection_assets import read_image
+            base = read_image(path, cv2.IMREAD_COLOR)
             try:
                 unchanged = version() == key
             except OSError:

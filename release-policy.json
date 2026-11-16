@@ -2515,8 +2515,8 @@
       "path": "skibo/live_setup.py",
       "category": "project-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "2a79b6c84afbf11d15ae66e29685aaa49c593f0b53942118c873018e0c3f26b8",
-      "size": 6757
+      "sha256": "670a0147141146634b47d34b171a5d081bd518e7691f36c0702094e8be0c45d6",
+      "size": 7576
     },
     {
       "path": "skibo/panic_hotkey.py",
@@ -3810,8 +3810,8 @@
       "path": "src/tasks/onetime/special_kibo_scan_task.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "a48980c71723c5204e3116a9ae9440fa5222fcc30fdeafd5d852027745b725a4",
-      "size": 432472
+      "sha256": "9d2a6fd1c70263b2a0c9755d7d3927efdb767ede9d18a35a0b523c20b3edc613",
+      "size": 432548
     },
     {
       "path": "src/tasks/screen_state.py",
@@ -4832,8 +4832,8 @@
       "path": "tests/test_live_setup.py",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "2b1a338ed5156d2151bba4ace27b80e331dd49d6aef748d4e3d10078cc8956ba",
-      "size": 7664
+      "sha256": "1b71e52a2ea8570b5a59b9b65c870836ec90fa5f0d6958b4810fe96840189803",
+      "size": 8146
     },
     {
       "path": "tests/test_local_perception_models.py",
@@ -5133,8 +5133,8 @@
       "path": "tests/test_runtime_contracts.py",
       "category": "engineering",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "50c420e4384f71b51e0d003ec3895d3719ce57cd1b7561d60075bf6c35bc9b68",
-      "size": 30235
+      "sha256": "0537202976189e304f0864f8ecf0457c24a1e6b556e84ff8d4c83c94d30d7eff",
+      "size": 31278
     },
     {
       "path": "tests/test_runtime_identity.py",

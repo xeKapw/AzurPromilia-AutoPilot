@@ -52,6 +52,15 @@ class LiveSetupContracts(unittest.TestCase):
         self.assertFalse(self.inspect()['offline_prerequisites_ok'])
         self.assertEqual(config.read_bytes(), b'{broken')
 
+    def test_existing_but_undecodable_map_is_not_ready(self):
+        from src.map.map_data import MapRegistry
+        world = MapRegistry(self.root/'assets/map').first()
+        self.assertIsNotNone(world.base_image_path)
+        world.base_image_path.write_bytes(b'not an image')
+        report = self.inspect()
+        self.assertFalse(report['offline_prerequisites_ok'])
+        self.assertFalse(next(row for row in report['checks'] if row['key']=='map_image')['ok'])
+
     def test_missing_models_are_not_claimed_as_ready(self):
         (self.models/'rec/rec.onnx').unlink()
         report=self.inspect();self.assertFalse(report['offline_prerequisites_ok'])

@@ -497,6 +497,23 @@ class RuntimeTestCase(unittest.TestCase):
         cv2.imwrite(str(path), np.ones((5, 5, 3), np.uint8))
         self.assertEqual(SpecialKiboScanTask._patrol_load_base_image(world_map).shape, (5, 5, 3))
 
+    def test_navigation_base_image_decodes_chinese_paths_and_rejects_bad_bytes(self):
+        path = self.root / '实机测试 目录' / '地图底图.png'
+        path.parent.mkdir()
+        expected = np.full((17, 23, 3), 71, np.uint8)
+        encoded, raw = cv2.imencode('.png', expected)
+        self.assertTrue(encoded)
+        path.write_bytes(raw.tobytes())
+        world_map = SimpleNamespace(base_image_path=path)
+        with patch.object(cv2, 'imread', side_effect=AssertionError('不得使用不支持中文路径的imread')):
+            actual = SpecialKiboScanTask._patrol_load_base_image(world_map)
+        np.testing.assert_array_equal(actual, expected)
+        self.assertIs(SpecialKiboScanTask._patrol_load_base_image(world_map), actual)
+        path.write_bytes(b'not an image')
+        self.assertIsNone(SpecialKiboScanTask._patrol_load_base_image(world_map))
+        path.write_bytes(raw.tobytes())
+        np.testing.assert_array_equal(SpecialKiboScanTask._patrol_load_base_image(world_map), expected)
+
     def test_engine_commands_fifo_no_parallel_start_pause_resume_stop(self):
         runtime = EngineRuntime(self.root)
         task = SimpleNamespace(enabled=False, paused=False, info={}, exit_event=threading.Event())

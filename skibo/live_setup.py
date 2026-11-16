@@ -62,8 +62,15 @@ def inspect_setup(root, resources, *, model_dir=None, distribution=metadata.dist
         if selected is None:
             raise ValueError('没有已安装地图，请先准备资源')
         add('selected_map', True, selected.name)
-        add('map_image', selected.base_image_path is not None and selected.base_image_path.is_file(),
-            selected.base_image_path or '所选地图没有可读取底图')
+        from src.image.detection_assets import read_image
+        import cv2
+        image_path = selected.base_image_path
+        image = read_image(image_path, cv2.IMREAD_COLOR) if image_path is not None else None
+        image_ok = image is not None and image.ndim == 3 and image.shape[2] == 3
+        add('map_image', image_ok,
+            f'{image_path}；已解码{image.shape[1]}×{image.shape[0]}' if image_ok
+            else f'底图缺失或无法解码：{image_path}')
+        del image
     except Exception as exc:
         add('selected_map', False, f'{type(exc).__name__}: {exc}')
     try:
@@ -112,8 +119,18 @@ def task_setup_smoke(root):
     from src.image.bigmap_marker import _compact_bank, _mask_key
     icon = ActualSpecialKiboDetector(Path(root)/'assets/map/special_kibo_core8_source.png')
     arrow = _compact_bank((1.0,), 30, _mask_key(Path(root)/'assets/map/bigmap_arrow_south_mask.png'))
+    # 调用巡航真正使用的底图函数，不再只凭文件存在判断导航资源可用。
+    maps = []
+    for name in task._registry.names():
+        world = task._registry.get(name)
+        base = task._patrol_load_base_image(world)
+        if base is None:
+            raise ValueError('导航底图无法解码：' + name)
+        maps.append({'name': name, 'shape': list(base.shape)})
+        del base
     channels = any(value is not None for value in (task._capture, task._interaction, task._ocr_engine))
-    return {'ok': not channels and task.icon is None, 'no_game_io': not channels,
-            'scope': 'task_construction_and_local_templates_only', 'task': task.name,
+    return {'ok': bool(maps) and not channels and task.icon is None, 'no_game_io': not channels,
+            'scope': 'task_construction_templates_and_navigation_map_decode', 'task': task.name,
+            'navigation_maps': maps,
             'special_icon_shape': list(icon.template.shape), 'arrow_templates': len(arrow),
             'note': '未运行run、未创建TaskRunner、未初始化游戏通道'}
