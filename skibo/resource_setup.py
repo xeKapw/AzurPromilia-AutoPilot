@@ -11,12 +11,15 @@ import re
 import shutil
 import ssl
 import threading
+import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler, Request
 
-from skibo.map_download import assemble, validate_recipe, valid_digest
-from skibo.resource_https import PublicDNS, PinnedHTTPSHandler
+from skibo.map_download import assemble, validate_recipe, valid_digest, tile_urls
+from skibo.resource_https import PublicDNS, PinnedHTTPSHandler, PinnedHTTPSPool
+from skibo.resource_tile_cache import TileCache
+from skibo.resource_scheduler import TileScheduler
 
 MAX_BYTES = 1024 * 1024 * 1024
 IDENTITY = re.compile(r'^[a-z0-9][a-z0-9._-]{0,63}$')
@@ -94,12 +97,26 @@ class ResourceSetup:
         self._thread = None
         self._state = 'idle'
         self._error = ''
-        self._progress = dict(bytes=0,total=0)
+        self._progress = self._empty_progress(0, 0)
+        self._pool = None
+        self._started = time.monotonic()
+        self._tile_counter = 0
+        self._tile_indices = {}
         self._verified_files = {}
         self._packages, self._hosts = [], set()
         self._catalog_state, self._hint = 'configuration_required', '尚未配置可下载资源。可先通过地图管理导入本地地图。'
         self._dns=PublicDNS(())
         self._load()
+
+    @staticmethod
+    def _empty_progress(total, tiles):
+        return dict(bytes=0, total=total, tiles_total=tiles, tiles_completed=0, tiles_cached=0,
+                    network_bytes=0, phase='waiting', speed_bps=0., eta=None, eta_seconds=None,
+                    source='', archive_error='')
+
+    @staticmethod
+    def _tile_count(entry):
+        return len(entry['tiles']['files']) if entry.get('kind') == 'tile_recipe' else 0
 
     def _load(self):
         try:
@@ -215,8 +232,13 @@ class ResourceSetup:
             if len(selected)!=len(package_ids):raise ValueError('选择的资源不在当前清单中')
             # 已有资源完整性由工作器校验，不让大文件hash占用API/取消锁。
             self._state,self._error='running',''
-            self._progress=dict(bytes=0,total=sum(p['download_size'] for p in selected),
-                packages={p['id']:dict(bytes=0,total=p['download_size'],status='waiting') for p in selected})
+            self._progress=self._empty_progress(sum(p['download_size'] for p in selected),
+                sum(self._tile_count(f) for p in selected for f in p['files']))
+            self._progress['packages']={p['id']:{**self._empty_progress(p['download_size'],
+                sum(self._tile_count(f) for f in p['files'])), 'status':'waiting'} for p in selected}
+            self._started=time.monotonic()
+            self._tile_counter=0
+            self._tile_indices={}
             self._cancel.clear()
             self._thread=threading.Thread(target=self._run,args=(selected,),name='resource-setup',daemon=True)
             self._thread.start()
@@ -229,6 +251,24 @@ class ResourceSetup:
         with self._lock:
             self._progress['bytes']+=count
             self._progress['packages'][package_id]['bytes']+=count
+
+    def _transfer(self, package_id, count):
+        with self._lock:
+            self._progress['network_bytes'] += count
+            self._progress['packages'][package_id]['network_bytes'] += count
+            elapsed=max(.001, time.monotonic()-self._started)
+            for progress in (self._progress, self._progress['packages'][package_id]):
+                progress['speed_bps']=progress['network_bytes']/elapsed
+                remaining=max(0, progress['total']-progress['bytes'])
+                progress['eta']=remaining/progress['speed_bps'] if progress['speed_bps'] else None
+                progress['eta_seconds']=progress['eta']
+
+    def _tile_done(self, package_id, tile, *, cached=False):
+        self._advance(package_id, tile['size'])
+        with self._lock:
+            for progress in (self._progress, self._progress['packages'][package_id]):
+                progress['tiles_completed'] += 1
+                progress['tiles_cached'] += int(cached)
 
     def _phase(self,package_id,value):
         with self._lock:
@@ -248,17 +288,21 @@ class ResourceSetup:
                 chunk=source.read(min(128*1024,entry['size']-count+1))
                 if not chunk:break
                 count+=len(chunk)
+                if entry.get('url'):self._transfer(package_id,len(chunk))
                 if count>entry['size']:raise ValueError('资源大小超过清单')
                 writer.write(chunk);digest.update(chunk)
-                if advance:self._advance(package_id,len(chunk))
         if count!=entry['size'] or digest.hexdigest()!=entry['sha256']:raise ValueError('资源大小或SHA256校验不符')
         self._check_cancel()
+        if advance:self._advance(package_id,count)
 
     def _fetch_tile(self,opener,tile,package_id):
         # 只重试内存缓冲中的网络读取；size/hash/解码、策略及磁盘写入均不在重试范围。
         with self._lock:
-            previous=self._progress.get('tile',{})
-            index=previous.get('index',0)+1
+            index=self._tile_indices.get(id(tile))
+            if index is None:
+                self._tile_counter+=1
+                index=self._tile_counter
+        urls=tile_urls(tile)
         for attempt in range(1,4):
             self._check_cancel()
             info=dict(x=tile['x'],y=tile['y'],index=index,attempt=attempt)
@@ -268,23 +312,101 @@ class ResourceSetup:
             self._phase(package_id,'downloading')
             try:
                 with io.BytesIO() as writer:
-                    self._copy_source(opener,tile,writer,package_id,advance=False)
+                    source={**tile,'url':urls[min(attempt-1,len(urls)-1)]}
+                    self._copy_source(opener,source,writer,package_id,advance=False)
                     raw=writer.getvalue()
                 self._check_cancel()
-                self._advance(package_id,len(raw))
                 return raw
             except (OSError,URLError) as exc:
                 if isinstance(exc,InterruptedError):raise
-                if isinstance(exc,HTTPError):exc.close()
+                self._check_cancel()
+                if isinstance(exc,HTTPError):
+                    if exc.code==429 and self._pool is not None:
+                        self._pool.cooldown(source['url'],exc.headers.get('Retry-After') if exc.headers else None)
+                    exc.close()
                 message=_network_message(exc)
                 with self._lock:
-                    self._progress['tile']['cause']=message
-                    self._progress['packages'][package_id]['tile']['cause']=message
+                    info['cause']=message
+                    self._progress['tile']=dict(info)
+                    self._progress['packages'][package_id]['tile']=dict(info)
                 if not _retry_network(exc) or attempt==3:
                     raise ResourceNetworkError(message) from exc
                 self._phase(package_id,'retry_wait')
                 if self._cancel.wait(attempt):raise InterruptedError('资源准备已取消')
                 self._check_cancel()
+
+    def _try_archive(self, opener, entry, package_id, cache):
+        if not entry['tiles'].get('archive'):
+            return False
+        from skibo.map_archive import download_archive, archive_source
+        outer=self
+        class CountedResponse:
+            def __init__(self, response):self.response=response
+            def __getattr__(self, name):return getattr(self.response,name)
+            def __enter__(self):return self
+            def __exit__(self, *args):self.response.close()
+            def read(self, size=-1):
+                outer._check_cancel()
+                raw=self.response.read(size)
+                outer._transfer(package_id,len(raw))
+                return raw
+        def opened(url, headers=None):
+            self._check_cancel()
+            try:
+                response=opener.open(Request(self._url(url),headers={
+                    'User-Agent':'APAP-resource-setup/1',**(headers or {})}),timeout=15)
+                self._url(response.geturl())
+                return CountedResponse(response)
+            except HTTPError as exc:
+                if exc.code==429 and self._pool is not None:
+                    self._pool.cooldown(url,exc.headers.get('Retry-After') if exc.headers else None)
+                raise
+        def progress(done,total):
+            with self._lock:
+                self._progress['archive']={'completed':done,'total':total}
+                self._progress['packages'][package_id]['archive']={'completed':done,'total':total}
+        try:
+            self._phase(package_id,'archive')
+            directory=safe_path(self.root,'resource_setup/archives')
+            directory.mkdir(parents=True,exist_ok=True)
+            path=download_archive(entry['tiles']['archive'],directory,open_url=opened,
+                validate_url=self._url,check_cancel=self._check_cancel,progress=progress)
+            with archive_source(entry,path,check_cancel=self._check_cancel) as fetch:
+                for tile in entry['tiles']['files']:
+                    self._check_cancel()
+                    cache.store(fetch(tile),tile,entry['tiles']['tile_size'])
+            return True
+        except InterruptedError:
+            raise
+        except Exception:
+            # 不把私有URL、token、压缩包异常文本暴露给API；同一配方回退，不混入未知像素。
+            self._check_cancel()
+            self._phase(package_id,'tile_fallback')
+            return False
+
+    def _prefetch(self, opener, recipes, cache):
+        groups=[]
+        for package_id,entry in recipes:
+            self._check_cancel()
+            archived=self._try_archive(opener,entry,package_id,cache)
+            missing=[]
+            self._phase(package_id,'verifying_cache')
+            for tile in entry['tiles']['files']:
+                self._check_cancel()
+                self._tile_counter+=1
+                self._tile_indices[id(tile)]=self._tile_counter
+                if cache.load(tile,entry['tiles']['tile_size']) is not None:
+                    self._tile_done(package_id,tile,cached=not archived)
+                else:
+                    missing.append((package_id,entry,tile))
+            groups.append(missing)
+        def fetch(package_id,entry,tile):
+            self._check_cancel()
+            raw=self._fetch_tile(opener,tile,package_id)
+            # 即使其他块取消，已完整取得且验证成功的块仍原子落盘以备重启。
+            cache.store(raw,tile,entry['tiles']['tile_size'])
+            self._tile_done(package_id,tile)
+        TileScheduler(check_cancel=self._check_cancel,abort=self._pool.close).run(groups,fetch)
 
     def _run(self,packages):
         stage=None
@@ -299,7 +421,32 @@ class ResourceSetup:
                 def redirect_request(self,req,fp,code,msg,headers,newurl):
                     outer._url(newurl)
                     return super().redirect_request(req,fp,code,msg,headers,newurl)
-            opener=build_opener(ProxyHandler({}),Redirects(),PinnedHTTPSHandler(self._dns,self._url))
+            pool=PinnedHTTPSPool(self._dns,self._url,self._cancel)
+            with self._lock:self._pool=pool
+            opener=build_opener(ProxyHandler({}),Redirects(),PinnedHTTPSHandler(self._dns,self._url,pool=pool))
+            cache=TileCache(self.root,safe_path=safe_path)
+            existing=set()
+            recipes=[]
+            # 所有目标先校验，避免发现旧资源冲突前已经下载另一张图。
+            for package in packages:
+                for entry in package['files']:
+                    self._check_cancel()
+                    destination=safe_path(self.root,entry['path'])
+                    if destination.exists():
+                        self._phase(package['id'],'verifying')
+                        if not self._matches(destination,entry):raise ValueError('已存在不同版本的资源；原文件保持不变，请使用新的数据目录。')
+                        self._check_cancel()
+                        existing.add(entry['path'])
+                        self._advance(package['id'],self._source_size(entry))
+                        with self._lock:
+                            self._verified_files[str(destination)]=(self._identity(destination),entry['sha256'])
+                            count=self._tile_count(entry)
+                            self._progress['tiles_completed']+=count
+                            self._progress['packages'][package['id']]['tiles_completed']+=count
+                    elif entry.get('kind')=='tile_recipe':
+                        recipes.append((package['id'],entry))
+            self._prefetch(opener,recipes,cache)
+            # 大图只在协调线程串行拼图；工作器不持有最终canvas。
             for package in packages:
                 with self._lock:self._progress['packages'][package['id']]['status']='running'
                 for index,entry in enumerate(package['files']):
@@ -309,15 +456,11 @@ class ResourceSetup:
                         self._progress.pop('tile',None)
                         self._progress['packages'][package['id']].pop('tile',None)
                     destination=safe_path(self.root,entry['path'])
-                    if destination.exists():
-                        self._phase(package['id'],'verifying')
-                        if not self._matches(destination,entry):raise ValueError('已存在不同版本的资源；原文件保持不变，请使用新的数据目录。')
-                        self._advance(package['id'],self._source_size(entry))
-                        with self._lock:self._verified_files[str(destination)]=(self._identity(destination),entry['sha256'])
+                    if entry['path'] in existing:
                         continue
                     temporary=stage/(package['id']+'-'+str(index))
                     if entry.get('kind')=='tile_recipe':
-                        assemble(entry,temporary,fetch_tile=lambda tile:self._fetch_tile(opener,tile,package['id']),
+                        assemble(entry,temporary,fetch_tile=lambda tile:cache.require(tile,entry['tiles']['tile_size']),
                             check_cancel=self._check_cancel,phase=lambda value:self._phase(package['id'],value))
                     else:
                         self._phase(package['id'],'downloading')
@@ -350,6 +493,10 @@ class ResourceSetup:
             else:message='资源读取或写入失败，请检查网络、权限和安装文件。'
             with self._lock:self._state,self._error='failed',message
         finally:
+            with self._lock:
+                pool=self._pool
+                self._pool=None
+            if pool is not None:pool.close()
             if self._state!='completed':
                 for destination,entry,identity in reversed(installed):
                     try:
@@ -361,12 +508,16 @@ class ResourceSetup:
 
     def cancel(self):
         with self._lock:
+            pool=self._pool
             if self._thread and self._thread.is_alive():
                 self._state='cancelling';self._cancel.set()
+        if pool is not None:pool.close()
         return self.status()
 
     def close(self,timeout=3.):
         self._cancel.set()
+        with self._lock:pool=self._pool
+        if pool is not None:pool.close()
         thread=self._thread
         if thread is not None:thread.join(timeout)
         return thread is None or not thread.is_alive()

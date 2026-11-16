@@ -4,7 +4,8 @@
   "source_url": "https://ap-map.csxylic.com/",
   "notice": "只有两张地图底图联网下载；模板、通用识别、图标与OCR随程序提供。",
   "download_hosts": [
-    "ap-tiles.csxylic.com"
+    "ap-tiles.csxylic.com",
+    "github.com"
   ],
   "packages": [
     {
@@ -1818,7 +1819,14 @@
                 "size": 17606,
                 "sha256": "e804526fdeca104d38c972f4e4c292e36aecc739ee744b61d3a832f6678e1464"
               }
-            ]
+            ],
+            "archive": {
+              "size": 9381212,
+              "sha256": "7231cdceadc3484d1c26d24b396ec4897fa9a1bcb7c6b29ace8ea538d8678162",
+              "urls": [
+                "https://github.com/xeKapw/Autopliot-AzurPromilia/releases/download/map-resources-v1/apap-map-felis-tiles-20261114-v1.zip"
+              ]
+            }
           }
         }
       ]
@@ -3634,7 +3642,14 @@
                 "size": 14086,
                 "sha256": "9ffb2039fca680998c88b1aa39fc2eff638fe4a73d1b055c0e75a837ddb09170"
               }
-            ]
+            ],
+            "archive": {
+              "size": 9573876,
+              "sha256": "402388ab542b8e3b8bc3a649777c59cea37f4670a45433635095ed3d5eecbbae",
+              "urls": [
+                "https://github.com/xeKapw/Autopliot-AzurPromilia/releases/download/map-resources-v1/apap-map-sprout_valley-tiles-20261114-v1.zip"
+              ]
+            }
           }
         }
       ]

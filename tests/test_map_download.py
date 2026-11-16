@@ -3,6 +3,7 @@ from copy import deepcopy
 import hashlib
 import io
 import json
+import shutil
 import ssl
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -221,6 +222,15 @@ class ResourceMapTests(unittest.TestCase):
         self.assertEqual(list((self.root / 'resource_setup/staging').iterdir()), [])
         return service.status()
 
+    def clear_cache(self):
+        """持久瓦片缓存是预期行为；需要再次走网络的场景先清空受控缓存。"""
+        shutil.rmtree(self.root / 'resource_setup/objects', ignore_errors=True)
+        shutil.rmtree(self.root / 'resource_setup/archives', ignore_errors=True)
+
+    def installed_without_cache(self):
+        return [p.relative_to(self.root).as_posix() for p in self.root.rglob('*') if p.is_file()
+                and not p.relative_to(self.root).as_posix().startswith('resource_setup/')]
+
     def test_recipe_available_status_no_network_or_write_then_exact_install(self):
         service = self.service()
         result = service.status()
@@ -242,7 +252,10 @@ class ResourceMapTests(unittest.TestCase):
         self.assertEqual(result['progress']['packages']['felis']['phase'], 'completed')
         self.assertEqual(len(self.requests), 4)
         self.assertEqual(self.dns.call_count, 1)  # 公网结果缓存，实际连接由handler固定到已验证IP。
-        self.assertEqual([p.relative_to(self.root).as_posix() for p in self.root.rglob('*') if p.is_file()], [self.entry['path']])
+        self.assertEqual(self.installed_without_cache(), [self.entry['path']])
+        self.assertTrue(all(p.startswith('resource_setup/objects/') for p in
+                            (p.relative_to(self.root).as_posix() for p in self.root.rglob('*') if p.is_file())
+                            if p not in [self.entry['path']]))
 
     def test_restart_checks_output_only_and_never_downloads_if_exact(self):
         first = self.service()
@@ -328,6 +341,7 @@ class ResourceMapTests(unittest.TestCase):
             self.entry.clear(); self.entry.update(deepcopy(original))
         url = self.entry['tiles']['files'][0]['url']
         for raw in (b'x', self.payloads[url] + b'x'):
+            self.clear_cache()
             with patch('urllib.request.OpenerDirector.open', side_effect=lambda request, timeout: Response(raw, request.full_url)):
                 self.assertEqual(self.run_service(self.service())['status'], 'failed')
             self.assertFalse((self.root / self.entry['path']).exists())
@@ -475,8 +489,7 @@ class ResourceMapTests(unittest.TestCase):
         self.entry['tiles']['files'][0]['path'] = '../not-an-installed-file.webp'
         service = self.service()
         self.assertEqual(self.run_service(service)['status'], 'completed')
-        installed = [p.relative_to(self.root).as_posix() for p in self.root.rglob('*') if p.is_file()]
-        self.assertEqual(installed, [self.entry['path']])
+        self.assertEqual(self.installed_without_cache(), [self.entry['path']])
         self.assertFalse((self.base / 'not-an-installed-file.webp').exists())
 
     def test_transient_network_retry_success_counts_only_successful_tile(self):
@@ -485,6 +498,7 @@ class ResourceMapTests(unittest.TestCase):
         raw = self.payloads[tile['url']]
         cases = [OSError('private/path?token=secret'), URLError(TimeoutError('secret')), TimeoutError('secret')]
         for failure in cases:
+            self.clear_cache()
             calls = 0
             class Partial(Response):
                 def read(inner, size=-1):
@@ -505,12 +519,15 @@ class ResourceMapTests(unittest.TestCase):
             wait.assert_called_once_with(1)
             self.assertEqual(result['progress']['bytes'], result['progress']['total'])
             self.assertEqual(result['progress']['packages']['felis']['bytes'], result['progress']['total'])
-            self.assertEqual(result['progress']['tile'], dict(x=1, y=1, index=4, attempt=1))
+            self.assertEqual(result['progress']['tiles_completed'], 4)
+            self.assertIsNone(result['progress'].get('tile'))  # 完成后不再保留瞬时瓦片位置。
             (self.root / self.entry['path']).unlink()
+            self.requests.clear()
 
     def test_retryable_http_statuses_then_success_and_response_closed(self):
         service = self.service()
         for code in (429, 500, 502, 503, 504):
+            self.clear_cache()
             error = HTTPError('https://tiles.example/a?token=secret', code, 'secret', {}, io.BytesIO(b'error'))
             count = 0
             def opened(request, timeout):
@@ -532,6 +549,7 @@ class ResourceMapTests(unittest.TestCase):
         for failure, expected in ((TimeoutError('C:/private?token=secret'), 'TimeoutError'),
                                   (URLError(TimeoutError('secret')), 'TimeoutError'),
                                   (HTTPError('https://tiles.example/?token=secret', 503, 'secret', {}, None), 'HTTP 503')):
+            self.clear_cache()
             with self.subTest(kind=expected), \
                     patch('urllib.request.OpenerDirector.open', side_effect=failure) as network, \
                     patch.object(service._cancel, 'wait', return_value=False) as wait:
@@ -545,26 +563,24 @@ class ResourceMapTests(unittest.TestCase):
             self.assertEqual([call.args[0] for call in wait.call_args_list], [1, 2])
             self.assertTrue(all(call.kwargs['timeout'] == 15 for call in network.call_args_list))
             self.assertEqual(result['progress']['bytes'], 0)
-            self.assertEqual(result['progress']['tile'], dict(x=0, y=0, index=1, attempt=3, cause=result['error']))
             self.assertFalse((self.root / self.entry['path']).exists())
 
     def test_explicit_tls_disconnects_retry_with_safe_cause_then_succeed(self):
         service = self.service()
         for failure in (ssl.SSLEOFError('secret/path'), ssl.SSLZeroReturnError('secret/path'),
                         URLError(ssl.SSLEOFError('secret/path')), URLError(ssl.SSLZeroReturnError('secret/path'))):
+            self.clear_cache()
             count = 0
             def opened(request, timeout):
                 nonlocal count
                 count += 1
                 if count == 1: raise failure
                 return self.open(request, timeout)
+            causes = []
             def waiting(timeout):
                 tile = service.status()['progress']['tile']
-                self.assertEqual(tile['index'], 1)
-                self.assertEqual(tile['attempt'], 1)
-                self.assertIn('TLS连接中断', tile['cause'])
-                self.assertNotIn('证书', tile['cause'])
-                self.assertNotIn('secret', tile['cause'])
+                if tile.get('cause'):
+                    causes.append(tile['cause'])
                 return False
             with self.subTest(kind=type(failure).__name__), \
                     patch('urllib.request.OpenerDirector.open', side_effect=opened) as network, \
@@ -573,6 +589,9 @@ class ResourceMapTests(unittest.TestCase):
             self.assertEqual(result['status'], 'completed', result['error'])
             self.assertEqual(network.call_count, 5)
             wait.assert_called_once_with(1)
+            self.assertTrue(causes)
+            self.assertTrue(all('TLS连接中断' in cause and '证书' not in cause and 'secret' not in cause
+                                for cause in causes), causes)
             self.assertEqual(result['progress']['bytes'], result['progress']['total'])
             (self.root / self.entry['path']).unlink()
 

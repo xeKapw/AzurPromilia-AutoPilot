@@ -73,7 +73,7 @@ for (const mode of [{ readonly: true }, { busy: true }, { status: 'running' }]) 
   }
   data = original
 }
-for (const [phase, label] of Object.entries({ downloading: '正在下载瓦片', assembling: '正在拼接底图', verifying: '正在校验底图', installing: '正在安装地图' })) {
+for (const [phase, label] of Object.entries({ downloading: '正在下载', retry_wait: '正在重试', assembling: '正在生成地图', verifying: '正在校验', installing: '正在安装' })) {
   data = { ...data, status: 'running', progress: { bytes: 1024, total: 2048, phase } }
   tree = render()
   assert.match(text(tree), new RegExp(label))
@@ -81,6 +81,15 @@ for (const [phase, label] of Object.entries({ downloading: '正在下载瓦片',
   assert.equal(progress.props.value, 1024)
   assert.equal(progress.props.max, 2048)
 }
+data = { ...data, status: 'running', progress: { bytes: 4096, total: 8192, tiles_completed: 7, tiles_total: 16, tiles_cached: 3, speed_bps: 2048, eta_seconds: 4, packages: { felis: { bytes: 2048, total: 4096, tiles_completed: 4, tiles_total: 8, tiles_cached: 2, phase: 'downloading', status: 'running', source: 'GitHub Release' } } } }
+assert.match(text(render()), /已完成 7 \/ 16 块/)
+assert.match(text(render()), /已完成 4 \/ 8 块/)
+assert.match(text(render()), /复用 3 块/)
+assert.match(text(render()), /KiB\/s/)
+assert.match(text(render()), /剩余约 4 秒/)
+assert.doesNotMatch(text(render()), /\/ 256 块/)
+data = { ...data, status: 'idle' }
+assert.ok(button(render(), '继续下载'))
 data = { ...data, status: 'completed' }
 assert.match(text(render()), /退出并重新打开软件后使用，不会自动开始巡航/)
 data = { ...data, status: 'idle', checks: [...data.checks, { key: 'templates', available: false }] }

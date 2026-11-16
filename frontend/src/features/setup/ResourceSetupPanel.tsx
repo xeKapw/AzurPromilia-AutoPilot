@@ -8,7 +8,11 @@ const sourceLink = (value: string) => {
   try { const url = new URL(value); return url.protocol === 'https:' && !url.username && !url.password ? url.href : null } catch { return null }
 }
 const sizeText = (bytes: number) => bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MiB` : `${Math.round(bytes / 1024)} KiB`
-const phaseText = (phase?: string) => ({ downloading: '正在下载瓦片', retry_wait: '网络中断，正在重试', assembling: '正在拼接底图', verifying: '正在校验底图', installing: '正在安装地图' })[phase ?? ''] ?? '正在准备地图'
+const phaseText = (phase?: string) => ({ downloading: '正在下载', archive: '正在下载资源包', downloading_archive: '正在下载资源包', resuming: '正在继续下载', cache_check: '正在检查已下载内容', retry_wait: '网络中断，正在重试', assembling: '正在生成地图', verifying: '正在校验', installing: '正在安装', completed: '已完成' })[phase ?? ''] ?? '正在准备地图'
+const remainingText = (seconds?: number | null) => {
+  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return ''
+  return seconds < 60 ? `约 ${Math.max(1, Math.ceil(seconds))} 秒` : `约 ${Math.ceil(seconds / 60)} 分钟`
+}
 
 export function ResourceSetupPanel() {
   const query = useResourceSetup()
@@ -53,14 +57,20 @@ export function ResourceSetupPanel() {
             <div className="min-w-0 flex-1 space-y-1 text-sm">
               <p className="font-medium">{item.label}<span className="ml-2 text-xs text-muted-foreground">{item.version} · 安装后 {sizeText(item.size)}</span></p>
               {item.installed && <p className="text-xs text-primary">已安装并通过清单校验</p>}
-              <p className="break-all text-xs text-muted-foreground">来源：{sourceLink(item.source_url)
-                ? <a href={sourceLink(item.source_url) ?? undefined} target="_blank" rel="noreferrer" className="rounded-sm underline underline-offset-2 outline-none focus-visible:ring-[3px] focus-visible:ring-ring" onClick={(event) => event.stopPropagation()}>{item.source_url}</a>
-                : item.source_url || '随程序提供'}</p>
-              {item.license_note && <p className="text-xs text-muted-foreground">{item.license_note}</p>}
+              <details className="text-xs text-muted-foreground" onClick={(event) => event.stopPropagation()}>
+                <summary className="cursor-pointer">下载详情</summary>
+                <p className="mt-2 break-all">资料来源：{sourceLink(item.source_url)
+                  ? <a href={sourceLink(item.source_url) ?? undefined} target="_blank" rel="noreferrer" className="rounded-sm underline underline-offset-2 outline-none focus-visible:ring-[3px] focus-visible:ring-ring">{item.source_url}</a>
+                  : item.source_url || '随程序提供'}</p>
+                {data.progress.packages?.[item.id]?.source && <p>当前线路：{data.progress.packages[item.id].source}</p>}
+                {data.progress.packages?.[item.id]?.archive_error && <p>资源包线路不可用，已尝试备用线路：{data.progress.packages[item.id].archive_error}</p>}
+                {item.license_note && <p>{item.license_note}</p>}
+              </details>
               {item.reason && <p className="text-xs text-warning">{item.reason}</p>}
               {data.progress.packages?.[item.id] && <div className="space-y-1 pt-2">
                 <progress aria-label={`${item.label}下载进度`} className="h-2 w-full accent-primary" value={data.progress.packages[item.id].bytes} max={Math.max(1, data.progress.packages[item.id].total)} />
-                <p className="text-xs text-muted-foreground">{sizeText(data.progress.packages[item.id].bytes)} / {sizeText(data.progress.packages[item.id].total)} · {data.progress.packages[item.id].status === 'waiting' ? '等待中' : data.progress.packages[item.id].status === 'verified' ? '校验完成' : phaseText(data.progress.phase)}</p>
+                <p className="text-xs text-muted-foreground">{sizeText(data.progress.packages[item.id].bytes)} / {sizeText(data.progress.packages[item.id].total)} · {data.progress.packages[item.id].status === 'waiting' ? '等待中' : data.progress.packages[item.id].status === 'verified' ? '校验完成' : phaseText(data.progress.packages[item.id].phase ?? data.progress.phase)}</p>
+                {!!data.progress.packages[item.id].tiles_total && <p className="text-xs text-muted-foreground">已完成 {data.progress.packages[item.id].tiles_completed ?? 0} / {data.progress.packages[item.id].tiles_total} 块{data.progress.packages[item.id].tiles_cached ? ` · 复用 ${data.progress.packages[item.id].tiles_cached} 块` : ''}</p>}
               </div>}
             </div>
           </label>)}
@@ -68,12 +78,13 @@ export function ResourceSetupPanel() {
         {running && <div role="status" className="space-y-2 rounded-xl border p-4">
           <p className="text-sm">{data.status === 'cancelling' ? '正在取消…' : phaseText(data.progress.phase)}</p>
           <progress className="h-2 w-full accent-primary" value={data.progress.bytes} max={Math.max(1, data.progress.total)} />
-          <p className="truncate text-xs text-muted-foreground">{sizeText(data.progress.bytes)} / {sizeText(data.progress.total)} · {data.progress.tile ? `第 ${data.progress.tile.index} / 256 块${data.progress.tile.attempt > 1 ? ` · 第 ${data.progress.tile.attempt} 次尝试` : ''}` : data.progress.file ?? ''}</p>
+          <p className="text-xs text-muted-foreground">{sizeText(data.progress.bytes)} / {sizeText(data.progress.total)}{data.progress.tiles_total ? ` · 已完成 ${data.progress.tiles_completed ?? 0} / ${data.progress.tiles_total} 块` : ''}</p>
+          <p className="text-xs text-muted-foreground">{data.progress.speed_bps != null && data.progress.speed_bps > 0 ? `${sizeText(data.progress.speed_bps)}/s` : '正在测量速度'}{remainingText(data.progress.eta_seconds) ? ` · 剩余${remainingText(data.progress.eta_seconds)}` : ''}{data.progress.tiles_cached ? ` · 复用 ${data.progress.tiles_cached} 块` : ''}</p>
         </div>}
         {data.error && <p role="alert" className="text-sm text-warning">{data.error}</p>}
         {data.status === 'completed' && <p role="status" className="flex items-center gap-2 text-sm text-primary"><PackageCheck className="size-4" />所选地图已准备完成。请退出并重新打开软件后使用，不会自动开始巡航。</p>}
         <div className="flex flex-wrap items-center gap-3">
-          <Button disabled={locked || !chosen.length || data.catalog_status !== 'ready'} onClick={() => start.mutate(chosen.map((item) => item.id))}><Download />下载所选地图</Button>
+          <Button disabled={locked || !chosen.length || data.catalog_status !== 'ready'} onClick={() => start.mutate(chosen.map((item) => item.id))}><Download />{data.status !== 'completed' && (data.progress.tiles_completed ?? 0) > 0 ? '继续下载' : '下载所选地图'}</Button>
           {running && <Button variant="outline" disabled={cancel.isPending || data.status === 'cancelling'} onClick={() => cancel.mutate()}>取消</Button>}
         </div>
         <p className="text-xs leading-relaxed text-muted-foreground">下载后会校验文件完整性，再拼接与安装地图；不会覆盖你已有的不同版本资源，也不改动你的配置和记录。已有本地地图可以在地图页的"地图管理"里导入。</p>

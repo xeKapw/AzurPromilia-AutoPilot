@@ -15,6 +15,18 @@ def valid_digest(value):
     return isinstance(value, str) and re.fullmatch(r'[a-f0-9]{64}', value) is not None
 
 
+def tile_urls(tile):
+    """旧单地址或同一身份的候选地址；只读取，不改写配方。"""
+    if 'url' in tile and 'urls' in tile:
+        raise ValueError('地图瓦片不能混用单地址和候选地址')
+    urls = [tile['url']] if 'url' in tile else tile.get('urls')
+    if (not isinstance(urls, list) or not 1 <= len(urls) <= 8
+            or any(not isinstance(url, str) or not url for url in urls)
+            or len(set(urls)) != len(urls)):
+        raise ValueError('地图瓦片需声明唯一下载地址或候选地址')
+    return tuple(urls)
+
+
 def validate_recipe(entry, *, validate_url, max_bytes):
     """尺寸为最终像素数，坐标为瓦片索引；源路径不参与安装。"""
     recipe = entry.get('tiles')
@@ -45,9 +57,10 @@ def validate_recipe(entry, *, validate_url, max_bytes):
         if (type(tile.get('size')) is not int or not 0 < tile['size'] <= min(MAX_TILE_BYTES, max_bytes)
                 or not valid_digest(tile.get('sha256'))):
             raise ValueError('地图瓦片大小或校验值无效')
-        if not isinstance(tile.get('url'), str) or not tile['url'] or 'bundled_path' in tile:
+        if 'bundled_path' in tile:
             raise ValueError('地图瓦片需声明唯一下载地址')
-        validate_url(tile['url'])
+        for url in tile_urls(tile):
+            validate_url(url)
         total += tile['size']
     if total > max_bytes:
         raise ValueError('地图瓦片总大小超限')
@@ -70,6 +83,13 @@ def _decode_tile(raw, tile_size):
             return tile.convert('RGB')
     except (OSError, SyntaxError) as exc:
         raise ValueError('地图瓦片WEBP完整解码失败') from exc
+
+
+def validated_tile(raw, tile, tile_size):
+    """先核对字节身份再完整解码；调用方负责关闭返回的RGB图像。"""
+    if len(raw) != tile['size'] or hashlib.sha256(raw).hexdigest() != tile['sha256']:
+        raise ValueError('地图瓦片大小或SHA256校验不符')
+    return _decode_tile(raw, tile_size)
 
 
 class _PNGWriter:
@@ -102,10 +122,8 @@ def assemble(entry, output, *, fetch_tile, check_cancel, phase):
         for tile in recipe['files']:
             check_cancel()
             raw = fetch_tile(tile)
-            if len(raw) != tile['size'] or hashlib.sha256(raw).hexdigest() != tile['sha256']:
-                raise ValueError('地图瓦片大小或SHA256校验不符')
             check_cancel()
-            with _decode_tile(raw, recipe['tile_size']) as decoded:
+            with validated_tile(raw, tile, recipe['tile_size']) as decoded:
                 image.paste(decoded, (tile['x'] * recipe['tile_size'], tile['y'] * recipe['tile_size']))
             check_cancel()
         phase('assembling')

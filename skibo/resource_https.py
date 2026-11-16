@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from email.utils import parsedate_to_datetime
 import http.client
 import ipaddress
 import json
@@ -210,12 +211,229 @@ class PublicDNS:
             return result
 
 
-class PinnedHTTPSHandler(HTTPSHandler):
-    def __init__(self, resolver, validate_url):
-        super().__init__()
+MAX_RETRY_AFTER = 30.
+
+
+def retry_after_seconds(value, *, now=None, default=1.):
+    """仅接受秒数或HTTP日期；服务端等待不能无限阻塞任务。"""
+    try:
+        if isinstance(value, str) and value.strip().isdigit():
+            delay = float(value.strip())
+        else:
+            stamp = parsedate_to_datetime(value)
+            if stamp.tzinfo is None:
+                raise ValueError('HTTP日期缺少时区')
+            delay = stamp.timestamp() - (time.time() if now is None else now)
+        return max(0., min(MAX_RETRY_AFTER, delay))
+    except (TypeError, ValueError, OverflowError, IndexError):
+        return max(0., min(MAX_RETRY_AFTER, default))
+
+
+def _abort_connection(connection):
+    # shutdown使另一线程阻塞中的read立即结束；只操作本任务拥有的连接。
+    try:
+        if connection.sock is not None:
+            connection.sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    connection.close()
+
+
+class _PooledResponse:
+    def __init__(self, pool, origin, connection, response, url):
+        self.pool, self.origin, self.connection = pool, origin, connection
+        self.response, self.url = response, url
+        self.status = self.code = response.status
+        self.msg = response.reason
+        self.headers = response.headers
+        self._complete = self._closed = False
+        # Connection: close响应会把socket从connection转交response，取消仍需关闭它。
+        self._socket = getattr(getattr(getattr(response, 'fp', None), 'raw', None), '_sock', None)
+
+    def abort(self):
+        try:
+            if self._socket is not None:
+                self._socket.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.close()
+
+    def geturl(self):
+        return self.url
+
+    def getcode(self):
+        return self.code
+
+    def info(self):
+        return self.headers
+
+    def read(self, size=-1):
+        try:
+            # urllib的跳转处理会无界read错误页。拒绝读取错误/跳转体，连接丢弃。
+            if self.status not in (200, 206):
+                return b''
+            data = self.response.read(size)
+            if not data or self.response.isclosed():
+                self._complete = True
+            return data
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        reusable = self._complete and not self.response.will_close
+        try:
+            self.response.close()
+        finally:
+            with self.pool._condition:
+                self.pool._responses.discard(self)
+            self.pool._release(self.origin, self.connection, reusable)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, value, traceback):
+        if kind is not None:
+            self._complete = False
+        self.close()
+
+
+class PinnedHTTPSPool:
+    """任务私有、每origin最多两条exclusive连接；完整读完才允许复用。"""
+    def __init__(self, resolver, validate_url, cancel=None, *, per_origin=2, total=4):
+        if (type(per_origin) is not int or not 1 <= per_origin <= 2
+                or type(total) is not int or not 1 <= total <= 4):
+            raise ValueError('资源连接池大小无效')
         self.resolver, self.validate_url = resolver, validate_url
+        self.cancel = cancel or threading.Event()
+        self.per_origin, self.total = per_origin, total
+        self._condition = threading.Condition()
+        self._idle, self._owned, self._counts, self._cooldown = {}, set(), {}, {}
+        self._responses = set()
+        self._closed = False
+
+    def _check(self):
+        if self._closed or self.cancel.is_set():
+            raise InterruptedError('资源准备已取消')
+
+    def cooldown(self, url, value, *, default=1.):
+        origin = urlsplit(url).hostname
+        delay = retry_after_seconds(value, default=default)
+        with self._condition:
+            self._cooldown[origin] = max(self._cooldown.get(origin, 0.), time.monotonic() + delay)
+            self._condition.notify_all()
+        return delay
+
+    def _acquire(self, origin, timeout):
+        with self._condition:
+            while True:
+                self._check()
+                remaining = self._cooldown.get(origin, 0.) - time.monotonic()
+                if remaining <= 0:
+                    idle = self._idle.get(origin, [])
+                    if idle:
+                        return idle.pop()
+                    if self._counts.get(origin, 0) < self.per_origin:
+                        if sum(self._counts.values()) >= self.total:
+                            # 空闲连接不能占满其他origin的全局配额。
+                            for other, connections in self._idle.items():
+                                if connections:
+                                    stale = connections.pop()
+                                    self._owned.remove(stale)
+                                    self._counts[other] -= 1
+                                    stale.close()
+                                    break
+                        if sum(self._counts.values()) < self.total:
+                            self._counts[origin] = self._counts.get(origin, 0) + 1
+                            break
+                self._condition.wait(min(.1, remaining) if remaining > 0 else .1)
+        connection = None
+        try:
+            connection = PinnedHTTPSConnection(origin, addresses=self.resolver.resolve(origin), timeout=timeout)
+            with self._condition:
+                self._check()
+                self._owned.add(connection)
+            return connection
+        except BaseException:
+            if connection is not None:
+                connection.close()
+            with self._condition:
+                self._counts[origin] -= 1
+                self._condition.notify_all()
+            raise
+
+    def _release(self, origin, connection, reusable):
+        with self._condition:
+            if connection not in self._owned:
+                return
+            if reusable and not self._closed and not self.cancel.is_set():
+                self._idle.setdefault(origin, []).append(connection)
+            else:
+                self._owned.remove(connection)
+                self._counts[origin] -= 1
+                connection.close()
+            self._condition.notify_all()
+
+    def open(self, request):
+        self._check()
+        self.validate_url(request.full_url)
+        parsed = urlsplit(request.full_url)
+        if (parsed.scheme != 'https' or parsed.port not in (None, 443) or parsed.username
+                or parsed.password or request.has_proxy() or request._tunnel_host):
+            raise ValueError('资源HTTPS不允许代理或目标变更')
+        origin = parsed.hostname
+        connection = self._acquire(origin, request.timeout)
+        try:
+            self._check()
+            # Host/SNI均由受信原域名生成，调用者不能通过头部改变连接目标。
+            headers = {key: value for key, value in request.header_items()
+                       if key.lower() not in ('host', 'connection', 'proxy-authorization')}
+            headers['Host'] = parsed.netloc
+            headers['Connection'] = 'keep-alive'
+            target = parsed.path or '/'
+            if parsed.query:
+                target += '?' + parsed.query
+            connection.request(request.get_method(), target, body=request.data, headers=headers)
+            response = connection.getresponse()
+            if response.status == 429:
+                self.cooldown(request.full_url, response.headers.get('Retry-After'))
+            wrapped = _PooledResponse(self, origin, connection, response, request.full_url)
+            with self._condition:
+                if self._closed or self.cancel.is_set():
+                    wrapped.abort()
+                    self._check()
+                self._responses.add(wrapped)
+            return wrapped
+        except BaseException:
+            self._release(origin, connection, False)
+            raise
+
+    def close(self):
+        with self._condition:
+            self._closed = True
+            connections = tuple(self._owned)
+            responses = tuple(self._responses)
+            self._owned.clear()
+            self._responses.clear()
+            self._idle.clear()
+            self._condition.notify_all()
+        for connection in connections:
+            _abort_connection(connection)
+        for response in responses:
+            response.abort()
+
+
+class PinnedHTTPSHandler(HTTPSHandler):
+    def __init__(self, resolver, validate_url, *, pool=None):
+        super().__init__()
+        self.resolver, self.validate_url, self.pool = resolver, validate_url, pool
 
     def https_open(self, req):
+        if self.pool is not None:
+            return self.pool.open(req)
         self.validate_url(req.full_url)
         if req.has_proxy() or req._tunnel_host:
             raise ValueError('资源HTTPS不允许代理')

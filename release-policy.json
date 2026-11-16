@@ -2179,8 +2179,8 @@
       "path": "frontend/src/features/setup/ResourceSetupPanel.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION",
-      "sha256": "e25d8611dd00734253e1e6878e9c04da85061686312bd08d746bc484a8c6ab47",
-      "size": 8061
+      "sha256": "5e2bad26272f728611ef9b0a2c9d48e6fd635151a259e9a394c898c5175df2bb",
+      "size": 9672
     },
     {
       "path": "frontend/src/index.css",
@@ -2305,8 +2305,8 @@
       "path": "frontend/src/lib/types.ts",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "05a0ad7d299f1404972281606b17fd8084c7923b9a0be7b033109197469f3406",
-      "size": 19903
+      "sha256": "d0d800b76d9ba0fc45ab2447f963d0989c9fa44196849a0cc5326895b56752f2",
+      "size": 20301
     },
     {
       "path": "frontend/src/lib/useAppearance.ts",
@@ -2410,8 +2410,8 @@
       "path": "resources/setup-catalog.json",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "74f1c21398b748ca5fefe548162683607ed48d2876e69170cf82d3a4a56271ea",
-      "size": 148461
+      "sha256": "6ade87afb4115abf368c253ea9b1a95d63c58a985820cf72619440a8237d3f22",
+      "size": 149186
     },
     {
       "path": "skibo/__init__.py",
@@ -2526,11 +2526,18 @@
       "size": 8704
     },
     {
+      "path": "skibo/map_archive.py",
+      "category": "project-source",
+      "license": "NOASSERTION",
+      "sha256": "676b2d2c85201469f1f2ed8f6b9a3741d2f9f6862940fbdd93578882f6b0584a",
+      "size": 16450
+    },
+    {
       "path": "skibo/map_download.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "ad656aee1db1de87c9f0d03810a703cc17b80f033ba6655bef1fe035c2b20a7a",
-      "size": 5806
+      "sha256": "afd1ef988465bf1fd1644806d1d5d8b07f893c04bacbce01a5827896702db556",
+      "size": 6523
     },
     {
       "path": "skibo/panic_hotkey.py",
@@ -2550,15 +2557,29 @@
       "path": "skibo/resource_https.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "d340ea6fbf4a5b1ff5639406f69b70caae505593c0acce2190ae606981d7bca2",
-      "size": 10109
+      "sha256": "26a4964bc48fa4c48ba04b6c2ebea7e7a5a7277a28ada5b5001b1e86c7fad41f",
+      "size": 18841
+    },
+    {
+      "path": "skibo/resource_scheduler.py",
+      "category": "project-source",
+      "license": "NOASSERTION",
+      "sha256": "ade371d995ee4e5f3cda293dfe57274a81437218ac9d25cacc649926d5a35bcd",
+      "size": 2456
     },
     {
       "path": "skibo/resource_setup.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "f878f60004db9d1fd78451cdbd873de1bf42db305aeffdc7d3a98307bcaaf43d",
-      "size": 21712
+      "sha256": "881be57f0aa68b8b2b63002d52a90510594ee5001056c24c84fa5baa2f97c6c2",
+      "size": 29217
+    },
+    {
+      "path": "skibo/resource_tile_cache.py",
+      "category": "project-source",
+      "license": "NOASSERTION",
+      "sha256": "5d2ec929cba854c500d26e2af456fb12144c2573e17588b5c090917d6440788d",
+      "size": 2378
     },
     {
       "path": "skibo/runtime_identity.py",
@@ -4885,6 +4906,13 @@
       "size": 22336
     },
     {
+      "path": "tests/test_map_archive.py",
+      "category": "engineering",
+      "license": "NOASSERTION",
+      "sha256": "e05330c41e51278330c41844b039d13c9427e0b2621f992c299af34b268fd6a8",
+      "size": 19512
+    },
+    {
       "path": "tests/test_map_contracts.py",
       "category": "engineering",
       "license": "NOASSERTION; source rights/AGPL review pending",
@@ -4895,8 +4923,8 @@
       "path": "tests/test_map_download.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "4d9a8d0bf027c6e9725e44d9508e15519e670d3668408b18d167f83f8f3eb2cb",
-      "size": 37888
+      "sha256": "a02dccc4b78a7534e3fa564a13635c7f13334e6aec4d4a3ca613a948b5463177",
+      "size": 38736
     },
     {
       "path": "tests/test_map_performance.py",
@@ -5730,6 +5758,13 @@
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
       "sha256": "04c7350b052ee27d3456b2c69cc8b749b97aa6c5d399f8e5e804a55cef336747",
       "size": 6185
+    },
+    {
+      "path": "tools/prepare_map_archives.py",
+      "category": "engineering",
+      "license": "NOASSERTION",
+      "sha256": "3b8a4fb41a346c69c38e1153fd35fa751ac7450e4705c23f37cb6f23b4bffa1d",
+      "size": 7038
     },
     {
       "path": "tools/prepare_public_source.py",
