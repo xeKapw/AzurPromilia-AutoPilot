@@ -9,7 +9,9 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import ssl
 import threading
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler, Request
 
@@ -18,6 +20,37 @@ from skibo.resource_https import PublicDNS, PinnedHTTPSHandler
 
 MAX_BYTES = 1024 * 1024 * 1024
 IDENTITY = re.compile(r'^[a-z0-9][a-z0-9._-]{0,63}$')
+RETRY_HTTP = frozenset({429,500,502,503,504})
+
+
+class ResourceNetworkError(ValueError):
+    """只携带类型/HTTP状态，不向API泄漏URL、查询令牌或本机路径。"""
+
+
+def _network_cause(exc):
+    for _ in range(8):
+        if isinstance(exc,URLError) and not isinstance(exc,HTTPError) and isinstance(exc.reason,BaseException):
+            exc=exc.reason
+        else:break
+    return exc
+
+
+def _retry_network(exc):
+    cause=_network_cause(exc)
+    if isinstance(cause,(ssl.SSLError,InterruptedError,ValueError,PermissionError,FileNotFoundError,FileExistsError)):
+        return False
+    if isinstance(cause,HTTPError):return cause.code in RETRY_HTTP
+    return isinstance(cause,(OSError,URLError,TimeoutError))
+
+
+def _network_message(exc):
+    cause=_network_cause(exc)
+    if isinstance(cause,ssl.SSLError):kind='TLS证书或握手验证失败'
+    elif isinstance(cause,HTTPError):kind='HTTP '+str(cause.code) if type(cause.code) is int else 'HTTP错误'
+    else:
+        name=type(cause).__name__
+        kind=name if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,63}',name) else '网络异常'
+    return '地图瓦片网络读取失败（'+kind+'）；未安装，可重新准备。'
 
 
 def safe_path(root, relative):
@@ -191,7 +224,7 @@ class ResourceSetup:
             self._progress['phase']=value
             self._progress['packages'][package_id]['phase']=value
 
-    def _copy_source(self,opener,entry,writer,package_id):
+    def _copy_source(self,opener,entry,writer,package_id,*,advance=True):
         """文件和瓦片共用URL/DNS/跳转校验及有界读取；不放宽代理策略。"""
         self._check_cancel()
         source=(safe_path(self.resources,entry['bundled_path']).open('rb') if entry.get('bundled_path')
@@ -206,14 +239,37 @@ class ResourceSetup:
                 count+=len(chunk)
                 if count>entry['size']:raise ValueError('资源大小超过清单')
                 writer.write(chunk);digest.update(chunk)
-                self._advance(package_id,len(chunk))
+                if advance:self._advance(package_id,len(chunk))
         if count!=entry['size'] or digest.hexdigest()!=entry['sha256']:raise ValueError('资源大小或SHA256校验不符')
         self._check_cancel()
 
     def _fetch_tile(self,opener,tile,package_id):
-        with io.BytesIO() as writer:
-            self._copy_source(opener,tile,writer,package_id)
-            return writer.getvalue()
+        # 只重试内存缓冲中的网络读取；size/hash/解码、策略及磁盘写入均不在重试范围。
+        with self._lock:
+            previous=self._progress.get('tile',{})
+            index=previous.get('index',0)+1
+        for attempt in range(1,4):
+            self._check_cancel()
+            info=dict(x=tile['x'],y=tile['y'],index=index,attempt=attempt)
+            with self._lock:
+                self._progress['tile']=info
+                self._progress['packages'][package_id]['tile']=dict(info)
+            self._phase(package_id,'downloading')
+            try:
+                with io.BytesIO() as writer:
+                    self._copy_source(opener,tile,writer,package_id,advance=False)
+                    raw=writer.getvalue()
+                self._check_cancel()
+                self._advance(package_id,len(raw))
+                return raw
+            except (OSError,URLError) as exc:
+                if isinstance(exc,InterruptedError):raise
+                if isinstance(exc,HTTPError):exc.close()
+                if not _retry_network(exc) or attempt==3:
+                    raise ResourceNetworkError(_network_message(exc)) from exc
+                self._phase(package_id,'retry_wait')
+                if self._cancel.wait(attempt):raise InterruptedError('资源准备已取消')
+                self._check_cancel()
 
     def _run(self,packages):
         stage=None
@@ -233,7 +289,10 @@ class ResourceSetup:
                 with self._lock:self._progress['packages'][package['id']]['status']='running'
                 for index,entry in enumerate(package['files']):
                     self._check_cancel()
-                    with self._lock:self._progress.update(package_id=package['id'],file=entry['path'])
+                    with self._lock:
+                        self._progress.update(package_id=package['id'],file=entry['path'])
+                        self._progress.pop('tile',None)
+                        self._progress['packages'][package['id']].pop('tile',None)
                     destination=safe_path(self.root,entry['path'])
                     if destination.exists():
                         self._phase(package['id'],'verifying')
@@ -270,7 +329,11 @@ class ResourceSetup:
         except InterruptedError:
             with self._lock:self._state,self._error='idle','准备已取消，可重新开始。'
         except Exception as exc:
-            with self._lock:self._state,self._error='failed',str(exc) if isinstance(exc,(ValueError,FileExistsError)) else '资源读取或写入失败，请检查网络、权限和安装文件。'
+            if isinstance(exc,FileExistsError):message='资源目标已存在；原文件保持不变。'
+            elif isinstance(exc,ValueError):message=str(exc)
+            elif isinstance(exc,(OSError,URLError)):message=_network_message(exc) if self._progress.get('tile') else '资源读取或写入失败（'+type(exc).__name__+'），请检查网络、权限和安装文件。'
+            else:message='资源读取或写入失败，请检查网络、权限和安装文件。'
+            with self._lock:self._state,self._error='failed',message
         finally:
             if self._state!='completed':
                 for destination,entry,identity in reversed(installed):

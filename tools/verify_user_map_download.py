@@ -76,7 +76,7 @@ def verify(bundle, output, timeout=1800):
                 code, state = request('/api/setup/resources')
                 if code != 200:
                     raise RuntimeError('进度查询失败')
-                marker = (state['status'],state.get('progress',{}).get('package_id'),state.get('progress',{}).get('phase'),state.get('progress',{}).get('file'))
+                marker = (state['status'],state.get('progress',{}).get('package_id'),state.get('progress',{}).get('phase'),state.get('progress',{}).get('file'), state.get('progress',{}).get('bytes',0)//262144)
                 if marker != previous:
                     checkpoints.append({'status':state['status'],'progress':state.get('progress',{})})
                     (output/'download-progress.json').write_text(json.dumps(checkpoints,ensure_ascii=False,indent=2),encoding='utf-8')

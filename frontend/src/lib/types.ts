@@ -349,7 +349,7 @@ export interface ResourceSetupStatus {
     license_note: string
     reason?: string
   }[]
-  progress: { bytes: number; total: number; phase?: string; package_id?: string; file?: string; packages?: Record<string, { bytes: number; total: number; status: 'waiting' | 'running' | 'verified' }> }
+  progress: { bytes: number; total: number; phase?: string; tile?: { x: number; y: number; index: number; attempt: number }; package_id?: string; file?: string; packages?: Record<string, { bytes: number; total: number; phase?: string; status: 'waiting' | 'running' | 'verified' }> }
   checks: { key: string; label: string; available: boolean; detail: string }[]
 }
 

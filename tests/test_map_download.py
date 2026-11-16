@@ -3,11 +3,13 @@ from copy import deepcopy
 import hashlib
 import io
 import json
+import ssl
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import threading
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, build_opener
 
 from PIL import Image
@@ -476,6 +478,138 @@ class ResourceMapTests(unittest.TestCase):
         installed = [p.relative_to(self.root).as_posix() for p in self.root.rglob('*') if p.is_file()]
         self.assertEqual(installed, [self.entry['path']])
         self.assertFalse((self.base / 'not-an-installed-file.webp').exists())
+
+    def test_transient_network_retry_success_counts_only_successful_tile(self):
+        service = self.service()
+        tile = self.entry['tiles']['files'][0]
+        raw = self.payloads[tile['url']]
+        cases = [OSError('private/path?token=secret'), URLError(TimeoutError('secret')), TimeoutError('secret')]
+        for failure in cases:
+            calls = 0
+            class Partial(Response):
+                def read(inner, size=-1):
+                    nonlocal calls
+                    calls += 1
+                    if calls == 1: return super().read(7)
+                    raise failure
+            def opened(request, timeout):
+                self.assertEqual(timeout, 15)
+                if not calls: return Partial(raw, request.full_url)
+                return Response(self.payloads[request.full_url], request.full_url)
+            with self.subTest(kind=type(failure).__name__), \
+                    patch('urllib.request.OpenerDirector.open', side_effect=opened) as network, \
+                    patch.object(service._cancel, 'wait', return_value=False) as wait:
+                result = self.run_service(service)
+            self.assertEqual(result['status'], 'completed', result['error'])
+            self.assertEqual(network.call_count, 5)
+            wait.assert_called_once_with(1)
+            self.assertEqual(result['progress']['bytes'], result['progress']['total'])
+            self.assertEqual(result['progress']['packages']['felis']['bytes'], result['progress']['total'])
+            self.assertEqual(result['progress']['tile'], dict(x=1, y=1, index=4, attempt=1))
+            (self.root / self.entry['path']).unlink()
+
+    def test_retryable_http_statuses_then_success_and_response_closed(self):
+        service = self.service()
+        for code in (429, 500, 502, 503, 504):
+            error = HTTPError('https://tiles.example/a?token=secret', code, 'secret', {}, io.BytesIO(b'error'))
+            count = 0
+            def opened(request, timeout):
+                nonlocal count
+                count += 1
+                if count == 1: raise error
+                return self.open(request, timeout)
+            with self.subTest(code=code), patch('urllib.request.OpenerDirector.open', side_effect=opened), \
+                    patch.object(service._cancel, 'wait', return_value=False) as wait:
+                result = self.run_service(service)
+            self.assertEqual(result['status'], 'completed', result['error'])
+            self.assertTrue(error.fp.closed)
+            wait.assert_called_once_with(1)
+            self.assertEqual(result['progress']['bytes'], result['progress']['total'])
+            (self.root / self.entry['path']).unlink()
+
+    def test_retry_exhausted_timeout_and_http_have_safe_detail_and_exact_attempt_limit(self):
+        service = self.service()
+        for failure, expected in ((TimeoutError('C:/private?token=secret'), 'TimeoutError'),
+                                  (URLError(TimeoutError('secret')), 'TimeoutError'),
+                                  (HTTPError('https://tiles.example/?token=secret', 503, 'secret', {}, None), 'HTTP 503')):
+            with self.subTest(kind=expected), \
+                    patch('urllib.request.OpenerDirector.open', side_effect=failure) as network, \
+                    patch.object(service._cancel, 'wait', return_value=False) as wait:
+                result = self.run_service(service)
+            self.assertEqual(result['status'], 'failed')
+            self.assertIn(expected, result['error'])
+            self.assertNotIn('secret', result['error'])
+            self.assertNotIn('private', result['error'])
+            self.assertNotIn('https', result['error'])
+            self.assertEqual(network.call_count, 3)
+            self.assertEqual([call.args[0] for call in wait.call_args_list], [1, 2])
+            self.assertTrue(all(call.kwargs['timeout'] == 15 for call in network.call_args_list))
+            self.assertEqual(result['progress']['bytes'], 0)
+            self.assertEqual(result['progress']['tile'], dict(x=0, y=0, index=1, attempt=3))
+            self.assertFalse((self.root / self.entry['path']).exists())
+
+    def test_cert_policy_and_permanent_http_errors_never_retry(self):
+        service = self.service()
+        failures = [ssl.SSLCertVerificationError('secret'), URLError(ssl.SSLCertVerificationError('secret')),
+                    ssl.SSLError('secret'), ValueError('资源地址不能指向本机或内网'),
+                    URLError(ValueError('策略失败')),
+                    HTTPError('https://tiles.example/?token=secret', 403, 'secret', {}, None),
+                    HTTPError('https://tiles.example/?token=secret', 404, 'secret', {}, None),
+                    HTTPError('https://tiles.example/?token=secret', 501, 'secret', {}, None)]
+        for failure in failures:
+            with self.subTest(kind=type(failure).__name__), \
+                    patch('urllib.request.OpenerDirector.open', side_effect=failure) as network, \
+                    patch.object(service._cancel, 'wait', side_effect=AssertionError('不得重试')):
+                result = self.run_service(service)
+            self.assertEqual(result['status'], 'failed')
+            self.assertEqual(network.call_count, 1)
+            self.assertNotIn('secret', result['error'])
+            self.assertEqual(result['progress']['bytes'], 0)
+
+    def test_hash_size_webp_and_private_dns_failures_never_retry(self):
+        service = self.service()
+        tile = self.entry['tiles']['files'][0]
+        raw = self.payloads[tile['url']]
+        for bad in (raw + b'x', raw[:-1], b'x' * len(raw)):
+            with self.subTest(size=len(bad)), patch('urllib.request.OpenerDirector.open',
+                    side_effect=lambda request, timeout: Response(bad, request.full_url)) as network, \
+                    patch.object(service._cancel, 'wait', side_effect=AssertionError('校验不得重试')):
+                result = self.run_service(service)
+            self.assertEqual(result['status'], 'failed')
+            self.assertEqual(network.call_count, 1)
+            self.assertEqual(result['progress']['bytes'], 0)
+        bad = b'RIFF' + (32).to_bytes(4, 'little') + b'WEBP' + b'\0' * 28
+        tile.update(size=len(bad), sha256=sha(bad))
+        service = self.service()
+        with patch('urllib.request.OpenerDirector.open', side_effect=lambda request, timeout:
+                   Response(bad, request.full_url)) as network, \
+                patch.object(service._cancel, 'wait', side_effect=AssertionError('解码不得重试')):
+            self.assertEqual(self.run_service(service)['status'], 'failed')
+        self.assertEqual(network.call_count, 1)
+        service = self.service()
+        self.dns.return_value = [(2, 1, 6, '', ('127.0.0.1', 443))]
+        with patch.object(service._cancel, 'wait', side_effect=AssertionError('内网不得重试')):
+            self.assertEqual(self.run_service(service)['status'], 'failed')
+
+    def test_cancel_backoff_is_immediate_no_second_attempt_and_can_retry(self):
+        service = self.service()
+        entered = threading.Event()
+        original = service._cancel.wait
+        def waiting(timeout):
+            entered.set()
+            return original(timeout)
+        with patch('urllib.request.OpenerDirector.open', side_effect=TimeoutError('secret')) as network, \
+                patch.object(service._cancel, 'wait', side_effect=waiting):
+            service.start(['felis'])
+            self.assertTrue(entered.wait(2.))
+            service.cancel()
+            service._thread.join(.5)
+        self.assertFalse(service._thread.is_alive())
+        self.assertEqual(service.status()['status'], 'idle')
+        self.assertEqual(network.call_count, 1)
+        self.assertEqual(service.status()['progress']['bytes'], 0)
+        self.assertFalse((self.root / self.entry['path']).exists())
+        self.assertEqual(self.run_service(service)['status'], 'completed')
 
     def test_total_output_and_source_limits_keep_original_max_bytes(self):
         self.entry['size'] = MAX_BYTES

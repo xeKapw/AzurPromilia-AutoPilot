@@ -8,7 +8,7 @@ const sourceLink = (value: string) => {
   try { const url = new URL(value); return url.protocol === 'https:' && !url.username && !url.password ? url.href : null } catch { return null }
 }
 const sizeText = (bytes: number) => bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MiB` : `${Math.round(bytes / 1024)} KiB`
-const phaseText = (phase?: string) => ({ downloading: '正在下载瓦片', assembling: '正在拼接底图', verifying: '正在校验底图', installing: '正在安装地图' })[phase ?? ''] ?? '正在准备地图'
+const phaseText = (phase?: string) => ({ downloading: '正在下载瓦片', retry_wait: '网络中断，正在重试', assembling: '正在拼接底图', verifying: '正在校验底图', installing: '正在安装地图' })[phase ?? ''] ?? '正在准备地图'
 
 export function ResourceSetupPanel() {
   const query = useResourceSetup()
@@ -68,7 +68,7 @@ export function ResourceSetupPanel() {
         {running && <div role="status" className="space-y-2 rounded-xl border p-4">
           <p className="text-sm">{data.status === 'cancelling' ? '正在取消…' : phaseText(data.progress.phase)}</p>
           <progress className="h-2 w-full accent-primary" value={data.progress.bytes} max={Math.max(1, data.progress.total)} />
-          <p className="truncate text-xs text-muted-foreground">{sizeText(data.progress.bytes)} / {sizeText(data.progress.total)} · {data.progress.file ?? ''}</p>
+          <p className="truncate text-xs text-muted-foreground">{sizeText(data.progress.bytes)} / {sizeText(data.progress.total)} · {data.progress.tile ? `第 ${data.progress.tile.index} / 256 块${data.progress.tile.attempt > 1 ? ` · 第 ${data.progress.tile.attempt} 次尝试` : ''}` : data.progress.file ?? ''}</p>
         </div>}
         {data.error && <p role="alert" className="text-sm text-warning">{data.error}</p>}
         {data.status === 'completed' && <p role="status" className="flex items-center gap-2 text-sm text-primary"><PackageCheck className="size-4" />所选地图已准备完成。请退出并重新打开软件后使用，不会自动开始巡航。</p>}

@@ -2179,8 +2179,8 @@
       "path": "frontend/src/features/setup/ResourceSetupPanel.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION",
-      "sha256": "27aea54a2a6683ab5fbe66fb86c30ccbe03728003f231ce7d6c0ec65d80158f3",
-      "size": 7861
+      "sha256": "e25d8611dd00734253e1e6878e9c04da85061686312bd08d746bc484a8c6ab47",
+      "size": 8061
     },
     {
       "path": "frontend/src/index.css",
@@ -2305,8 +2305,8 @@
       "path": "frontend/src/lib/types.ts",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "47968bfa69d018f7ac1f71eb2134f865a0430f260b6a50a33500e0d561bddb83",
-      "size": 19822
+      "sha256": "05a0ad7d299f1404972281606b17fd8084c7923b9a0be7b033109197469f3406",
+      "size": 19903
     },
     {
       "path": "frontend/src/lib/useAppearance.ts",
@@ -2557,8 +2557,8 @@
       "path": "skibo/resource_setup.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "20cabce215733d0b10de4b071bcd5e6b1fd07bbe6a5bfb2127e7e9e456513fa2",
-      "size": 17544
+      "sha256": "189944ccadb3062f4c9c58c7c239824ba3eb01d93e635ee62751dede130e6a7b",
+      "size": 20573
     },
     {
       "path": "skibo/runtime_identity.py",
@@ -4895,8 +4895,8 @@
       "path": "tests/test_map_download.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "7db9fb801be2f126b3e5bb546234ba70d5ea78b04f83369d2272950a5bcfcde0",
-      "size": 25666
+      "sha256": "1ea854dd752e7855616acc3fb17511030d9ca15cfbc90c5040f3865520f04c64",
+      "size": 33695
     },
     {
       "path": "tests/test_map_performance.py",
@@ -5896,8 +5896,8 @@
       "path": "tools/verify_user_map_download.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "2c4d82712936e38ac49075fbb26313347582c9506056644d93fd91a2e41098c2",
-      "size": 7291
+      "sha256": "60da67dac72886d489e39c67cbadde37213f2c4b93b2f8c7b9b14f99e0199ebd",
+      "size": 7340
     },
     {
       "path": "uv.lock",
