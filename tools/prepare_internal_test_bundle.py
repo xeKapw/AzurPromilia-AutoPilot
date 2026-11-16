@@ -349,9 +349,34 @@ def prepare(bundle, sidecar, output):
         for relative, checked in resource_files.items():
             _copy(checked, _path(output, '_internal/' + BUNDLES + '/' + relative))
         _path(output, NOTICE).write_text(
-            '仅供本机内部测试，不可公开分发。\n双击普通EXE默认Mock，不连接游戏；设置→运行资源选择所需项并准备。'
-            '资源写在EXE旁的新数据目录；完成后重开软件。\n不要使用管理员入口进行本轮验证，不会自动开始任务。\n',
+            '仅供本机内部测试，不可公开分发。\n首次使用请运行“1-准备运行资源.cmd”，资源和首次配置写在EXE旁。'
+            '确认准备完成后，可由用户运行“2-启动巡航.cmd”；自检与明确确认后请求管理员权限，仍须在界面手动开始。\n'
+            '“3-启动演示.cmd”不连接游戏。自动验收仅用演示与只读自检，不执行真实入口。\n',
             encoding='utf-8')
+        launchers = {
+            '1-准备运行资源.cmd': (
+                'start "" /wait "%~dp0Autopliot-AzurPromilia.exe" --prepare-local-resources\n'
+                'if errorlevel 1 (echo 资源准备未完成，请查看提示后重试。) else (echo 准备完成，下一步运行“2-启动巡航.cmd”。)\n'
+                'pause\n'),
+            '2-启动巡航.cmd': (
+                'start "" /wait "%~dp0Autopliot-AzurPromilia.exe" --preflight\n'
+                'if errorlevel 1 (echo 自检未通过。请先运行“1-准备运行资源.cmd”，确认资源和配置完整。& pause & exit /b 1)\n'
+                'echo 此入口将请求管理员权限并连接游戏；进入软件后仍需手动开始航线。\n'
+                'choice /C YN /N /M "确认启动真实模式？[Y/N] "\n'
+                'if errorlevel 2 exit /b 0\n'
+                'set "APAP_PACKAGE_ROOT=%~dp0"\n'
+                'powershell.exe -NoProfile -Command "Start-Process -FilePath (Join-Path $env:APAP_PACKAGE_ROOT \'Autopliot-AzurPromilia-Admin.exe\') -WorkingDirectory $env:APAP_PACKAGE_ROOT -ArgumentList \'--real\' -Verb RunAs"\n'),
+            '3-启动演示.cmd': 'start "" "%~dp0Autopliot-AzurPromilia.exe"\n',
+        }
+        for name, body in launchers.items():
+            _path(output, name).write_bytes(('@echo off\nchcp 65001 >nul\nsetlocal DisableDelayedExpansion\n' + body).replace('\n', '\r\n').encode('utf-8'))
+        _path(output, '快速开始.txt').write_text(
+            '完整解压到本机可写目录，不要只取出EXE。\n'
+            '1. 双击“1-准备运行资源.cmd”：校验并安装包内资源，首次创建地图配置，无需联网或安装Python/Node。\n'
+            '2. 双击“2-启动巡航.cmd”：先自检，确认后请求管理员权限；准备1920×1080游戏窗口、小地图北向锁定，再在界面手动开始。\n'
+            '3. 仅查看界面用“3-启动演示.cmd”，不会操作游戏。两个EXE直接双击也默认演示。\n'
+            '数据固定在EXE旁。不要放在Program Files等不可写目录。已有不同资源或损坏配置不会被覆盖；遇到冲突请用新的解压目录。\n'
+            '本包仅供本机测试，真实巡航需用户验证；不是远程下载或公开资源发行包。\n', encoding='utf-8')
         _directories_unchanged(resource_dirs)
         _directories_unchanged(bundle_dirs)
         for checked in all_checked:

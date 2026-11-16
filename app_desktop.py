@@ -35,6 +35,8 @@ def _parse_args():
     p.add_argument('--smoke-test', action='store_true', help='仅默认替身：窗口载入并检查页面后自动退出，禁止与 --real 同用')
     p.add_argument('--smoke-case', choices=['basic', 'close-guard'], default='basic', help='替身窗口验收场景')
     p.add_argument('--smoke-result', type=Path, help='写入窗口验收结果（须与 --smoke-test 同用）')
+    p.add_argument('--prepare-local-resources', action='store_true', help='显式安装完整包内离线资源并准备首次配置；不启动游戏通道')
+    p.add_argument('--setup-result', type=Path, help='仅离线准备：在数据目录中新建结果报告')
     p.add_argument('--preflight', action='store_true', help='只读核对实机前置文件，不启动引擎/截图/输入')
     p.add_argument('--probe-logging', action='store_true', help='仅与--preflight一起，在临时目录验证Uvicorn重配置后的日志写入')
     p.add_argument('--probe-task', action='store_true', help='仅与--preflight一起，构造无图标/无输入捕获通道的扫描任务')
@@ -104,6 +106,24 @@ def main():
     root = data_root(args.data_root)
     if not root.is_dir():
         raise SystemExit(f'数据目录不存在：{root}')
+    if getattr(args, 'setup_result', None) and not getattr(args, 'prepare_local_resources', False):
+        raise SystemExit('--setup-result 仅用于离线资源准备。')
+    if getattr(args, 'prepare_local_resources', False):
+        if any((args.real, args.preflight, args.smoke_test, args.browser, args.serve_only, args.dev)):
+            raise SystemExit('离线准备不能与运行、实机自检或窗口验收同时使用。')
+        target = args.setup_result.resolve() if args.setup_result else None
+        if target is not None and (not target.is_relative_to(root) or target.exists()):
+            raise SystemExit('准备报告只能新建在数据目录内，不能覆盖已有文件。')
+        from skibo.desktop_setup import prepare_local_resources
+        report = prepare_local_resources(root, ROOT)
+        if target is not None:
+            with target.open('x', encoding='utf-8') as handle:
+                json.dump(report, handle, ensure_ascii=False, indent=2)
+        text = ('资源与首次配置已准备完成。请使用“启动巡航”入口；进入软件后仍须手动开始任务。'
+                if report['ok'] else '准备未完成：' + report.get('error', '请检查完整资源包。'))
+        print(text, flush=True)
+        notify_error(text, show_dialog=target is None)
+        return 0 if report['ok'] else 1
     if args.ocr_model_dir:
         os.environ['SKIBO_OCR_MODEL_DIR'] = str(args.ocr_model_dir.expanduser().resolve())
     elif not os.environ.get('SKIBO_OCR_MODEL_DIR'):
@@ -139,6 +159,9 @@ def main():
                 with target.open('x', encoding='utf-8') as handle:
                     handle.write(text + '\n')
             print(text)
+            if not passed and not args.preflight_output:
+                failed = '\n'.join(row['key'] + '：' + row['detail'] for row in report['checks'] if not row['ok'])
+                notify_error('启动自检未通过：\n' + (failed or '合成推理或任务构造失败，请查看自检报告。'), show_dialog=not args.serve_only)
             return 0 if passed else 1
         if not report['offline_prerequisites_ok']:
             failed = '\n'.join(row['key'] + '：' + row['detail'] for row in report['checks'] if not row['ok'])

@@ -1423,8 +1423,8 @@
       "path": "app_desktop.py",
       "category": "project-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "83b4cb549da97f8fb4f9d51e582ade21b1ebaffd9b323dbf34df6b619d025135",
-      "size": 21594
+      "sha256": "dae5a6bbceed42e053f4618d65cbc9dc7ec1be76801d2f2d2c500f9a0a6cdd23",
+      "size": 23594
     },
     {
       "path": "docs/COMMERCIAL_RELEASE.md",
@@ -2456,6 +2456,13 @@
       "size": 1020
     },
     {
+      "path": "skibo/desktop_setup.py",
+      "category": "project-source",
+      "license": "NOASSERTION",
+      "sha256": "c8d99331e498c60af2334c1da9917b0d9d065c9b6398561f823577c1e23590ac",
+      "size": 4203
+    },
+    {
       "path": "skibo/engine.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
@@ -2529,8 +2536,8 @@
       "path": "skibo/resource_setup.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "1147985ec1adccbe0265671ef0441daba1f2e97d001f5aa7be9f839a2e4cdf53",
-      "size": 14543
+      "sha256": "f2815071b8a8e16d6426c0ae3dd7d91abf7b2d25e1478e7e19790aec00e89ee4",
+      "size": 15036
     },
     {
       "path": "skibo/runtime_identity.py",
@@ -4423,6 +4430,13 @@
       "size": 2407
     },
     {
+      "path": "tests/test_desktop_setup.py",
+      "category": "engineering",
+      "license": "NOASSERTION",
+      "sha256": "c89cf4655a97f38dc89f8aee03d3279db86842835c07a367cdf373d3eb12bde7",
+      "size": 5861
+    },
+    {
       "path": "tests/test_detection_assets.py",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
@@ -4783,8 +4797,8 @@
       "path": "tests/test_internal_test_bundle.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "e14ededac98cb378f07ca594705d432fcc90f80d0393aaaceeb7ef50aa697e9a",
-      "size": 12383
+      "sha256": "8c317fb1ece7059cc57c6445447c097836c2938d6d20bfd771cff99dd6c4efce",
+      "size": 13178
     },
     {
       "path": "tests/test_lang_contracts.py",
@@ -5644,8 +5658,8 @@
       "path": "tools/prepare_internal_test_bundle.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "fc8e9faf6808a66ad689c8970e017ab11497c8abbb50148f87e3f1a91c27c9dc",
-      "size": 17674
+      "sha256": "5afaa2154422a12486c57096e0c48942828c4943e279f7b9b1e95212f69a63bd",
+      "size": 20143
     },
     {
       "path": "tools/prepare_live_test.py",

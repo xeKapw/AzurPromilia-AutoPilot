@@ -95,6 +95,19 @@ class InternalTestBundleTests(unittest.TestCase):
         }), encoding='utf-8')
         self.assertEqual(self.run_prepare()['redistribution'], 'not_approved')
 
+    def test_user_launchers_are_local_and_real_requires_preflight_and_confirmation(self):
+        self.run_prepare()
+        script = (self.output / '2-启动巡航.cmd').read_text(encoding='utf-8')
+        self.assertLess(script.index('--preflight'), script.index('choice /C YN'))
+        self.assertLess(script.index('choice /C YN'), script.index('--real'))
+        self.assertIn('-Verb RunAs', script)
+        self.assertIn('if errorlevel 1', script)
+        self.assertNotIn('ExecutionPolicy', script)
+        setup = (self.output / '1-准备运行资源.cmd').read_text(encoding='utf-8')
+        self.assertIn('--prepare-local-resources', setup)
+        self.assertNotIn('--real', setup)
+        self.assertNotIn('--real', (self.output / '3-启动演示.cmd').read_text(encoding='utf-8'))
+
     def test_catalog_and_manifest_mismatch_fails_before_output(self):
         self.manifest['files'][0]['evidence'] = 'origin/evidence must survive unchanged'
         self.manifest['files'][0]['size'] += 1

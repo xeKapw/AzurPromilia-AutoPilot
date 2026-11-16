@@ -134,6 +134,14 @@ class ResourceSetup:
             return dict(readonly=self.readonly,busy=bool(self.is_busy()),catalog_status=self._catalog_state,hint=self._hint,
                 status=self._state,error=self._error,packages=packages,progress=deepcopy(self._progress),checks=self._checks())
 
+    def local_package_ids(self):
+        """离线入口仅接受全部来自本包的资源，不发起远程请求。"""
+        with self._lock:
+            if not self._packages or any(entry.get('url') or not entry.get('bundled_path')
+                                         for package in self._packages for entry in package['files']):
+                raise ValueError('离线准备只接受完整的本地资源包。')
+            return [package['id'] for package in self._packages]
+
     def start(self,package_ids):
         with self._lock:
             if self.readonly:raise PermissionError('当前会话不允许安装运行资源')
