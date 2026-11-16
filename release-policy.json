@@ -1427,6 +1427,27 @@
       "size": 26519
     },
     {
+      "path": "assets/lang/example.json",
+      "category": "engineering",
+      "license": "NOASSERTION",
+      "sha256": "e73aee9d30445590059331af9d8b96451381a5aa0f892f6a7ceb2e7974505bb4",
+      "size": 544
+    },
+    {
+      "path": "assets/lang/home.json",
+      "category": "engineering",
+      "license": "NOASSERTION",
+      "sha256": "d6f433c22fe9d17422f8a92092cd734f86d59ef344e42d1893cf1f13ed666e53",
+      "size": 79
+    },
+    {
+      "path": "assets/lang/patrol.json",
+      "category": "engineering",
+      "license": "NOASSERTION",
+      "sha256": "ac5a066fee286d3d21c6216129ba376fb5e5eddf2057560e3848d6f3d6895b41",
+      "size": 1861
+    },
+    {
       "path": "docs/COMMERCIAL_RELEASE.md",
       "category": "engineering",
       "license": "NOASSERTION; engineering record is not a project rights grant",
@@ -2389,8 +2410,8 @@
       "path": "packaging/desktop.spec",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "3d24b79d97f4d1a0b27e3b3a9b29b4ee811279401c49c17fe1ea29a88f3378b7",
-      "size": 5318
+      "sha256": "3967cf3033485d336b2543f893ca4088acf962fd30fb9fec71a59df4b8f4f51c",
+      "size": 5372
     },
     {
       "path": "pyproject.toml",
@@ -3852,8 +3873,8 @@
       "path": "src/tasks/onetime/special_kibo_scan_task.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "98b91eb9d0921fe713576af2f3b2570c750be2e6ee9706dddc3ffff80bdb7f4a",
-      "size": 432580
+      "sha256": "8dec255745afbe5c7a5ef86a9c93ee25a442462e67feb746d64d919dfbcc31b0",
+      "size": 433563
     },
     {
       "path": "src/tasks/screen_state.py",
@@ -4496,8 +4517,8 @@
       "path": "tests/test_detection_assets.py",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "7d31be2d3bce69ffffd8d530a6eea4b678cbab23b4b39e192d5f714e6565d5f9",
-      "size": 8472
+      "sha256": "865fe7b319725e9659b1f6274fdff9360ce3da21d80e4963950dd77404d956ce",
+      "size": 10057
     },
     {
       "path": "tests/test_development_copy.py",
@@ -5483,8 +5504,8 @@
       "path": "tools/build_desktop.py",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "70c44cd9695a56967dbd2297a91aa9f67ad8232480d7e937de39e4da4deba8c1",
-      "size": 15960
+      "sha256": "873b8114efd27e895198f3a55f0bc04771dc2ae1ef7403c06edd524d434ef03e",
+      "size": 16108
     },
     {
       "path": "tools/build_habitat_catalog.py",
@@ -5602,8 +5623,8 @@
       "path": "tools/check_release.py",
       "category": "engineering",
       "license": "NOASSERTION; engineering record is not a project rights grant",
-      "sha256": "cc3c0977f5e98295dd905275eab4d372452872e2d74384d06c099d439b3fa3c1",
-      "size": 42103
+      "sha256": "1a3d4778419578e685acb4da1fb586bccf01dd1c8e9b4555527ea8032d355386",
+      "size": 42187
     },
     {
       "path": "tools/check_two_stage_clean.py",

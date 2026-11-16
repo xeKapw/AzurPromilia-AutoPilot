@@ -28,6 +28,7 @@ REQUIRED_INPUTS = (
     'skibo/hud_surface.py', 'skibo/patrol_hud.py',
     'skibo/server/app.py', 'skibo/server/api.py', 'skibo/server/contract.py',
     'skibo/server/mock_runtime.py', 'skibo/server/event_loop.py', 'skibo/server/events.py',
+    'assets/lang/patrol.json', 'assets/lang/home.json', 'assets/lang/example.json',
 )
 RESOURCE_SUFFIXES = {'.ico', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.woff', '.woff2', '.ttf', '.otf'}
 
@@ -62,7 +63,8 @@ def forbidden_payload(relative):
 def resource_failures(root, relatives, *, policy_root=None, local_brand=False):
     """素材只接受现有精确路径/哈希；用户指定使用不等于可再分发。"""
     resources = [value for value in relatives
-                 if (value.startswith('assets/') and value != 'assets/brand/apap-source.json')
+                 if (value.startswith('assets/') and value != 'assets/brand/apap-source.json'
+                     and not value.startswith('assets/lang/'))
                  or (value.startswith('frontend/dist/') and Path(value).suffix.casefold() in RESOURCE_SUFFIXES)]
     if not resources:
         return []

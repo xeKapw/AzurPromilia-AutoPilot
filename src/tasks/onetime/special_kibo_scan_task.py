@@ -572,8 +572,19 @@ class SpecialKiboScanTask(BaseGameTask):
         """用户数据与打包资源分离；兼容旧版未注入目录的调用和离线替身。"""
         return Path(getattr(self, 'data_root', PROJECT_ROOT))
 
+    #: 巡航TP链必须可用的语言条目；缺失会让OCR匹配退化为"区域有字即命中"。
+    REQUIRED_LANG_KEYS = ('teleport_button', 'custom_marker_panel')
+
     def validate_detection_assets(self):
         from src.image.detection_assets import require_detection_assets
+        missing = []
+        for key in self.REQUIRED_LANG_KEYS:
+            if getattr(self.lang.patrol, key, None) is None:
+                missing.append(key)
+        if missing:
+            raise ValueError('语言资源缺失（assets/lang/patrol.json）：'
+                             + '、'.join(missing)
+                             + '；请使用完整安装包，不要只复制EXE。')
         return require_detection_assets(self.storage_root)
 
     def validate_patrol_resolution(self):
@@ -3261,6 +3272,7 @@ class SpecialKiboScanTask(BaseGameTask):
         # 时重置，避免把补点动作带到其他 TP 上。
         self._patrol_tp_city_select_pending = self._patrol_tp_needs_city_select(tp)
         self._patrol_drag_start_used = 0  # 每个新 TP 目标从默认起点重新轮换
+        panel_dismissals = 0  # 关了又弹视为签名误检或面板异常，快速停止
         tp_store, cached = None, None
         try:
             tp_store = TPObservationStore(self.storage_root / OUTPUT_DIR / 'tp_observations.json')
@@ -3304,6 +3316,10 @@ class SpecialKiboScanTask(BaseGameTask):
             # 若右侧误残留了自定义标点面板（例如先前点击空白处误触发），先关掉它
             if bool(self.ocr(x=.72, y=.12, to_x=1.0, to_y=1.0,
                              match=self.lang.patrol.custom_marker_panel, frame=frame)):
+                panel_dismissals += 1
+                if panel_dismissals > 3:
+                    raise NavigationError('标点面板签名关闭后仍然出现（疑似误检或面板异常）；'
+                                          '已停止并保存现场，请反馈右侧区域截图')
                 self.log_info("custom marker panel detected before TP click; dismissing with Esc")
                 self._flight.hold("esc", .05)
                 self.sleep(.3)

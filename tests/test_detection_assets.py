@@ -142,3 +142,34 @@ class UnicodeImageWriteContracts(unittest.TestCase):
                               margin_units=1.0,out_path=out)
         self.assertTrue(out.is_file())
         self.assertEqual(check_corridor(out,base_dir/'felis.png',waypoints)['status'],'valid',info)
+
+
+class TaskLanguageGuardContracts(unittest.TestCase):
+    """空语言条目曾让OCR退化为"区域有字即命中"；启动前必须快速失败。"""
+    def setUp(self):
+        directory=TemporaryDirectory();self.addCleanup(directory.cleanup)
+        self.root=Path(directory.name).resolve()/'实机 数据'
+        seed_assets(self.root)
+        self.empty_lang=Path(directory.name)/'空语言';self.empty_lang.mkdir()
+
+    def task(self):
+        from src.tasks.onetime.special_kibo_scan_task import SpecialKiboScanTask
+        return SpecialKiboScanTask(metadata_only=True,data_root=self.root)
+
+    def test_missing_lang_fails_fast_listing_keys(self):
+        task=self.task()
+        task.lang._lang_root=self.empty_lang;task.lang._cache.clear()
+        with self.assertRaisesRegex(ValueError,'语言资源缺失.*teleport_button'):
+            task.validate_detection_assets()
+
+    def test_restored_lang_passes_guard_before_assets_check(self):
+        task=self.task()
+        (self.root/'assets/map/special_kibo_core8_source.png').unlink()  # 素材缺失
+        with self.assertRaisesRegex(ValueError,'特殊图标模板'):
+            task.validate_detection_assets()  # 语言守卫先过，才轮到素材错误
+
+    def test_tp_panel_loop_is_bounded_with_clear_stop(self):
+        text=(Path(__file__).resolve().parents[1]
+              /'src/tasks/onetime/special_kibo_scan_task.py').read_text(encoding='utf-8')
+        self.assertIn('panel_dismissals > 3',text)
+        self.assertIn('标点面板签名关闭后仍然出现',text)
