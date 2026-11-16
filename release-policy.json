@@ -2445,8 +2445,8 @@
       "path": "skibo/desktop_clr.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "3b2896df516ecd754c45d7a98f028c38efce0042ba7af57d22740e520ea24052",
-      "size": 7599
+      "sha256": "3af3982601fdf90d61d5b1c392f267326a5f29c1641dd42f00bd39aad62e9242",
+      "size": 7696
     },
     {
       "path": "skibo/desktop_network.py",
@@ -4412,8 +4412,8 @@
       "path": "tests/test_desktop_clr.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "395f442fc75153992a5965b5b911aa5c7471bc8a53be56573ef45e972fe5b342",
-      "size": 13163
+      "sha256": "325851a318abf80c8121a65d4e1a4bc2d1bec8f5a031c0ce4e9e9e1b83ffe359",
+      "size": 13217
     },
     {
       "path": "tests/test_desktop_contracts.py",
@@ -4797,8 +4797,8 @@
       "path": "tests/test_internal_test_bundle.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "8c317fb1ece7059cc57c6445447c097836c2938d6d20bfd771cff99dd6c4efce",
-      "size": 13178
+      "sha256": "e73fe47f4f7e83e11797d247874e8e95aa13bf43daf4d5dcf575aadfa7a6cdaf",
+      "size": 13188
     },
     {
       "path": "tests/test_lang_contracts.py",
@@ -5658,8 +5658,8 @@
       "path": "tools/prepare_internal_test_bundle.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "5afaa2154422a12486c57096e0c48942828c4943e279f7b9b1e95212f69a63bd",
-      "size": 20143
+      "sha256": "7133ce25b958c36a14e6b7500da3a87611d072d2c258a0a18a2a97bb184b4fe6",
+      "size": 20404
     },
     {
       "path": "tools/prepare_live_test.py",

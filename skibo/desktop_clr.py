@@ -92,7 +92,8 @@ def _prepare_local_cache(components=None):
     parent = Path(local) / 'APAP' / 'native-runtime'
     _check_local_path(parent)
     parent.mkdir(parents=True, exist_ok=True)
-    cache = parent / identity.hexdigest()
+    # 目录名仅作索引；每个文件仍核完整SHA256，缩短.NET程序集路径。
+    cache = parent / identity.hexdigest()[:24]
     _check_local_path(cache)
     if not cache.exists():
         staging = Path(tempfile.mkdtemp(prefix='prepare-', dir=parent))

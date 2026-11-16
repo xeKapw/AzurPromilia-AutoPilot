@@ -69,8 +69,10 @@ def _path(root, relative):
         raise ValueError('资源路径无效')
     # safe_path内部会resolve根，故必须先检查根及其祖先；绝不先resolve再检查。
     _info(root)
-    path = safe_path(root, relative)
-    if not path.is_relative_to(root) or path == root:
+    # 检查原拼写后再规范Windows短路径；不能先resolve再放过链接。
+    canonical_root = root.resolve()
+    path = safe_path(canonical_root, relative)
+    if not path.is_relative_to(canonical_root) or path == canonical_root:
         raise ValueError('资源路径越界')
     _info(path, missing=True)
     return path
@@ -302,7 +304,8 @@ def prepare(bundle, sidecar, output):
     if 'Autopliot-AzurPromilia.exe' not in bundle_files:
         raise ValueError('缺少内部EXE')
     # 只允许替换基础包的默认空catalog；其它输出碰撞必须在创建目录前拒绝。
-    reserved = (INTERNAL_MANIFEST, TEST_MANIFEST, NOTICE, '_internal/' + BUNDLES)
+    reserved = (INTERNAL_MANIFEST, TEST_MANIFEST, NOTICE, '_internal/' + BUNDLES,
+                '1-准备运行资源.cmd', '2-启动巡航.cmd', '3-启动演示.cmd', '快速开始.txt')
     for relative in (*bundle_dirs, *bundle_files):
         if any(relative.casefold() == name.casefold() or relative.casefold().startswith(name.casefold() + '/')
                for name in reserved):

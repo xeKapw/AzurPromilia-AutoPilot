@@ -86,6 +86,7 @@ class DesktopClrTests(unittest.TestCase):
                     patch.dict(os.environ,{'LOCALAPPDATA':str(root/'local')}):
                 cache=desktop_clr._prepare_local_cache()
                 self.assertEqual(desktop_clr._prepare_local_cache(),cache)
+                self.assertEqual(len(cache.name), 24)
                 target=cache/'webview/lib/Microsoft.Web.WebView2.Core.dll'
                 original=target.read_bytes()
                 changed=b'X'*len(original)
