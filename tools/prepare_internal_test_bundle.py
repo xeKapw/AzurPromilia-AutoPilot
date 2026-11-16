@@ -145,13 +145,13 @@ def _catalog(data, root, *, empty=False):
     """局部验证内部侧包不变量；运行时目前没有可独立调用的catalog纯解析器。"""
     if (not isinstance(data, dict)
             or not {'schema', 'packages', 'download_hosts'} <= set(data)
-            or set(data) - {'schema', 'version', 'download_hosts', 'packages', 'notice'}
+            or set(data) - {'schema', 'version', 'download_hosts', 'packages', 'notice', 'source_url'}
             or type(data['schema']) is not int or data['schema'] != 1
             or data['download_hosts'] != []
             or not isinstance(data['packages'], list)
             or not (0 if empty else 1) <= len(data['packages']) <= 16):
         raise ValueError('内部资源清单无效或含远程入口')
-    for field in ('version', 'notice'):
+    for field in ('version', 'notice', 'source_url'):
         if field in data and not isinstance(data[field], str):
             raise ValueError('资源清单说明无效')
     destinations, bundled, ids = {}, set(), set()

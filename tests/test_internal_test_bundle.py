@@ -87,6 +87,14 @@ class InternalTestBundleTests(unittest.TestCase):
         self.assertFalse((self.bundle / '_internal/internal-resource-manifest.json').exists())
         self.assertEqual(self.resource.read_bytes(), self.raw)
 
+    def test_empty_repository_catalog_accepts_source_homepage(self):
+        catalog = self.bundle / '_internal/resources/setup-catalog.json'
+        catalog.write_text(json.dumps({
+            'schema': 1, 'version': 'internal-setup-v1',
+            'source_url': 'https://example.com/', 'download_hosts': [], 'packages': [],
+        }), encoding='utf-8')
+        self.assertEqual(self.run_prepare()['redistribution'], 'not_approved')
+
     def test_catalog_and_manifest_mismatch_fails_before_output(self):
         self.manifest['files'][0]['evidence'] = 'origin/evidence must survive unchanged'
         self.manifest['files'][0]['size'] += 1
