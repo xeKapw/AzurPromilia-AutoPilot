@@ -55,12 +55,15 @@ def inspect_setup(root, resources, *, model_dir=None, distribution=metadata.dist
         if path.is_file():
             config = json.loads(path.read_text(encoding='utf-8-sig'))
             if not isinstance(config, dict):raise ValueError('任务配置必须是对象')
-        add('task_config', bool(config), '已读取副本配置' if config else '尚未保存任务配置；请先在测试副本中选择地图')
+        add('task_config', True, '已读取任务配置' if config else '首次启动，进入界面后直接选择地图和航线')
         from src.map.map_data import MapRegistry
         registry = MapRegistry(root/'assets/map')
-        selected = registry.get(config.get('地图', ''))
+        selected = registry.get(config['地图']) if config.get('地图') else registry.first()
+        if selected is None:
+            raise ValueError('没有已安装地图，请先准备资源')
         add('selected_map', True, selected.name)
-        add('map_image', selected.base_image_path is not None, selected.base_image_path or '所选地图没有可读取底图')
+        add('map_image', selected.base_image_path is not None and selected.base_image_path.is_file(),
+            selected.base_image_path or '所选地图没有可读取底图')
     except Exception as exc:
         add('selected_map', False, f'{type(exc).__name__}: {exc}')
     try:

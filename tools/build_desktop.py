@@ -215,7 +215,8 @@ for d in metadata.distributions():
     (bundle / '工程验收说明.txt').write_text(
         '本包仅供本地工程验收，不代表已获商业发布授权。\n'
         '双击 Autopliot-AzurPromilia.exe：MockRuntime 演示，不发送游戏输入。\n'
-        'Autopliot-AzurPromilia-Admin.exe 带 requireAdministrator 清单，默认仍为演示模式；仅显式 --real 才请求真实引擎。\n'
+        '双击 APAP-实机.exe：请求管理员权限，进入真实界面，选地图和航线后点开始；不自动执行航线。\n'
+        'Autopliot-AzurPromilia-Admin.exe 为兼容入口，直接双击仍为演示。\n'
         '未附地图、点位、游戏素材或OCR权重；OCR代码与运行依赖已包含，用户须指定私有模型目录。\n'
         '用户可在 exe 同级 assets/map 放入自有授权地图，数据默认保存在 exe 旁；也可用 --data-root 指向可写目录。\n'
         '需要 Windows WebView2 Evergreen Runtime，缺失时会给出官方下载提示。\n'

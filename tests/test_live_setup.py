@@ -37,6 +37,21 @@ class LiveSetupContracts(unittest.TestCase):
         report=self.inspect();self.assertTrue(report['offline_prerequisites_ok'],report)
         self.assertTrue(report['no_game_io']);self.assertEqual(snapshot_tree(self.root),before)
 
+    def test_fresh_configuration_is_not_required_to_open_real_ui(self):
+        config = self.root/'configs/SpecialKiboScanTask.json'
+        config.unlink()
+        before = snapshot_tree(self.root)
+        report = self.inspect()
+        self.assertTrue(report['offline_prerequisites_ok'], report)
+        self.assertTrue(next(row for row in report['checks'] if row['key']=='task_config')['ok'])
+        self.assertEqual(snapshot_tree(self.root), before)
+
+    def test_corrupt_configuration_is_not_ignored_or_overwritten(self):
+        config = self.root/'configs/SpecialKiboScanTask.json'
+        config.write_bytes(b'{broken')
+        self.assertFalse(self.inspect()['offline_prerequisites_ok'])
+        self.assertEqual(config.read_bytes(), b'{broken')
+
     def test_missing_models_are_not_claimed_as_ready(self):
         (self.models/'rec/rec.onnx').unlink()
         report=self.inspect();self.assertFalse(report['offline_prerequisites_ok'])

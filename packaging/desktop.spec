@@ -66,4 +66,5 @@ common = dict(exclude_binaries=True, debug=False, bootloader_ignore_signals=Fals
               icon=str(root / 'assets/brand/apap.ico') if (root / 'assets/brand/apap.ico').is_file() else 'NONE')
 normal = EXE(pyz, a.scripts, [], name='Autopliot-AzurPromilia', **common)
 admin = EXE(pyz, a.scripts, [], name='Autopliot-AzurPromilia-Admin', uac_admin=True, **common)
-collect = COLLECT(normal, admin, a.binaries, a.datas, strip=False, upx=False, name='Autopliot-AzurPromilia')
+live = EXE(pyz, a.scripts, [], name='APAP-实机', uac_admin=True, **common)
+collect = COLLECT(normal, admin, live, a.binaries, a.datas, strip=False, upx=False, name='Autopliot-AzurPromilia')

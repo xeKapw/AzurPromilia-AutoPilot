@@ -1423,8 +1423,8 @@
       "path": "app_desktop.py",
       "category": "project-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "dae5a6bbceed42e053f4618d65cbc9dc7ec1be76801d2f2d2c500f9a0a6cdd23",
-      "size": 23594
+      "sha256": "3b1f5db74c54c6c4124e0014b1c959b371ecb2a2d88dc64baa7d0f7a82853a54",
+      "size": 24251
     },
     {
       "path": "docs/COMMERCIAL_RELEASE.md",
@@ -2389,8 +2389,8 @@
       "path": "packaging/desktop.spec",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "a501a211c5f18664362e6eefd97c6fbd9f67eb881e2107c322cbbc465eb06ca1",
-      "size": 5116
+      "sha256": "7b1be3855734c2050070efff2c80785577f95984bd4bdcc5dd40d0e50e453244",
+      "size": 5200
     },
     {
       "path": "pyproject.toml",
@@ -2515,8 +2515,8 @@
       "path": "skibo/live_setup.py",
       "category": "project-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "0d1d3779b0cd35f701255108000a798dc2f75d85718bb9d0fa0845cd1a89a08f",
-      "size": 6575
+      "sha256": "2a79b6c84afbf11d15ae66e29685aaa49c593f0b53942118c873018e0c3f26b8",
+      "size": 6757
     },
     {
       "path": "skibo/panic_hotkey.py",
@@ -4419,8 +4419,8 @@
       "path": "tests/test_desktop_contracts.py",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "04e8d1dbcc5ced2a8a7f3c4fa823758ccfaae18f33248808faa60a2a42c97f0e",
-      "size": 10752
+      "sha256": "c286e52bbe4245ab614e0821578c2e646e493a91335e57fc9f9a3f9056a9b0c5",
+      "size": 10818
     },
     {
       "path": "tests/test_desktop_network.py",
@@ -4815,6 +4815,13 @@
       "size": 11647
     },
     {
+      "path": "tests/test_live_entry.py",
+      "category": "engineering",
+      "license": "NOASSERTION",
+      "sha256": "6684a5e9ef06f474faf86b1ecf8688d632f97e967f101dd019b5cfa244716864",
+      "size": 1863
+    },
+    {
       "path": "tests/test_live_readiness.py",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
@@ -4825,8 +4832,8 @@
       "path": "tests/test_live_setup.py",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "04fe2ab7e693c1296035e7eebf0b9b08cbe8da91fd950fc87b974361e4c1b590",
-      "size": 6880
+      "sha256": "dcf9186187acaa5bc28aa1e5277228beab916d901dae8a1b935052e2e6af1fdc",
+      "size": 7654
     },
     {
       "path": "tests/test_local_perception_models.py",
@@ -5385,8 +5392,8 @@
       "path": "tools/build_desktop.py",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "c88f50a2e4cc6afe77f194aff1b2d44ca54145c382c34ef02935cf3000a511d4",
-      "size": 15876
+      "sha256": "70c44cd9695a56967dbd2297a91aa9f67ad8232480d7e937de39e4da4deba8c1",
+      "size": 15960
     },
     {
       "path": "tools/build_habitat_catalog.py",
@@ -5441,8 +5448,8 @@
       "path": "tools/check_desktop_artifact.py",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "3a4fdc149189fcbb344c95fb0f6207dee84a101227e6515314373e5801d3b367",
-      "size": 22014
+      "sha256": "765b398ea573b8c4b1e6ffbeaa23d381135c73f7cb608410696d17b5da6d4d20",
+      "size": 22426
     },
     {
       "path": "tools/check_frontend_dependencies.py",
@@ -5658,8 +5665,8 @@
       "path": "tools/prepare_internal_test_bundle.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "7133ce25b958c36a14e6b7500da3a87611d072d2c258a0a18a2a97bb184b4fe6",
-      "size": 20404
+      "sha256": "e2214ade7fb0d1c028f8670f27a5614a46785c34ebd22aa8f45abda2e1add9ff",
+      "size": 20477
     },
     {
       "path": "tools/prepare_live_test.py",

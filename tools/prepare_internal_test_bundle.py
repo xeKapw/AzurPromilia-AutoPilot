@@ -353,7 +353,7 @@ def prepare(bundle, sidecar, output):
             _copy(checked, _path(output, '_internal/' + BUNDLES + '/' + relative))
         _path(output, NOTICE).write_text(
             '仅供本机内部测试，不可公开分发。\n首次使用请运行“1-准备运行资源.cmd”，资源和首次配置写在EXE旁。'
-            '确认准备完成后，可由用户运行“2-启动巡航.cmd”；自检与明确确认后请求管理员权限，仍须在界面手动开始。\n'
+            '确认准备完成后，双击“APAP-实机.exe”，选地图和航线直接开始；设置自动保存，不需要另按保存按钮。\n'
             '“3-启动演示.cmd”不连接游戏。自动验收仅用演示与只读自检，不执行真实入口。\n',
             encoding='utf-8')
         launchers = {
@@ -376,8 +376,8 @@ def prepare(bundle, sidecar, output):
         _path(output, '快速开始.txt').write_text(
             '完整解压到本机可写目录，不要只取出EXE。\n'
             '1. 双击“1-准备运行资源.cmd”：校验并安装包内资源，首次创建地图配置，无需联网或安装Python/Node。\n'
-            '2. 双击“2-启动巡航.cmd”：先自检，确认后请求管理员权限；准备1920×1080游戏窗口、小地图北向锁定，再在界面手动开始。\n'
-            '3. 仅查看界面用“3-启动演示.cmd”，不会操作游戏。两个EXE直接双击也默认演示。\n'
+            '2. 双击“APAP-实机.exe”：允许管理员权限，打开后选地图、选航线、点开始；设置自动保存，没有保存按钮。游戏使用1920×1080，小地图北向锁定。\n'
+            '3. 仅查看界面用“3-启动演示.cmd”，不会操作游戏。Autopliot-AzurPromilia.exe和旧Admin入口仍为演示；实测请认准APAP-实机.exe。\n'
             '数据固定在EXE旁。不要放在Program Files等不可写目录。已有不同资源或损坏配置不会被覆盖；遇到冲突请用新的解压目录。\n'
             '本包仅供本机测试，真实巡航需用户验证；不是远程下载或公开资源发行包。\n', encoding='utf-8')
         _directories_unchanged(resource_dirs)

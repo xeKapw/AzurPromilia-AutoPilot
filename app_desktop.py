@@ -43,14 +43,24 @@ def _parse_args():
     p.add_argument('--probe-ocr', action='store_true', help='仅与--preflight一起，对合成空白图推理；不截屏')
     p.add_argument('--preflight-output', type=Path, help='仅与--preflight一起，新建测试目录内的JSON报告')
     p.add_argument('--ocr-model-dir', type=Path, help='本机自备PP-OCRv5目录（det/、rec/、ppocrv5_dict.txt）')
-    p.add_argument('--real', action='store_true', help='接真引擎（默认契约替身）')
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument('--real', action='store_true', default=None, help='进入实机界面，手动开始后执行任务')
+    mode.add_argument('--simulate', dest='real', action='store_false', help='仅演示界面，不连接游戏')
     p.add_argument('--dev', action='store_true', help='窗口加载 Vite 开发服务器')
     p.add_argument('--serve-only', action='store_true', help='只起后端，不开窗口')
     p.add_argument('--browser', action='store_true', help='使用系统浏览器工作台，保留后端控制台；不加载原生窗口CLR')
     p.add_argument('--port', type=int, default=0, help='后端端口（默认随机；--dev/--serve-only 默认 8765）')
     p.add_argument('--debug', action='store_true', help='打开 WebView2 开发者工具')
     p.add_argument('--token', default='', help='固定会话令牌（仅开发调试用；默认随机，也可设 KIBO_TOKEN）')
-    return p.parse_args()
+    args = p.parse_args()
+    if args.real is None:
+        # 只有名称明确的实机EXE默认真实；源码、演示和各验证入口保持无游戏输入。
+        passive = any((args.preflight, args.prepare_local_resources, args.smoke_test,
+                       args.serve_only, args.dev))
+        args.real = bool(getattr(sys, 'frozen', False)
+                         and Path(sys.executable).stem == 'APAP-实机'
+                         and not passive)
+    return args
 
 
 def _free_port() -> int:

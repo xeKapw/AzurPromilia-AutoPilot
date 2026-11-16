@@ -87,6 +87,13 @@ def inspect_bundle(bundle, manifest, *, legacy=False, local_brand=False):
             failures.append('EXE权限清单无法读取：' + name + '：' + str(exc))
     if levels[names[0]] != 'asInvoker' or levels[names[1]] != 'requireAdministrator':
         failures.append('EXE权限清单不符合普通/管理员分离约定')
+    if not legacy and 'APAP-实机.exe' in actual:
+        try:
+            levels['APAP-实机.exe'] = manifest_level(bundle / 'APAP-实机.exe')
+            if levels['APAP-实机.exe'] != 'requireAdministrator':
+                failures.append('实机入口必须声明管理员权限')
+        except Exception as exc:
+            failures.append('实机入口权限清单无法读取：' + str(exc))
     other = PRODUCT_NAME if legacy else LEGACY_PRODUCT_NAME
     if any((bundle / (other + suffix)).exists() for suffix in ('.exe', '-Admin.exe')):
         failures.append('目录混入另一产品命名的EXE，不能作为当前身份验收')

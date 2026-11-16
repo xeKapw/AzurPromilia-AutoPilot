@@ -171,7 +171,8 @@ class DesktopContracts(unittest.TestCase):
         self.assertIn("icon=str(root / 'assets/brand/apap.ico') if (root / 'assets/brand/apap.ico').is_file() else 'NONE'", spec)
         self.assertIn("contract['validate_stage']", spec)
         self.assertIn("name='Autopliot-AzurPromilia'", spec)
-        self.assertEqual(spec.count('**common)'), 2)
+        self.assertEqual(spec.count('**common)'), 3)
+        self.assertIn("name='APAP-实机', uac_admin=True", spec)
 
 
 if __name__ == '__main__':
