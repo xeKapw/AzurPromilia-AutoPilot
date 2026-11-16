@@ -44,6 +44,14 @@ jobs:
         run: |
           .venv/Scripts/python.exe -I -B tools/check_apap_cleanup.py --output out/ci --frontend --patterns test_public_source_audit.py test_public_source_prepare.py test_server_contracts.py test_mock_runtime.py test_desktop_network.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Retain isolated check reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: source-check-reports
+          path: out/ci/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Verify license notices
         shell: pwsh
         run: |

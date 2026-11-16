@@ -38,6 +38,14 @@ def main():
         (output / (pattern+'.stderr.log')).write_bytes(result.stderr)
         results.append(dict(check=pattern, exit_code=result.returncode))
         print(pattern, result.returncode, flush=True)
+        if result.returncode:
+            try:
+                report = json.loads(result.stdout)
+            except (ValueError, UnicodeError):
+                print(result.stdout.decode('utf-8', errors='replace'), flush=True)
+            else:
+                print(json.dumps(report, ensure_ascii=False, indent=2), flush=True)
+            print(result.stderr.decode('utf-8', errors='replace'), flush=True)
     if args.frontend:
         executable = os.environ.get('APAP_NODE') or shutil.which('node')
         if not executable:

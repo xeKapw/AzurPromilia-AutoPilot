@@ -5413,8 +5413,8 @@
       "path": "tools/check_apap_cleanup.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "052eb276943710e11d2454a8ffd41b01c1624fd94586c7b300c1660f5e526751",
-      "size": 2867
+      "sha256": "aa354063f6fc7f5b10650b84032b0c018b26ffe4279b7e0b2ddd49d48087e141",
+      "size": 3276
     },
     {
       "path": "tools/check_desktop_artifact.py",
