@@ -29,7 +29,18 @@ REQUIRED_INPUTS = (
     'skibo/server/app.py', 'skibo/server/api.py', 'skibo/server/contract.py',
     'skibo/server/mock_runtime.py', 'skibo/server/event_loop.py', 'skibo/server/events.py',
     'assets/lang/patrol.json', 'assets/lang/home.json', 'assets/lang/example.json',
+    # 模块相对读取的程序资产（arrow.py/arrow_heading.py/bigmap_marker.py/
+    # minimap_special_icon.py/actual_special_kibo.py），随程序进 _internal，
+    # 不在用户数据目录：缺失会让推荐导航/蛋检测/箭头bank在起飞后崩溃。
+    'assets/map/arrow_sprite_bgr.png', 'assets/map/arrow_sprite_alpha.png',
+    'assets/map/egg_icon_rgba.png', 'assets/map/special_kibo_core8_source.png',
+    'assets/map/bigmap_arrow_south.png', 'assets/map/bigmap_arrow_south_mask.png',
 )
+PROGRAM_MAP_ASSETS = frozenset(
+    'assets/map/' + name for name in (
+        'arrow_sprite_bgr.png', 'arrow_sprite_alpha.png', 'egg_icon_rgba.png',
+        'special_kibo_core8_source.png', 'bigmap_arrow_south.png',
+        'bigmap_arrow_south_mask.png'))
 RESOURCE_SUFFIXES = {'.ico', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.woff', '.woff2', '.ttf', '.otf'}
 
 
@@ -49,6 +60,8 @@ def forbidden_payload(relative):
         return suffix in {'.exe', '.dll', '.pyd', '.onnx', '.pth', '.pt'}
     if scoped == ('special_kibo_outputs', 'patrol_routes_baseline.json'):
         return False  # 只豁免随包基线，不开放同目录用户数据。
+    if scoped[:2] == ('assets', 'map') and normalized in PROGRAM_MAP_ASSETS:
+        return False  # 模块相对读取的程序资产；缺失会让起飞后箭头/蛋检测崩溃。
     dependencies = ('pyside2', 'pyside6', 'pyqt5', 'pyqt6', 'shiboken2', 'shiboken6',
                     'qtpy', 'httpx', 'httpcore', 'certifi')
     return (any(part in {'configs', 'checkpoints', 'logs', 'cache', 'special_kibo_outputs', 'node_modules'} for part in scoped)
@@ -64,7 +77,8 @@ def resource_failures(root, relatives, *, policy_root=None, local_brand=False):
     """素材只接受现有精确路径/哈希；用户指定使用不等于可再分发。"""
     resources = [value for value in relatives
                  if (value.startswith('assets/') and value != 'assets/brand/apap-source.json'
-                     and not value.startswith('assets/lang/'))
+                     and not value.startswith('assets/lang/')
+                     and value not in PROGRAM_MAP_ASSETS)
                  or (value.startswith('frontend/dist/') and Path(value).suffix.casefold() in RESOURCE_SUFFIXES)]
     if not resources:
         return []

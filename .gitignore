@@ -53,3 +53,10 @@ frontend/public/apap.ico
 /tests/fixtures/**/*.jpg
 /tests/fixtures/**/*.jpeg
 /tests/fixtures/**/*.webp
+# 游戏画面捕获的程序识别资产（来源记录在侧包清单，not_approved）
+assets/map/arrow_sprite_bgr.png
+assets/map/arrow_sprite_alpha.png
+assets/map/bigmap_arrow_south.png
+assets/map/bigmap_arrow_south_mask.png
+assets/map/egg_icon_rgba.png
+assets/map/special_kibo_core8_source.png

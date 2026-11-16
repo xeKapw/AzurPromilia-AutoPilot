@@ -14,6 +14,7 @@ datas = [(str(root / 'frontend/dist'), 'frontend/dist'),
          (str(root / 'LICENSE_SCOPE.md'), '.'), (str(root / 'LICENSES'), 'LICENSES'),
          (str(root / 'resources/setup-catalog.json'), 'resources'),
          (str(root / 'assets/lang'), 'assets/lang'),
+         *[(str(root / name), 'assets/map') for name in sorted(contract['PROGRAM_MAP_ASSETS'])],
          (str(root / 'special_kibo_outputs/patrol_routes_baseline.json'),
           'special_kibo_outputs')]
 build_info = Path(os.environ['KIBO_BUILD_INFO']).resolve()

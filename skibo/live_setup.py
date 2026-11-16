@@ -108,6 +108,16 @@ def inspect_setup(root, resources, *, model_dir=None, distribution=metadata.dist
             f'{len(images)}张本地模板图，缺失/越界{len(missing)}张')
     except Exception as exc:
         add('templates', False, f'模板标注不可用：{exc}')
+    # 模块相对读取的程序资产随程序打包（arrow.py/bigmap_marker.py/
+    # minimap_special_icon.py）；缺失只会在起飞后崩溃，预检必须提前拦住。
+    program_assets = ('arrow_sprite_bgr.png', 'arrow_sprite_alpha.png',
+                      'egg_icon_rgba.png', 'special_kibo_core8_source.png',
+                      'bigmap_arrow_south.png', 'bigmap_arrow_south_mask.png')
+    missing = [name for name in program_assets
+               if not (resources / 'assets/map' / name).is_file()]
+    add('program_assets', not missing,
+        '程序识别资产齐全（箭头精灵/蛋图标/南方箭头参考）' if not missing
+        else '程序识别资产缺失：' + '、'.join(missing) + '；请重新解压完整安装包')
     from src.image.detection_assets import inspect_detection_assets
     checks.extend(inspect_detection_assets(root))
     return {'schema': 1, 'offline_prerequisites_ok': all(row['ok'] for row in checks),

@@ -27,6 +27,11 @@ class LiveSetupContracts(unittest.TestCase):
         Image.new('RGB',(8,8),(13,74,193)).save(self.root/'assets/map/special_kibo_core8_source.png')
         mask=Image.new('L',(19,21),0);ImageDraw.Draw(mask).rectangle((5,3,13,18),fill=255)
         mask.save(self.root/'assets/map/bigmap_arrow_south_mask.png')
+        for name,mode,size in (('arrow_sprite_bgr.png','RGB',(12,24)),
+                               ('arrow_sprite_alpha.png','L',(12,24)),
+                               ('egg_icon_rgba.png','RGBA',(10,10)),
+                               ('bigmap_arrow_south.png','RGB',(14,20))):
+            Image.new(mode,size).save(self.root/'assets/map'/name)
         self.distribution=lambda name:SimpleNamespace(version=REQUIRED[name] or '1')
 
     def inspect(self):
@@ -60,6 +65,13 @@ class LiveSetupContracts(unittest.TestCase):
         report = self.inspect()
         self.assertFalse(report['offline_prerequisites_ok'])
         self.assertFalse(next(row for row in report['checks'] if row['key']=='map_image')['ok'])
+
+    def test_missing_program_asset_blocks_preflight_before_cruise(self):
+        (self.root/'assets/map/arrow_sprite_bgr.png').unlink()
+        report=self.inspect()
+        self.assertFalse(report['offline_prerequisites_ok'])
+        failed=next(row for row in report['checks'] if row['key']=='program_assets')
+        self.assertFalse(failed['ok']);self.assertIn('arrow_sprite_bgr.png',failed['detail'])
 
     def test_missing_models_are_not_claimed_as_ready(self):
         (self.models/'rec/rec.onnx').unlink()
