@@ -1,0 +1,745 @@
+/* 后端契约类型（来源：skibo/server/app.py + skibo/webui/api.py）。
+   后端字段变动时同步更新这里；FastAPI 的 /openapi.json 可作对照。 */
+
+export interface Snapshot {
+  phase: string
+  running: boolean
+  paused: boolean
+  enabled: boolean
+  /** 已接受启动、尚在校验/排队；同样锁定配置，仍可停止。 */
+  preparing?: boolean
+  /** 引擎 task.info，键是中文（如 当前航点 / 发现计数 / 当前坐标 / 当前朝向 / 配准状态） */
+  info: Record<string, string | number | boolean | null>
+  elapsed: number
+  boot_error: string
+}
+
+export type EngineAction = 'start' | 'pause' | 'resume' | 'stop'
+export type EngineCommand = EngineAction | { action: EngineAction; expected_perception?: string }
+export type PerceptionMode = 'existing' | 'shadow' | 'eggtrial'
+
+export interface PerceptionModel {
+  id: string
+  label: string
+  model_id: string | null
+  version: string | null
+  manifest_sha256: string | null
+  usable: boolean
+  reason: string
+  development: boolean
+  backend: string
+  device: string
+  policy_version: string
+}
+
+export interface PerceptionModelsResponse {
+  ok: boolean
+  models: PerceptionModel[]
+  selected: {
+    mode: PerceptionMode | 'invalid'
+    model_ref: string
+    fingerprint: string | null
+    /** 文件与策略校验状态，不代表推理初始化或识别效果已验证。 */
+    ready: boolean
+    reason: string
+  }
+  policy: { version: string; backend: string; device: string; calibrated: boolean }
+}
+
+export interface PatrolResult {
+  run_id: string
+  map_id: string
+  map_name: string
+  route_ids: string[]
+  status: string
+  outcome: 'success' | 'failure' | 'stopped' | 'bounded' | 'unknown'
+  reason: string
+  elapsed_seconds: number | null
+  finished_at: string | null
+  finalized: boolean
+  legacy: boolean
+}
+export interface LastResultResponse {
+  ok: boolean
+  map_id: string
+  result: PatrolResult | null
+}
+
+export type ServerEvent =
+  { type: 'state'; data: Snapshot } | { type: 'boot'; stage: string; error: string } | { type: 'ping' }
+
+export interface MapSummary {
+  revision?: string
+  id: string
+  name: string
+  units_per_meter: number
+  world_size: [number, number]
+  spawns: number
+  teleports: number
+}
+
+export interface WorldPoint {
+  x: number
+  y: number
+}
+
+export interface NamedPoint extends WorldPoint {
+  name: string
+}
+
+export interface HabitatSpecies {
+  species_id: string
+  name: string
+  portrait_key: string
+  probability_percent?: number | null
+  time_type?: string | null
+  time_label?: string | null
+  iconography_num?: number | null
+  source_id?: number
+}
+export interface Habitat {
+  habitat_id: string
+  position: [number, number]
+  site_ids: string[]
+  spawn_group?: number | null
+  max_population: number
+  species: HabitatSpecies[]
+}
+export interface HabitatCatalog {
+  status: 'ready' | 'missing' | 'invalid'
+  species: HabitatSpecies[]
+  habitats: Habitat[]
+  probability_note?: string
+}
+export interface Spawn {
+  point_id: string
+  markType: number
+  name: string
+  category: string
+  x: number
+  y: number
+  habitat?: Habitat
+  habitat_status?: string
+}
+
+export interface MapGeometry {
+  image_available?: boolean
+  revision?: string
+  id: string
+  name: string
+  world_size: [number, number]
+  boundary: [number, number][]
+  holes: [number, number][][]
+  teleports: NamedPoint[]
+  bosses: NamedPoint[]
+  /** 不可 TP 的小 boss（扫描黑名单），地图上画成较大的黄点；旧后端没有该字段。 */
+  minor_bosses?: NamedPoint[]
+  spawns: Spawn[]
+  habitat_catalog?: HabitatCatalog
+  units_per_meter: number
+}
+
+export interface TilesMeta {
+  revision?: string
+  ok: boolean
+  available: boolean
+  mid: string
+  tile?: number
+  min_z?: number
+  max_z?: number
+  ext?: string
+  world_size?: [number, number]
+}
+
+export interface Waypoint extends WorldPoint {
+  id: string
+  name: string
+  must_reach: boolean
+  altitude_seconds: number
+  ground_arrival: boolean
+  /** 到达本点的移动方式切换后等待落地的秒数（0～10，默认0）；旧航线可能缺省。 */
+  landing_seconds?: number
+  point_id?: string
+  reached?: boolean
+  status?: 'reached' | 'skipped' | 'target' | 'unreached'
+  skip_reason?: string
+  kind?: string
+}
+
+export interface Route {
+  id: string
+  name: string
+  is_default?: boolean
+  waypoints: Waypoint[]
+}
+
+/** 索引为零基；显示时+1，稳定ID优先用于定位。 */
+export interface RouteIssue {
+  code: string
+  message: string
+  waypoint_index?: number
+  waypoint_id?: string
+  segment_index?: number
+  field?: string
+  start_waypoint_id?: string
+  end_waypoint_id?: string
+}
+export interface RouteCheckResponse {
+  ok: boolean
+  readonly: boolean
+  valid: boolean
+  map_revision: string
+  issues: RouteIssue[]
+}
+export interface RouteValidation {
+  mapId: string
+  revision: string
+  fingerprint: string
+  issues: RouteIssue[]
+}
+
+export interface RouteStore {
+  active_route_id: string | null
+  routes: Route[]
+}
+
+/** GET /routes 及可写模式的保存、激活、重置、删除响应。 */
+export interface RouteStoreResponse {
+  ok: boolean
+  readonly: boolean
+  /** 只读模式的写请求仅返回 ok / readonly，不改航线库。 */
+  route_store?: RouteStore
+}
+
+export interface RouteSaveRequest {
+  route: Route
+  activate?: boolean
+}
+
+export interface RouteResetRequest {
+  route_id?: string | null
+}
+
+/** 与旧 Qt 导出文件兼容；导入也接受裸 Route。 */
+export interface RouteDocument {
+  schema_version: 1
+  map_id: string
+  route: Route
+}
+
+export interface RouteImportResponse {
+  ok: boolean
+  readonly: boolean
+  /** 仅为草稿，尚未保存。 */
+  route: Route
+}
+
+export interface ListWriteResponse {
+  ok: boolean
+  readonly?: boolean
+  changed: number
+  map_id: string
+  error?: string
+}
+
+export interface ReportIndex {
+  map_id: string
+  runs: RunSummary[]
+  archived_runs: RunSummary[]
+}
+
+export interface RunSummary {
+  archived_at?: number | null
+  id: string
+  modified: number
+  status: string
+  route_summary?: string
+}
+
+export interface PlannedWaypoint extends WorldPoint {
+  id?: string
+  point_id?: string
+  name?: string
+  must_reach?: boolean
+  altitude_seconds?: number
+  ground_arrival?: boolean
+  landing_seconds?: number
+  reached?: boolean
+  status?: 'reached' | 'skipped' | 'target' | 'unreached'
+  skip_reason?: string
+  kind?: string
+}
+
+export interface PlannedRouteInfo {
+  route_id: string
+  name: string
+  waypoints: PlannedWaypoint[]
+  geometry_source?: string
+  total_waypoints?: number
+  reached_count?: number
+  unreached_count?: number
+  execution_status?: 'completed' | 'partially_completed' | 'unreached'
+}
+
+/** /api/maps/{mid}/viewer 的 state；字段很多，这里只列前端已用到的，其余按需补 */
+export interface ViewerState {
+  map_id: string
+  runs: RunSummary[]
+  archived_runs?: RunSummary[]
+  run_archived?: boolean
+  run_id: string | null
+  current_target?: WorldPoint | null
+  route_cursor?: number | null
+  planned_route: PlannedWaypoint[]
+  planned_routes: PlannedRouteInfo[]
+  routes_completed?: {
+    route_id: string
+    name?: string
+    status?: string
+    passed?: unknown[]
+    waypoints?: number
+    pulses?: number
+  }[]
+  total_planned_waypoints?: number
+  total_reached_waypoints?: number
+  total_unreached_waypoints?: number
+  trajectory: TrajectoryPoint[]
+  report_coverage?: { radius_units?: number } | null
+  run_passed?: boolean | null
+  pulse_count?: number
+  trajectory_note?: string
+  geometry_source_note?: string
+  sightings: unknown[]
+  status: string
+  route_store: RouteStore
+  visited: Record<string, unknown>
+  coverage: { radius_m: number; radius_units: number }
+  today: string
+  history: Record<string, number>
+  [key: string]: unknown
+}
+
+export interface LayerDef {
+  key: string
+  label: string
+  color: string
+  default: boolean
+  swatch: 'solid' | 'rainbow'
+}
+
+export type ConfigType = 'drop_down' | 'multi_selection' | 'bool' | 'int' | 'float' | 'str' | 'json' | 'hotkey'
+
+export interface ResourceSetupStatus {
+  readonly: boolean
+  busy: boolean
+  catalog_status: 'ready' | 'configuration_required' | 'invalid'
+  hint: string
+  status: 'idle' | 'running' | 'cancelling' | 'completed' | 'failed'
+  error: string
+  packages: {
+    id: string
+    label: string
+    version: string
+    kind: 'map' | 'ocr' | 'icons' | 'templates'
+    required: boolean
+    available: boolean
+    installed: boolean
+    size: number
+    source_url: string
+    license_note: string
+    reason?: string
+  }[]
+  progress: { bytes: number; total: number; package_id?: string; file?: string; packages?: Record<string, { bytes: number; total: number; status: 'waiting' | 'running' | 'verified' }> }
+  checks: { key: string; label: string; available: boolean; detail: string }[]
+}
+
+export interface ConfigItem {
+  key: string
+  label: string
+  value: unknown
+  default: unknown
+  desc: string
+  type: ConfigType
+  options: string[]
+  option_labels?: Record<string, string>
+  applicability?: {
+    status: 'applicable' | 'inapplicable' | 'compatibility' | 'unknown'
+    effective: boolean | null
+    consumer: string
+    scope: string
+    reason: string
+    context_reason: string
+    basis: 'configuration'
+    runtime_verified: false
+  }
+  hidden?: boolean
+  min: number | null
+  max: number | null
+  step: number
+}
+
+export type OptimizationScore = -2 | -1 | 0 | 1 | 2
+
+export interface OptimizationVariant {
+  value: string
+  label: string
+  version: string
+  status: string
+  available: boolean
+  runtime_available?: boolean
+  unavailable_reason?: string
+  expected_score: OptimizationScore
+  measured_score: OptimizationScore | null
+  benefit: string
+  cost: string
+  evidence: string
+  measurement_scope: string
+}
+
+export interface OptimizationModule {
+  id: string
+  key: string
+  label: string
+  default: string
+  mode: 'live' | 'shadow'
+  reason: string
+  variants: OptimizationVariant[]
+  history: { version: string; outcome: string }[]
+  reference_ids?: string[]
+}
+
+export interface OptimizationReference {
+  id: string
+  title: string
+  url: string
+  scope: string
+}
+
+export interface OptimizationCatalog {
+  version: string
+  score_scale: { min: number; max: number; description: string }
+  modules: OptimizationModule[]
+  references?: OptimizationReference[]
+  reference_scope?: string
+}
+
+export interface ConfigSchema {
+  ready: boolean
+  map_id?: string | null
+  route_options_error?: string
+  hint?: string
+  readonly?: boolean
+  task_name?: string
+  description?: string
+  categories?: { key: string; title: string; items: ConfigItem[] }[]
+  /** 只读模块说明；当前选择始终来自 categories 中对应 ConfigItem.value。 */
+  experiments?: OptimizationCatalog
+}
+
+export interface GateRow {
+  name: string
+  ok: boolean
+  text: string
+}
+
+export interface TrajectoryPoint extends WorldPoint {
+  kind: 'verified' | 'estimated'
+  segment_id: string | number
+  capture_timestamp?: number
+  /** 引擎侧定位误差（世界单位）；watch 档轨迹用它拒绝画覆盖带。 */
+  uncertainty_world?: number
+}
+/** 仅展示服务端的门控结论；前端不根据距离重新判定。 */
+export interface DiscoveryGate {
+  eligible?: boolean
+  reason?: string | null
+  trusted_radius_m?: number | null
+  apparent_distance_m?: number | null
+  pixel_offset?: [number, number] | null
+  scale_assumption?: Record<string, unknown> | null
+  geometry_source?: unknown
+}
+export interface DiscoveryMember {
+  ref: string
+  id?: string | number | null
+  run_id?: string
+  observations?: number
+  coordinate_status?: string
+  position_source?: string | null
+}
+export interface DiscoveryClassificationSource {
+  kind: 'sidecar' | 'record' | 'unknown'
+  file: string
+  json_pointer: string
+  declared_classification?: unknown
+  sidecar?: { file: string; json_pointer: string; classification: string; applied: boolean } | null
+}
+export interface DiscoveryCoordinateCorrection {
+  sidecar?: string
+  run_id?: string
+  reason?: unknown
+  action?: string
+  record_fingerprint_matched?: boolean
+  automatic_position_before_review?: [number, number] | null
+  automatic_position_provenance?: unknown
+  anchor?: Record<string, unknown> | null
+}
+export interface DiscoveryImage {
+  status: 'available' | 'missing' | 'unavailable'
+  id: string | null
+}
+export interface TrialObservation {
+  event_index: number
+  frame_id: string
+  observed_at: number | null
+  complete: boolean
+  accepted: boolean
+  temporal_status: 'pending' | 'confirmed' | 'conflict' | 'discarded_job' | 'unknown'
+  confirmed: boolean
+  score: number | null
+  evidence_kind: 'confirmation' | 'difference' | null
+  evidence_crop: [number, number, number, number] | null
+  image: DiscoveryImage
+}
+export interface TrialTrack {
+  run_id: string
+  map_id: string
+  route_id: string
+  epoch: number
+  track_id: number
+  position: null
+  human_verified: false
+  score_calibrated: false
+  confirmed_count: number
+  observation_count: number
+  observations: TrialObservation[]
+}
+export interface TrialDiscoveries {
+  map_id: string
+  limits: { runs: number; tracks: number; observations: number }
+  runs: {
+    run_id: string
+    map_id: string
+    mode: 'shadow' | 'eggtrial' | 'unknown'
+    status: 'closed' | 'active' | 'unavailable' | 'unknown'
+    model: { model_id: string | null; version: string | null; manifest_sha256: string | null }
+    policy_version: string | null
+    tracks: TrialTrack[]
+    truncated: boolean
+  }[]
+  truncated: boolean
+  unavailable_runs: number
+}
+export interface Discovery {
+  id: string | number | null
+  ref: string
+  group_id?: string
+  representative_ref?: string
+  map_id: string
+  run_id: string
+  position: [number, number] | null
+  position_allowed: boolean
+  /** 后端只读发现状态；分类排除和隐藏独立。 */
+  discovery_state?: 'located' | 'unlocated' | 'pending'
+  classification_excluded?: boolean
+  first_seen: number | null
+  last_seen: number | null
+  cycle_start: number | null
+  observations: number
+  suspected: boolean | null
+  /** 靠近已知 boss、旁边普通刷新点也说得通：标“疑似”。spawns 是这些刷新点坐标。 */
+  boss_suspect?: { name?: string; kind?: string; site?: [number, number] | null; spawns: [number, number][] } | null
+  /** 确定是已知 boss 点位的图标（已排除出特殊奇波档案）。 */
+  boss_site?: { name?: string; kind?: string; site?: [number, number]; how?: string } | null
+  coordinate_status: string
+  classification?: string
+  position_source?: string | null
+  /** 仅服务端固定目录关联身份，不据此在前端补坐标。 */
+  fixed_site_id?: string | null
+  fixed_site_label?: string | null
+  catalog_fingerprint?: string | null
+  bearing_only?: boolean
+  position_provenance?: { confidence?: number | null; measurement?: boolean; human_confirmed?: boolean; [key: string]: unknown } | null
+  members?: DiscoveryMember[]
+  group_kind?: 'anchor' | 'sensing_batch'
+  member_count?: number
+  anchor_member_count?: number
+  record_index?: number
+  spans_refresh?: boolean
+  position_timestamp?: number | null
+  position_gate?: DiscoveryGate | null
+  latest_observation_gate?: DiscoveryGate | null
+  coordinate_decisions?: { source: string; timestamp?: number | null; gate?: DiscoveryGate | null }[]
+  projection_reason?: string | null
+  uncertainty_units?: number | null
+  classification_evidence?: Record<string, unknown> | null
+  classification_provenance?: DiscoveryClassificationSource | null
+  coordinate_correction?: DiscoveryCoordinateCorrection | null
+  source_provenance?: { file?: string; json_pointer?: string; record_id?: unknown } | null
+  evidence_image?: DiscoveryImage
+  raw_record?: Record<string, unknown>
+  dismissed?: boolean
+  [key: string]: unknown
+}
+export interface FixedEggSite {
+  site_id: string
+  name: string
+  position: [number, number]
+  source_id: string | number
+}
+export interface FixedEggCatalog {
+  status: 'ready' | 'missing' | 'invalid'
+  reason?: string
+  source_url?: string
+  fingerprint?: string
+  coverage: 'source_snapshot_not_exhaustive'
+  egg_sites: FixedEggSite[]
+}
+export interface DiscoveryData {
+  fixed_catalog?: FixedEggCatalog
+  map_id: string
+  count: number
+  active_count: number
+  group_count: number
+  located_count: number
+  unlocated_count: number
+  groups: Discovery[]
+  pending?: Discovery[]
+  pending_count?: number
+  /** 类别确认且未隐藏/分类排除的来源记录数，不等于个体数。 */
+  confirmed_record_count?: number
+  sightings?: Discovery[]
+  records?: Discovery[]
+  dismissed_count: number
+  dismissed?: Discovery[]
+  excluded?: Discovery[]
+}
+
+/** 延用旧 Web 取值，auto=跟随系统，neutral=中性蓝。 */
+export interface AppearanceSettings {
+  theme: 'dark' | 'light' | 'auto'
+  palette: 'sprout' | 'neutral'
+  reduced_motion: boolean
+  corner?: 'rounded' | 'square'
+  accent?: string
+}
+export type AppearanceResponse =
+  { ok: true; readonly: boolean; settings: AppearanceSettings } | { ok: false; error: string }
+
+/** 地图变更及重置会原子返回更新后的依赖配置。 */
+export interface ConfigWriteResponse {
+  ok: boolean
+  readonly?: boolean
+  error?: string
+  schema?: ConfigSchema
+}
+
+export interface MapExplorationPreference {
+  choice: 'high' | 'low' | null
+  mask: boolean
+}
+
+export interface MapExplorationResponse extends ConfigWriteResponse {
+  map_id: string
+  preference: MapExplorationPreference | null
+}
+
+export interface MapExplorationWrite {
+  choice?: 'high' | 'low'
+  mask?: boolean
+}
+
+export interface MapPointDetails extends WorldPoint {
+  id: string
+  mapId: string
+  name: string
+  kind: 'spawn' | 'teleport' | 'boss' | 'tp-observation' | 'motion-error' | 'egg-site'
+  category?: string
+  source?: string
+  details?: Record<string, string | number>
+  habitat?: Habitat
+}
+
+export interface BuildIdentity {
+  kind: 'source' | 'frozen'
+  metadata_status: 'source' | 'available' | 'missing' | 'invalid'
+  app_version: string | null
+  build_id: string | null
+  built_at: string | null
+  inputs_digest: string | null
+  frontend_digest: string | null
+}
+export interface EnvironmentStatus {
+  checked_at: string
+  ok: boolean
+  no_game_io: boolean
+  build: BuildIdentity
+  runtime: { mode: 'demo' | 'real' | 'unknown'; readonly: boolean; native_window: boolean }
+  system: { python: string; system: string; release: string; machine: string; bits: number }
+  frontend_matches_build: boolean | null
+  model_source: 'environment' | 'package_default'
+  resources: {
+    key: string
+    label: string
+    path: string | null
+    status: 'present' | 'missing' | 'empty' | 'unreadable'
+    size: number | null
+    kind: 'file' | 'directory'
+  }[]
+  paths: { executable: string; resources: string; data_root: string; frontend: string | null; models: string | null }
+  redacted_summary: string
+}
+
+export interface HealthStatus {
+  build?: BuildIdentity
+  ok: boolean
+  readonly: boolean
+  simulate: boolean
+  clients: number
+  native_window?: boolean
+}
+
+export interface MapUploadFile {
+  name: string
+  content: string
+}
+export interface MapIssue {
+  file: string
+  error: string
+}
+export interface MapImportResponse {
+  ok: boolean
+  readonly: boolean
+  preview?: boolean
+  plan_revision?: string
+  map_revision?: string
+  maps?: MapSummary[]
+  files?: { name: string; size: number; action: string }[]
+  conflicts?: string[]
+  planned_maps?: { id: string; name: string; world_size: number[]; image_size: number[] | null }[]
+  notes?: string[]
+  copied?: string[]
+  issues?: MapIssue[]
+}
+export interface MapManagement {
+  ok: boolean
+  readonly: boolean
+  directory: string
+  sources: { name: string; url: string }[]
+  issues: MapIssue[]
+}
+
+export interface RoutePreviewResponse {
+  ok: boolean
+  readonly: boolean
+  map_revision: string
+  routes?: Route[]
+  route?: Route
+  requested_count?: number
+  covered_count?: number
+  units_per_meter?: number
+  deferred_ids?: string[]
+  note: string
+  run_id?: string
+  source_route_id?: string
+}

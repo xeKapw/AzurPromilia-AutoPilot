@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "version": "internal-setup-v1",
+  "source_url": "https://ap-map.csxylic.com/",
+  "notice": "首次资源准备的内部清单。仅使用已核对地址、版本与哈希的下载项；没有配置时不自动抓取网页或执行安装脚本。",
+  "download_hosts": [],
+  "packages": []
+}

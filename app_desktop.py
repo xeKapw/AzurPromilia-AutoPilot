@@ -1,0 +1,355 @@
+"""新桌面端入口：FastAPI 后端 + pywebview（WebView2）窗口 + frontend/dist 界面。
+
+    python app_desktop.py                  # 契约替身引擎（不发游戏输入），打开窗口
+    python app_desktop.py --real           # 接真 EngineRuntime（需管理员、游戏窗口、OCR）
+    python app_desktop.py --dev            # 窗口指向 Vite 开发服务器（先在 frontend/ 跑 npm run dev）
+    python app_desktop.py --serve-only     # 只起后端，不开窗口（配合浏览器调试）
+    python app_desktop.py --port 8765      # 固定端口（--dev / --serve-only 默认 8765）
+
+开发期固定令牌：设置环境变量 KIBO_TOKEN=dev，前端就能用 http://localhost:5173/?t=dev 访问。
+当前唯一桌面入口；历史Qt和旧Web界面已退役。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import secrets
+import socket
+import sys
+import threading
+import time
+from pathlib import Path
+
+from skibo.desktop import (WEBVIEW2_DOWNLOAD, data_root, is_admin, notify_error, resource_root, webview2_version)
+
+ROOT = resource_root()
+DIST = ROOT / 'frontend' / 'dist'
+VITE_URL = 'http://localhost:5173'
+TITLE = 'Autopliot-AzurPromilia · APAP'
+
+
+def _parse_args():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--data-root', type=Path, help='配置、地图和记录目录；打包后默认在可执行文件旁')
+    p.add_argument('--smoke-test', action='store_true', help='仅默认替身：窗口载入并检查页面后自动退出，禁止与 --real 同用')
+    p.add_argument('--smoke-case', choices=['basic', 'close-guard'], default='basic', help='替身窗口验收场景')
+    p.add_argument('--smoke-result', type=Path, help='写入窗口验收结果（须与 --smoke-test 同用）')
+    p.add_argument('--preflight', action='store_true', help='只读核对实机前置文件，不启动引擎/截图/输入')
+    p.add_argument('--probe-logging', action='store_true', help='仅与--preflight一起，在临时目录验证Uvicorn重配置后的日志写入')
+    p.add_argument('--probe-task', action='store_true', help='仅与--preflight一起，构造无图标/无输入捕获通道的扫描任务')
+    p.add_argument('--probe-ocr', action='store_true', help='仅与--preflight一起，对合成空白图推理；不截屏')
+    p.add_argument('--preflight-output', type=Path, help='仅与--preflight一起，新建测试目录内的JSON报告')
+    p.add_argument('--ocr-model-dir', type=Path, help='本机自备PP-OCRv5目录（det/、rec/、ppocrv5_dict.txt）')
+    p.add_argument('--real', action='store_true', help='接真引擎（默认契约替身）')
+    p.add_argument('--dev', action='store_true', help='窗口加载 Vite 开发服务器')
+    p.add_argument('--serve-only', action='store_true', help='只起后端，不开窗口')
+    p.add_argument('--browser', action='store_true', help='使用系统浏览器工作台，保留后端控制台；不加载原生窗口CLR')
+    p.add_argument('--port', type=int, default=0, help='后端端口（默认随机；--dev/--serve-only 默认 8765）')
+    p.add_argument('--debug', action='store_true', help='打开 WebView2 开发者工具')
+    p.add_argument('--token', default='', help='固定会话令牌（仅开发调试用；默认随机，也可设 KIBO_TOKEN）')
+    return p.parse_args()
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        return s.getsockname()[1]
+
+
+def _make_runtime(real: bool, root: Path):
+    if real:
+        from skibo.engine import EngineRuntime
+        return EngineRuntime(root), False
+    from skibo.server.mock_runtime import MockRuntime
+    return MockRuntime(root), True
+
+
+def _start_server(app, port: int):
+    import uvicorn
+    from skibo.server.event_loop import LOOP_FACTORY
+    config = uvicorn.Config(app, host='127.0.0.1', port=port, log_level='warning', access_log=False, loop=LOOP_FACTORY)
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, name='kibo-api', daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 15
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    if not server.started:
+        raise RuntimeError('后端启动超时')
+    server._kibo_thread = thread
+    return server
+
+
+def main():
+    args = _parse_args()
+    # 无控制台 EXE 的标准流为 None；uvicorn 日志格式器仍需要 isatty 接口。
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, 'w', encoding='utf-8')
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, 'w', encoding='utf-8')
+    if args.smoke_test and (args.real or args.browser):
+        raise SystemExit('窗口验收禁止使用真实引擎或浏览器入口。')
+    if args.browser and args.serve_only:
+        raise SystemExit('--browser和--serve-only不能同时使用。')
+    use_browser = args.browser
+    if args.smoke_case != 'basic' and not args.smoke_test:
+        raise SystemExit('--smoke-case 仅供 --smoke-test 使用。')
+    if args.smoke_result and not args.smoke_test:
+        raise SystemExit('--smoke-result 仅供 --smoke-test 使用。')
+    if (args.probe_logging or args.probe_task or args.probe_ocr or args.preflight_output) and not args.preflight:
+        raise SystemExit('--probe-ocr/--preflight-output仅供--preflight使用。')
+    if args.preflight and args.real:
+        raise SystemExit('--preflight与--real不能同时使用；自检不会启动引擎。')
+    root = data_root(args.data_root)
+    if not root.is_dir():
+        raise SystemExit(f'数据目录不存在：{root}')
+    if args.ocr_model_dir:
+        os.environ['SKIBO_OCR_MODEL_DIR'] = str(args.ocr_model_dir.expanduser().resolve())
+    elif not os.environ.get('SKIBO_OCR_MODEL_DIR'):
+        local_models = root / 'local-ocr'
+        if all((local_models / value).is_file() for value in ('det/det.onnx', 'rec/rec.onnx', 'ppocrv5_dict.txt')):
+            os.environ['SKIBO_OCR_MODEL_DIR'] = str(local_models)
+    if args.preflight or args.real:
+        from skibo.live_setup import inspect_setup
+        report = inspect_setup(root, ROOT, model_dir=args.ocr_model_dir)
+        if args.preflight:
+            passed = report['offline_prerequisites_ok']
+            if args.probe_ocr and passed:
+                from skibo.live_setup import ocr_smoke
+                report['ocr_smoke'] = ocr_smoke(root, args.ocr_model_dir)
+                passed = bool(report['ocr_smoke']['ok'])
+            if args.probe_task and passed:
+                from skibo.live_setup import task_setup_smoke
+                try:
+                    report['task_smoke'] = task_setup_smoke(root)
+                except BaseException as exc:
+                    report['task_smoke'] = {'ok': False, 'error': f'{type(exc).__name__}: {exc}', 'no_game_io': True}
+                passed = bool(report['task_smoke']['ok'])
+            if args.probe_logging and passed:
+                from src.core.logger import session_logging_smoke
+                report['logging_smoke'] = session_logging_smoke()
+                passed = bool(report['logging_smoke']['ok'])
+            report['ok'] = passed
+            text = json.dumps(report, ensure_ascii=False, indent=2)
+            if args.preflight_output:
+                target = args.preflight_output.resolve()
+                if not target.is_relative_to(root):
+                    raise SystemExit('自检报告只能新建在指定测试data-root内。')
+                with target.open('x', encoding='utf-8') as handle:
+                    handle.write(text + '\n')
+            print(text)
+            return 0 if passed else 1
+        if not report['offline_prerequisites_ok']:
+            failed = '\n'.join(row['key'] + '：' + row['detail'] for row in report['checks'] if not row['ok'])
+            notify_error('真实运行前置条件未通过：\n' + failed, show_dialog=not args.serve_only)
+            return 1
+    os.chdir(root)
+    if args.real and not is_admin():
+        notify_error('真实引擎需要管理员权限。请显式使用管理员入口并添加 --real；默认入口始终为无游戏输入的演示模式。')
+        return 1
+    if not args.serve_only and not use_browser and not webview2_version():
+        notify_error(f'未检测到 Microsoft Edge WebView2 Runtime。\n请安装官方 Evergreen Runtime 后重试：\n{WEBVIEW2_DOWNLOAD}\n也可显式使用 --browser 备用入口。')
+        return 1
+    if not args.dev and not (DIST / 'index.html').is_file():
+        notify_error('前端构建缺失。请运行 tools/frontend.ps1 run build 或重新解压完整目录包。', show_dialog=not args.serve_only)
+        return 1
+    if not args.serve_only and not use_browser:
+        from skibo.desktop_network import configure_loopback_proxy_bypass
+        configure_loopback_proxy_bypass()
+        from skibo.desktop_clr import prepare_desktop_clr
+        try:
+            desktop_runtime = prepare_desktop_clr()
+            print(f'原生桌面组件已就绪：{desktop_runtime["backend"]}。正在启动独立窗口。', flush=True)
+        except Exception as exc:
+            notify_error(f'桌面窗口初始化失败，尚未启动引擎：{exc}')
+            return 1
+    port = args.port or (8765 if (args.dev or args.serve_only) else _free_port())
+    token = args.token or os.environ.get('KIBO_TOKEN') or secrets.token_urlsafe(24)
+
+    runtime, readonly = _make_runtime(args.real, root)
+    from skibo.server.app import create_app
+    app = create_app(runtime, root, token=token, readonly=readonly,
+                     static_dir=None if args.dev else DIST, allow_resource_install=True)
+    server = _start_server(app, port)
+    if args.real:
+        from src.core.logger import configure_session_log
+        try:
+            # Uvicorn先完成dictConfig，之后再安装本次会话的文件处理器。
+            _handler, session_log = configure_session_log(root)
+        except OSError as exc:
+            server.should_exit = True
+            getattr(server, '_kibo_thread').join(3)
+            notify_error(f'无法创建会话日志，真实引擎尚未启动：{exc}', show_dialog=not args.serve_only)
+            return 1
+        print(f'本次会话日志：{session_log}', flush=True)
+    runtime.boot_async()
+
+    base = VITE_URL if args.dev else f'http://127.0.0.1:{port}'
+    url = f'{base}/?t={token}'
+    print('=' * 64)
+    print(f"  Autopliot-AzurPromilia 桌面端（{'真引擎' if args.real else '契约替身 · 不发游戏输入'}）")
+    print(f'  后端：http://127.0.0.1:{port}/docs')
+    print(f'  界面：{url}')
+    print('=' * 64, flush=True)
+
+    smoke = {'ok': False, 'mode': 'mock', 'reason': '窗口尚未完成载入'}
+    hud_host = None
+    try:
+        from skibo.hud_host import HudHost
+        hud_host = HudHost(runtime, app.state.api).start()
+        if args.serve_only or use_browser:
+            if use_browser:
+                import webbrowser
+                try:
+                    opened = webbrowser.open(url, new=2)
+                except Exception as exc:
+                    opened = False
+                    print(f'浏览器自动打开失败：{exc}', file=sys.stderr, flush=True)
+                if not opened:
+                    print('请手动打开上方“界面”网址。', flush=True)
+                print('浏览器工作台不会自动开始巡航。保持本控制台打开；Ctrl+C停止后端。', flush=True)
+            while True:
+                time.sleep(1)
+        else:
+            import webview
+            window = webview.create_window(TITLE, url, width=1440, height=900, min_size=(1100, 700),
+                                           background_color='#0b0f14', frameless=True, easy_drag=False, shadow=True)
+            from skibo.desktop_chrome import DesktopChrome
+            app.state.api.desktop_chrome = DesktopChrome(window)
+            from skibo.desktop_close import DesktopCloseGuard
+            close_guard = DesktopCloseGuard(window, runtime)
+            window.events.closing += close_guard
+            if args.smoke_test:
+                def verify_window():
+                    deadline = time.monotonic() + 30
+                    while time.monotonic() < deadline:
+                        try:
+                            result = window.evaluate_js("JSON.stringify({title:document.title,nav:!!document.querySelector('nav'),headings:[...document.querySelectorAll('h1')].map(e=>e.textContent),map:!!document.querySelector('.leaflet-container'),body:document.body.textContent})")
+                            result = json.loads(result) if isinstance(result, str) else result
+                            if result and result.get('nav') and result.get('headings') and (result.get('map') or '尚未导入地图' in result.get('body', '')):
+                                smoke.update(ok=True, reason='页面与地图状态已完成载入', renderer=webview.renderer, title=result.get('title'),
+                                             headings=result.get('headings'), map_empty='尚未导入地图' in result.get('body', ''))
+                                break
+                        except Exception as exc:
+                            smoke['reason'] = type(exc).__name__
+                        time.sleep(0.1)
+                    close_guard.force_mock_test_close()
+
+                def verify_close_guard():
+                    def wait_for(script, label, timeout_seconds=30):
+                        deadline = time.monotonic() + timeout_seconds
+                        while time.monotonic() < deadline:
+                            try:
+                                if window.evaluate_js(script):
+                                    return
+                            except Exception:
+                                pass
+                            time.sleep(0.1)
+                        raise RuntimeError(f'原生关闭验收等待超时：{label}')
+
+                    def answers(values):
+                        window.evaluate_js(
+                            f"window.__closeAnswers={json.dumps(values)};window.__closePrompts=[];"
+                            "window.__closeSeen=window.__closeSeen||new WeakSet();"
+                            "window.__closeAnswer=()=>{const dialog=document.querySelector('[data-themed-dialog]');"
+                            "if(!dialog||window.__closeSeen.has(dialog)||!window.__closeAnswers.length)return;"
+                            "window.__closeSeen.add(dialog);window.__closePrompts.push(dialog.textContent);"
+                            "const yes=window.__closeAnswers.shift();requestAnimationFrame(()=>dialog.querySelector(yes?'[data-dialog-confirm]':'[data-dialog-cancel]')?.click())};"
+                            "if(!window.__closeObserver){window.__closeObserver=new MutationObserver(()=>window.__closeAnswer());"
+                            "window.__closeObserver.observe(document,{childList:true,subtree:true})};window.__closeAnswer()")
+
+                    def attempt(values, expected_cancelled):
+                        answers(values)
+                        # 首次取消通过用户可见的自定义关闭按钮，复验令牌POST→原生closing保护。
+                        if expected_cancelled == 1:
+                            window.evaluate_js("document.querySelector('[aria-label=\"关闭窗口\"]').click()")
+                        else:
+                            window.destroy()
+                        deadline = time.monotonic() + 5
+                        while time.monotonic() < deadline:
+                            if close_guard.cancelled == expected_cancelled and not close_guard.pending:
+                                break
+                            time.sleep(0.05)
+                        if close_guard.cancelled != expected_cancelled or close_guard.pending:
+                            raise RuntimeError('原生取消次数或握手状态不符')
+                        if not window.evaluate_js("document.body.textContent.includes('草稿 · 未保存') && !document.body.inert && window.__closeAnswers.length===0"):
+                            raise RuntimeError('取消关闭后草稿或页面交互被清除，或未完成预期确认')
+                        if not runtime.snapshot().get('running'):
+                            raise RuntimeError('取消关闭后替身任务没有保持运行')
+
+                    try:
+                        wait_for("typeof window.__kiboDesktopCloseCheck==='function' && !!document.querySelector('nav') && !!document.querySelector('[data-desktop-titlebar]')", '导航、无边框标题栏与关窗桥接')
+                        # 默认演示门控会拒绝巡航；只直接启动本进程的Mock，不放宽UI/API门控。
+                        from skibo.server.mock_runtime import MockRuntime
+                        if not isinstance(runtime, MockRuntime):
+                            raise RuntimeError('原生关窗验收仅允许MockRuntime')
+                        runtime.start()
+                        wait_for("!!document.querySelector('[aria-label=\"全局停止\"]')", '替身运行状态')
+                        window.evaluate_js("[...document.querySelectorAll('nav button')].find(e=>e.textContent.trim()==='航线').click()")
+                        wait_for("[...document.querySelectorAll('button')].some(e=>e.textContent.trim()==='新建' && !e.disabled)", '航线工坊')
+                        window.evaluate_js("[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='新建').click()")
+                        wait_for("document.body.textContent.includes('草稿 · 未保存')", '未保存草稿')
+                        attempt([False], 1)
+                        attempt([True, False], 2)
+                        smoke.update(ok=True, reason='原生取消丢稿/取消停机均保留窗口、草稿与运行，最终确认退出',
+                                     renderer=webview.renderer, cancelled=close_guard.cancelled,
+                                     running_after_cancel=runtime.snapshot().get('running') is True)
+                        answers([True, True])
+                        window.destroy()
+                    except Exception as exc:
+                        smoke.update(ok=False, reason=str(exc))
+                        try:
+                            smoke['page'] = window.evaluate_js("({bridge:typeof window.__kiboDesktopCloseCheck,nav:!!document.querySelector('nav'),body:document.body.innerText})")
+                        except Exception:
+                            pass
+                        close_guard.force_mock_test_close()
+
+                window.events.loaded += verify_close_guard if args.smoke_case == 'close-guard' else verify_window
+
+                def timeout():
+                    time.sleep(60)
+                    # 超时清理只适用于本进程的Mock验收；不借此跳过成功判定。
+                    if not close_guard.allowed:
+                        smoke.update(ok=False, reason='原生窗口验收超时')
+                        close_guard.force_mock_test_close()
+
+                threading.Thread(target=timeout, daemon=True).start()
+            icon = ROOT / 'assets/brand/apap.ico'
+            webview.start(gui='edgechromium', debug=args.debug, private_mode=True,
+                          icon=str(icon) if icon.is_file() else None)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if hud_host is not None:
+            try:
+                if hud_host.close() is False:
+                    print('巡航 HUD 尚有线程未退出，继续停止引擎', file=sys.stderr)
+            except Exception as exc:
+                print(f'巡航 HUD 关闭失败：{exc}', file=sys.stderr)
+        try:
+            runtime.shutdown()
+        except Exception:
+            pass
+        if args.smoke_test and args.smoke_case == 'close-guard':
+            stopped = not any(runtime.snapshot().get(key) for key in ('running', 'enabled', 'paused'))
+            confirmed = close_guard.confirmed if 'close_guard' in locals() else 0
+            stopped_before_close = close_guard.stop_confirmed if 'close_guard' in locals() else False
+            forced_cleanup = close_guard.forced_cleanup if 'close_guard' in locals() else True
+            smoke.update(engine_stopped=stopped, close_confirmed=confirmed,
+                         engine_stopped_before_close=stopped_before_close, forced_cleanup=forced_cleanup)
+            smoke['ok'] = bool(smoke['ok'] and stopped and stopped_before_close and confirmed == 1 and not forced_cleanup)
+        server.should_exit = True
+        server_thread = getattr(server, '_kibo_thread', None)
+        if server_thread is not None:
+            server_thread.join(3)
+        if args.smoke_result:
+            from src.core.file_util import atomic_write_json
+            atomic_write_json(args.smoke_result.resolve(), smoke)
+    return 0 if not args.smoke_test or smoke['ok'] else 1
+
+
+if __name__ == '__main__':
+    from multiprocessing import freeze_support
+    freeze_support()
+    raise SystemExit(main())

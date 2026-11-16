@@ -1,0 +1,21 @@
+# 开发代码索引
+
+状态和待办只看[当前计划](PROJECT_RELEASE_PLAN.md)。此页只列可复用入口，不承载历史报告。
+
+| 主题 | 入口 | 注意事项 |
+|---|---|---|
+| 桌面启动与CLR | `app_desktop.py`、`skibo/desktop_clr.py`、`skibo/desktop_network.py` | 默认Mock；冻结原生组件按构建清单hash验证，不降系统信任、不改全局代理。 |
+| 服务与写权限 | `skibo/server/app.py`、`skibo/server/api.py`、`skibo/server/mock_runtime.py` | Host/token、readonly和运行锁必须保留；路由不堆业务逻辑。 |
+| 资源准备 | `skibo/resource_setup.py`、`resources/setup-catalog.json`、`tools/prepare_internal_resources.py` | 正式catalog仍空；侧包必须显式来源清单，不能目录复制旧图集。 |
+| 生产构建 | `tools/build_desktop.py`、`packaging/desktop.spec`、`tools/check_desktop_artifact.py` | 包与源码/资源身份关联；本机logo不自动获再分发权。 |
+| 导航与动作守卫 | `src/map/patrol_motion.py`、`src/autopilot/`、`src/task/` | 源帧时钟、输入鲜度、心跳和取消边界不放宽；不要只恢复单一Brain。 |
+| 捕获 | `src/core/capture.py`、`src/core/wgc_capture.py` | 前台默认BitBlt，后台WGC；缺帧/帧龄与导航成功分别判断。 |
+| 定位和地图 | `src/map/localization_quality.py`、`src/map/map_data.py`、`src/map/map_source.py` | 地图单位不是米；按运行时比例；新地图不能只换图而沿用未校准坐标。 |
+| 连续图标识别 | `src/perception/icon_tracking.py`、`src/perception/icon_multitrack.py`、`src/image/actual_special_kibo.py` | 蛋与特殊共享来源链，轨迹身份隔离；无特殊连续样本不能宣称泛化通过。 |
+| 目录关联与发现 | `src/map/site_binding.py`、`src/map/discovery_journal.py`、`src/map/special_kibo_sightings.py`、`viewer/data.py` | `shared_egg_temporal_confirmed`和`egg_category_confirmed`统一资格；located/unlocated/pending不混，目录关联不是目标实测。 |
+| 栖息地与首领 | `src/map/habitat_catalog.py`、`src/map/fixed_sites.py`、`src/map/boss_sites.py` | 同站最多3个体、每巢1蛋；邻近不同巢不合并。网站头像不是实机识别模板。 |
+| 模型与实验 | `src/inference/`、`src/experiment_registry.py`、`tools/install_perception_model.py` | 1427参数CNN为development，无特殊正类；OCR是第三方模型。缺权重/证据不宣称可用。 |
+| UI与配置 | `frontend/src/lib/queries.ts`、`types.ts`、`features/settings/`、`components/shell/` | 请求集中、地图常驻、实验会话隐藏；参见[前端设计](frontend/DESIGN.md)。 |
+| 测试与许可 | `tools/check_offline.py`、`tests/`、`tools/verify_project_licenses.py` | 逐文件新进程、768MiB、单线程；离线通过不等于实机或权利放行。 |
+
+历史原帧/报告留在原开发目录；换机器不得假设这些本机文件存在。需要重放时先核文件身份，不执行历史脚本、不复制整套旧资源回当前树。

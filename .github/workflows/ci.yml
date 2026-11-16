@@ -1,0 +1,53 @@
+name: Source checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-mock:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONUTF8: '1'
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      OPENCV_FOR_THREADS_NUM: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install locked dependencies
+        shell: pwsh
+        run: |
+          python -m pip install uv==0.12.21
+          uv sync --locked
+          npm --prefix frontend ci --no-audit --no-fund
+      - name: Check frontend and selected isolated Mock contracts
+        shell: pwsh
+        run: |
+          .venv/Scripts/python.exe -I -B tools/check_apap_cleanup.py --output out/ci --frontend --patterns test_public_source_audit.py test_public_source_prepare.py test_server_contracts.py test_mock_runtime.py test_desktop_network.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify license notices
+        shell: pwsh
+        run: |
+          .venv/Scripts/python.exe -I -B tools/verify_project_licenses.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+# CI never selects --real, downloads game resources, publishes packages or uploads user data.

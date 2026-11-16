@@ -1,0 +1,496 @@
+"""FastAPI 后端：新前端（frontend/）唯一的数据入口。
+
+业务逻辑复用 ``skibo.server.api.Api``（配置 schema、ViewerData、瓦片、门控），
+这里只负责 HTTP 路由、WebSocket 推送、本机访问安全和静态文件托管。
+
+安全模型（服务只绑 127.0.0.1）：
+  * Host 头必须是 127.0.0.1 / localhost —— 挡 DNS rebinding；
+  * 所有非 GET 请求与 WebSocket 必须携带会话令牌 —— 挡浏览器里其他网页的 CSRF；
+    令牌由启动器随机生成，通过 URL ``?t=`` 交给前端，前端放进 ``X-Kibo-Token`` 头。
+"""
+from __future__ import annotations
+
+import asyncio
+import hmac
+import json
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, StrictBool, StrictStr, model_validator
+
+from skibo.server.events import EventHub
+from skibo.server.api import DESKTOP_LAYERS, RAINBOW, Api
+from skibo.server.contract import COMMANDS, jsonable
+from src.map.patrol_routes import MAX_ROUTE_DOCUMENT_BYTES, RouteError
+from src.map.map_upload import MAX_MAP_REQUEST
+
+ALLOWED_HOSTS = {'127.0.0.1', 'localhost'}
+TOKEN_HEADER = 'x-kibo-token'
+
+
+class EngineCommandBody(BaseModel):
+    expected_perception: StrictStr | None = None
+
+
+class ResourceSetupBody(BaseModel):
+    package_ids: list[StrictStr]
+
+
+class ConfigSetBody(BaseModel):
+    key: str
+    value: Any = None
+
+
+class ConfigResetBody(BaseModel):
+    key: str | None = None
+
+
+class MapExplorationBody(BaseModel):
+    choice: str | None = None
+    mask: StrictBool | None = None
+
+    @model_validator(mode='after')
+    def require_choice_or_mask(self):
+        if self.choice is None and self.mask is None:
+            raise ValueError('请提供探索度或掩膜设置')
+        if self.choice is not None and self.choice not in ('high', 'low'):
+            raise ValueError('探索度必须选择高或低')
+        return self
+
+
+class RouteSaveBody(BaseModel):
+    route: dict[str, Any]
+    activate: StrictBool = False
+
+    @model_validator(mode='before')
+    @classmethod
+    def accept_bare_route(cls, value):
+        # 同时接受裸 route + activate，以及显式的 {route, activate} 请求体。
+        if isinstance(value, dict) and 'route' not in value:
+            return {'route': {key: item for key, item in value.items() if key != 'activate'},
+                    'activate': value.get('activate', False)}
+        return value
+
+
+class RouteResetBody(BaseModel):
+    route_id: str | None = None
+
+
+class RouteGenerateBody(BaseModel):
+    scope: str = 'pending'
+
+
+class RouteReportBody(BaseModel):
+    run_id: str
+    route_id: str
+
+
+class ArchiveBody(BaseModel):
+    action: str
+    ids: list[str]
+
+
+class DismissBody(BaseModel):
+    kind: str = 'sightings'
+    action: str = 'hide'
+    refs: list[Any] = []
+
+
+def _ok(obj: Any) -> JSONResponse:
+    return JSONResponse(jsonable(obj))
+
+
+def _route_call(fn, *args):
+    try:
+        return _ok(fn(*args))
+    except KeyError as exc:
+        raise HTTPException(404, '地图或航线不存在。') from exc
+    except RouteError as exc:
+        detail = f'航线操作失败：{exc}'
+        if exc.issues and exc.issues[0]['message'] not in detail:
+            detail += f"（{exc.issues[0]['message']}）"
+        return JSONResponse({'detail': detail, 'issues': exc.issues}, status_code=400)
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(400, f'航线操作失败：{exc}') from exc
+    except OSError as exc:
+        raise HTTPException(500, '航线文件读写失败，请检查文件权限与磁盘状态。') from exc
+
+
+def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
+               static_dir: Path | None = None, allow_resource_install: bool = False) -> FastAPI:
+    root = Path(root)
+    api = Api(runtime, root, readonly=readonly)
+    api.resource_install_enabled = allow_resource_install
+    api.frontend_dir = Path(static_dir).resolve() if static_dir is not None else None
+    hub = EventHub(runtime)
+    tile_indexes: dict[str, tuple[int, Any]] = {}
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        api.warmup_async()
+        hub.start(asyncio.get_running_loop())
+        try:
+            yield
+        finally:
+            api.close_resource_setup()
+            hub.stop()
+
+    app = FastAPI(title='Autopliot-AzurPromilia API', version='2.0.0', lifespan=lifespan)
+    app.state.api = api
+    app.state.hub = hub
+
+    def token_ok(value: str | None) -> bool:
+        return bool(value) and hmac.compare_digest(str(value), token)
+
+    @app.middleware('http')
+    async def guard(request: Request, call_next):
+        host = (request.headers.get('host') or '').rsplit(':', 1)[0].strip('[]')
+        if host not in ALLOWED_HOSTS:
+            return JSONResponse({'ok': False, 'error': 'forbidden host'}, 403)
+        read_path = request.url.path.rstrip('/')
+        protected_read = (read_path.startswith('/api/map-icons/')
+                          or read_path in ('/api/environment', '/api/perception/models', '/api/setup/resources')
+                          or (read_path.startswith('/api/maps/') and
+                              (read_path.endswith('/trial-discoveries') or '/discovery-images/' in read_path)))
+        if (protected_read or request.method not in ('GET', 'HEAD', 'OPTIONS')) and not token_ok(request.headers.get(TOKEN_HEADER)):
+            return JSONResponse({'ok': False, 'error': 'missing or invalid token'}, 401)
+        return await call_next(request)
+
+    # ── 引擎 ────────────────────────────────────────────────
+
+    @app.get('/api/health')
+    def health():
+        return {'ok': True, 'readonly': api.readonly, 'simulate': bool(getattr(runtime, 'simulate', False)), 'clients': hub.clients, 'native_window': api.desktop_chrome is not None, 'build': api.identity.summary()}
+
+    @app.get('/api/environment')
+    def environment():
+        return JSONResponse(api.environment(), headers={'Cache-Control': 'no-store'})
+
+    @app.get('/api/setup/resources')
+    def resource_setup_status():
+        return JSONResponse(api.resource_setup_status(), headers={'Cache-Control': 'no-store'})
+
+    @app.post('/api/setup/resources/start')
+    def resource_setup_start(body: ResourceSetupBody):
+        if not 1 <= len(body.package_ids) <= 16:
+            raise HTTPException(400, '每次请选择1～16项运行资源')
+        try:
+            result = api.resource_setup_start(body.package_ids)
+        except (ValueError, RuntimeError, PermissionError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return JSONResponse(result, headers={'Cache-Control': 'no-store'})
+
+    @app.post('/api/setup/resources/cancel')
+    def resource_setup_cancel():
+        return JSONResponse(api.resource_setup_cancel(), headers={'Cache-Control': 'no-store'})
+
+    @app.get('/api/perception/models')
+    def perception_models():
+        return JSONResponse(jsonable(api.perception_models()), headers={'Cache-Control': 'no-store'})
+
+    @app.get('/api/snapshot')
+    def snapshot():
+        return _ok({'ok': True, 'snapshot': runtime.snapshot()})
+
+    @app.post('/api/engine/{action}')
+    def engine_command(action: str, body: EngineCommandBody | None = None):
+        if action not in COMMANDS:
+            raise HTTPException(400, f'unknown action: {action}; allowed: {list(COMMANDS)}')
+        res = api.command(action, expected_perception=body.expected_perception if body else None)
+        res['snapshot'] = runtime.snapshot()
+        return JSONResponse(jsonable(res), 200 if res.get('ok') else 400)
+
+    @app.get('/api/gates')
+    def gates():
+        return _ok(api.gates())
+
+    # ── 任务配置 ────────────────────────────────────────────
+
+    @app.get('/api/config/schema')
+    def config_schema():
+        return _ok(api.config_schema())
+
+    @app.post('/api/config')
+    def config_set(body: ConfigSetBody):
+        return _ok(api.config_set(body.key, body.value))
+
+    @app.post('/api/config/reset')
+    def config_reset(body: ConfigResetBody):
+        return _ok(api.config_reset(body.key))
+
+    # ── 地图与记录 ──────────────────────────────────────────
+
+    @app.get('/api/layers')
+    def layers():
+        return {'ok': True, 'rainbow': RAINBOW, 'layers': [
+            {'key': k, 'label': lb, 'color': c, 'default': d, 'swatch': sw}
+            for k, lb, c, d, sw in DESKTOP_LAYERS]}
+
+    @app.get('/api/maps')
+    def maps():
+        return _ok(api.maps())
+
+    @app.get('/api/maps/manage')
+    def map_management():
+        return _ok(api.map_management())
+
+    @app.post('/api/maps/reload')
+    def reload_maps():
+        return _ok(api.reload_maps())
+
+    @app.post('/api/maps/import')
+    async def import_maps(request: Request):
+        content = bytearray()
+        async for chunk in request.stream():
+            if len(content) + len(chunk) > MAX_MAP_REQUEST:
+                raise HTTPException(413, '地图上传请求过大')
+            content.extend(chunk)
+        try:
+            body = json.loads(content.decode('utf-8'))
+            if not isinstance(body, dict) or any(type(body.get(key, default)) is not bool for key, default in [('preview', True), ('replace', False)]):
+                raise ValueError('请求必须是对象，preview/replace必须为布尔值')
+        except (UnicodeError, ValueError, RecursionError) as exc:
+            raise HTTPException(400, '地图导入请求不是合法JSON对象') from exc
+        return _ok(api.import_maps(body.get('files'), preview=body.get('preview', True),
+                                   replace=body.get('replace', False), revision=body.get('revision')))
+
+    @app.get('/api/maps/{mid}/exploration')
+    def map_exploration(mid: str):
+        return _ok(api.map_exploration(mid))
+
+    @app.post('/api/maps/{mid}/exploration')
+    def save_map_exploration(mid: str, body: MapExplorationBody):
+        return _ok(api.map_exploration(mid, choice=body.choice, mask=body.mask))
+
+    @app.get('/api/maps/{mid}/geometry')
+    def map_geometry(mid: str):
+        res = api.map_geometry(mid)
+        # image_path / image 是本机绝对路径，前端不需要
+        if res.get('ok'):
+            for k in ('image', 'image_path', 'image_version'):
+                res['map'].pop(k, None)
+        return _ok(res)
+
+    def tile_index(mid: str):
+        cached = tile_indexes.get(mid)
+        if cached is None or cached[0] != api.map_revision:
+            tile_indexes[mid] = (api.map_revision, api._tile_index(mid))
+        return tile_indexes[mid][1]
+
+    @app.get('/api/maps/{mid}/tiles')
+    def tiles_meta(mid: str):
+        index = tile_index(mid)
+        if index is None or not index.available():
+            return {'ok': True, 'available': False, 'mid': mid, 'revision': str(api.map_revision)}
+        m = index.meta()
+        return {'ok': True, 'available': True, 'mid': mid, 'revision': str(api.map_revision), 'tile': index.tile,
+                'min_z': int(m.get('min_z', 0)), 'max_z': index.real_max_z,
+                'ext': index.ext, 'world_size': [index.W, index.H]}
+
+    @app.get('/api/maps/{mid}/tiles/{z}/{x}/{y}')
+    def tile(mid: str, z: int, x: int, y: int):
+        index = tile_index(mid)
+        if index is None:
+            raise HTTPException(404, 'no tile index')
+        path = index.path(z, x, y)
+        if not path.is_file():
+            raise HTTPException(404, 'tile not found')
+        media = {'.png': 'image/png', '.webp': 'image/webp'}.get(path.suffix.lower(), 'image/jpeg')
+        return FileResponse(path, media_type=media, headers={'Cache-Control': 'public, max-age=86400'})
+
+    @app.get('/api/maps/{mid}/image')
+    def map_image(mid: str, w: int = 2048):
+        data, ctype = api.map_image(mid, w)
+        if not data:
+            raise HTTPException(404, 'map image unavailable')
+        return Response(data, media_type=ctype, headers={'Cache-Control': 'public, max-age=600'})
+
+    # ── 航线库：写请求仍统一经过令牌与 Host 中间件 ─────────
+
+    @app.get('/api/maps/{mid}/routes')
+    def routes(mid: str):
+        return _route_call(api.route_store, mid)
+
+    @app.post('/api/maps/{mid}/routes')
+    def save_routes(mid: str, body: RouteSaveBody):
+        return _route_call(api.save_routes, mid, body.route, body.activate)
+
+    @app.post('/api/maps/{mid}/routes/validate')
+    def inspect_route(mid: str, body: RouteSaveBody):
+        return _route_call(api.inspect_route, mid, body.route)
+
+    @app.post('/api/maps/{mid}/routes/reset')
+    def reset_routes(mid: str, body: RouteResetBody | None = None):
+        return _route_call(api.reset_routes, mid, body.route_id if body is not None else None)
+
+    @app.post('/api/maps/{mid}/routes/active')
+    def select_recording_route(mid: str, body: RouteResetBody):
+        return _route_call(api.set_active, mid, body.route_id)
+
+    @app.post('/api/maps/{mid}/routes/{rid}/activate')
+    def activate_route(mid: str, rid: str):
+        return _route_call(api.set_active, mid, rid)
+
+    @app.delete('/api/maps/{mid}/routes/{rid}')
+    def delete_route(mid: str, rid: str):
+        return _route_call(api.delete_route, mid, rid)
+
+    @app.post('/api/maps/{mid}/routes/generate')
+    def generate_route_previews(mid: str, body: RouteGenerateBody):
+        return _route_call(api.generate_route_previews, mid, body.scope)
+
+    @app.post('/api/maps/{mid}/routes/from-report')
+    def route_draft_from_report(mid: str, body: RouteReportBody):
+        return _route_call(api.route_draft_from_report, mid, body.run_id, body.route_id)
+
+    @app.post('/api/maps/{mid}/routes/import')
+    async def import_route(mid: str, request: Request):
+        content = bytearray()
+        async for chunk in request.stream():
+            if len(content) + len(chunk) > MAX_ROUTE_DOCUMENT_BYTES:
+                raise HTTPException(413, '路线 JSON 不能超过 512 KiB。')
+            content.extend(chunk)
+        try:
+            document = json.loads(content.decode('utf-8'))
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+            raise HTTPException(400, '路线 JSON 不是有效的 UTF-8 JSON。') from exc
+        return await asyncio.to_thread(_route_call, api.import_route, mid, document)
+
+    @app.get('/api/maps/{mid}/routes/{rid}/export')
+    def export_route(mid: str, rid: str):
+        response = _route_call(api.export_route, mid, rid)
+        response.headers['Content-Disposition'] = f'attachment; filename="patrol-route-{rid}.json"'
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
+    @app.get('/api/maps/{mid}/viewer')
+    def viewer_state(mid: str, run: str | None = None):
+        return _ok(api.viewer_state(mid, run))
+
+    @app.get('/api/maps/{mid}/sightings')
+    def sightings(mid: str):
+        return _ok(api.sightings(mid))
+
+    @app.get('/api/maps/{mid}/eggs')
+    def eggs(mid: str):
+        return _ok(api.eggs(mid))
+
+    @app.get('/api/maps/{mid}/trial-discoveries')
+    def trial_discoveries(mid: str):
+        try:
+            return JSONResponse(api.trial_discoveries(mid), headers={'Cache-Control': 'no-store'})
+        except KeyError as exc:
+            raise HTTPException(404, '地图不存在。') from exc
+        except (OSError, ValueError, TypeError) as exc:
+            raise HTTPException(503, '试验摘要暂时无法读取。') from exc
+
+    @app.get('/api/maps/{mid}/discovery-images/{run_id}/{kind}/{source_id}')
+    def discovery_image(mid: str, run_id: str, kind: str, source_id: str):
+        try:
+            data, media = api.discovery_image(mid, run_id, kind, source_id)
+            return Response(data, media_type=media,
+                            headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
+        except (KeyError, OSError, ValueError, TypeError) as exc:
+            raise HTTPException(404, '此来源图片缺失、已变化或不可读取。',
+                                headers={'Cache-Control': 'no-store'}) from exc
+
+    @app.get('/api/map-icons/{key}')
+    def map_icon(key: str):
+        result = api.map_icon(key)
+        if result is None:
+            raise HTTPException(404, '本地目录图标不可用', headers={'Cache-Control': 'no-store'})
+        data, media = result
+        return Response(data, media_type=media,
+                        headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
+
+    @app.get('/api/maps/{mid}/last-result')
+    def last_result(mid: str):
+        response = _ok(api.last_result(mid))
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
+    @app.get('/api/maps/{mid}/reports')
+    def report_index(mid: str):
+        return _ok(api.report_index(mid))
+
+    @app.post('/api/maps/{mid}/reports/archive')
+    def archive_runs(mid: str, body: ArchiveBody):
+        return _ok(api.archive_runs(mid, body.action, body.ids))
+
+    @app.post('/api/maps/{mid}/dismiss')
+    def dismiss(mid: str, body: DismissBody):
+        return _ok(api.dismiss(mid, body.kind, body.action, body.refs))
+
+    @app.get('/api/logs')
+    def logs():
+        return _ok(api.logs())
+
+    @app.post('/api/native/window/{action}')
+    def window_command(action: str):
+        return _ok(api.window_command(action))
+
+    @app.post('/api/native/open-output')
+    def open_output():
+        return _ok(api.open_output())
+
+    # ── 外观 ────────────────────────────────────────────────
+
+    @app.get('/api/appearance')
+    def appearance():
+        return _ok(api.appearance())
+
+    @app.post('/api/appearance')
+    def set_appearance(patch: dict):
+        return _ok(api.set_appearance(patch))
+
+    # ── 实时推送 ────────────────────────────────────────────
+
+    @app.websocket('/api/ws')
+    async def ws(socket: WebSocket):
+        host = (socket.headers.get('host') or '').rsplit(':', 1)[0].strip('[]')
+        if host not in ALLOWED_HOSTS or not token_ok(socket.query_params.get('t')):
+            await socket.close(code=4401)
+            return
+        await socket.accept()
+        q = hub.subscribe()
+        try:
+            await socket.send_json(jsonable({'type': 'state', 'data': runtime.snapshot()}))
+            while True:
+                try:
+                    event = await asyncio.wait_for(q.get(), timeout=15)
+                except asyncio.TimeoutError:
+                    event = {'type': 'ping'}
+                await socket.send_json(event)
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        finally:
+            hub.unsubscribe(q)
+
+    # ── 静态前端（frontend/dist）────────────────────────────
+
+    if static_dir is not None and (static_dir / 'index.html').is_file():
+        assets = static_dir / 'assets'
+        if assets.is_dir():
+            app.mount('/assets', StaticFiles(directory=assets), name='assets')
+        index_html = static_dir / 'index.html'
+
+        @app.get('/{path:path}', include_in_schema=False)
+        def spa(path: str):
+            if path.startswith('api/'):
+                raise HTTPException(404, 'not found')
+            target = (static_dir / path).resolve()
+            if path and target.is_file() and static_dir.resolve() in target.parents:
+                return FileResponse(target)
+            return FileResponse(index_html, headers={'Cache-Control': 'no-store'})
+    else:
+        @app.get('/', include_in_schema=False)
+        def no_frontend():
+            return HTMLResponse('<p style="font-family:sans-serif">前端尚未构建：'
+                                '<code>cd frontend && npm install && npm run build</code>，'
+                                '或用 <code>python app_desktop.py --dev</code> 连接 Vite 开发服务器。</p>')
+
+    return app

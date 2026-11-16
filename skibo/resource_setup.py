@@ -1,0 +1,234 @@
+"""首次资源准备：可信清单、单工作器、同源HTTPS/内置文件及不可覆盖安装。"""
+from __future__ import annotations
+
+from copy import deepcopy
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import socket
+import threading
+from urllib.parse import urlsplit
+from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler, Request
+
+MAX_BYTES = 1024 * 1024 * 1024
+IDENTITY = re.compile(r'^[a-z0-9][a-z0-9._-]{0,63}$')
+
+
+def safe_path(root, relative):
+    if not isinstance(relative, str) or not relative:
+        raise ValueError('资源路径无效')
+    value = PurePosixPath(relative)
+    if value.is_absolute() or value.as_posix() != relative or any(p in ('.', '..') for p in value.parts) or '\\' in relative or ':' in relative:
+        raise ValueError('资源路径越界')
+    if any(p.endswith((' ', '.')) or p.upper().split('.')[0] in {'CON','PRN','AUX','NUL',*(f'COM{i}' for i in range(1,10)),*(f'LPT{i}' for i in range(1,10))} for p in value.parts):
+        raise ValueError('资源路径含保留名')
+    root = Path(root).resolve()
+    for index in range(1, len(value.parts)+1):
+        part = root.joinpath(*value.parts[:index])
+        if part.is_symlink() or getattr(part, 'is_junction', lambda:False)():
+            raise ValueError('资源路径不可包含链接')
+    return root.joinpath(*value.parts)
+
+
+def install_path(relative):
+    return (relative.startswith(('assets/map/', 'assets/images/', 'local-ocr/'))
+            or relative == 'assets/coco_annotations.json') and Path(relative).suffix.lower() in {'.json','.png','.jpg','.jpeg','.webp','.bin','.onnx','.txt'}
+
+
+class ResourceSetup:
+    def __init__(self, root, resources, *, readonly=True, is_busy=lambda:False):
+        self.root, self.resources = Path(root).resolve(), Path(resources).resolve()
+        self.readonly, self.is_busy = readonly, is_busy
+        self._lock = threading.RLock()
+        self._cancel = threading.Event()
+        self._thread = None
+        self._state = 'idle'
+        self._error = ''
+        self._progress = dict(bytes=0,total=0)
+        self._verified_files = {}
+        self._packages, self._hosts = [], set()
+        self._catalog_state, self._hint = 'configuration_required', '尚未配置可下载资源。可先通过地图管理导入本地地图。'
+        self._load()
+
+    def _load(self):
+        try:
+            path=safe_path(self.resources,'resources/setup-catalog.json')
+            if not path.exists():return
+            if path.stat().st_size>1_000_000:raise ValueError('资源清单超限')
+            raw=json.loads(path.read_text(encoding='utf-8'))
+            if raw.get('schema')!=1 or not isinstance(raw.get('packages'),list) or len(raw['packages'])>16:raise ValueError('资源清单格式无效')
+            hosts=raw.get('download_hosts',[])
+            if not isinstance(hosts,list) or any(not isinstance(h,str) or not re.fullmatch(r'[a-z0-9.-]+',h) or h in ('localhost',) for h in hosts):raise ValueError('资源下载域名无效')
+            self._hosts=set(hosts)
+            ids, destinations=set(),set()
+            for package in raw['packages']:
+                item=deepcopy(package)
+                if not IDENTITY.fullmatch(item.get('id','')) or item['id'] in ids or not IDENTITY.fullmatch(item.get('version','')):raise ValueError('资源包身份无效')
+                if item.get('kind') not in ('map','ocr','icons','templates') or not isinstance(item.get('files'),list) or not 1<=len(item['files'])<=512:raise ValueError('资源包内容无效')
+                ids.add(item['id'])
+                for entry in item['files']:
+                    relative=entry.get('path','')
+                    safe_path(self.root,relative)
+                    if not install_path(relative) or relative.casefold() in destinations:raise ValueError('资源目标重复或不允许')
+                    destinations.add(relative.casefold())
+                    if type(entry.get('size')) is not int or not 0<entry['size']<=MAX_BYTES or not re.fullmatch('[a-f0-9]{64}',entry.get('sha256','')):raise ValueError('资源大小或校验值无效')
+                    if bool(entry.get('url')) == bool(entry.get('bundled_path')):raise ValueError('资源需声明唯一来源')
+                    if entry.get('url'):self._url(entry['url'],resolve=False)
+                    else:
+                        if not entry['bundled_path'].startswith('resources/bundles/'):raise ValueError('内置资源来源无效')
+                        safe_path(self.resources,entry['bundled_path'])
+                item['size']=sum(f['size'] for f in item['files'])
+                self._packages.append(item)
+            if sum(p['size'] for p in self._packages)>MAX_BYTES:raise ValueError('资源总大小超限')
+            if self._packages:self._catalog_state,self._hint='ready','选择所需资源后准备；完成后请重启软件，程序不会自动开始巡航。'
+        except (OSError,ValueError,TypeError,KeyError):
+            self._packages=[]
+            self._catalog_state,self._hint='invalid','资源清单校验失败，请使用完整的安装目录。'
+
+    def _url(self,url,*,resolve=True):
+        p=urlsplit(url)
+        if (any(ord(char)<=32 for char in url) or '\\' in url or p.scheme!='https'
+                or p.hostname not in self._hosts or p.username or p.password or p.port not in (None,443) or p.fragment):
+            raise ValueError('资源下载地址不在可信清单内')
+        if resolve:
+            addresses=socket.getaddrinfo(p.hostname,443,type=socket.SOCK_STREAM)
+            if not addresses or any(not ipaddress.ip_address(row[4][0]).is_global for row in addresses):
+                raise ValueError('资源地址不能指向本机或内网')
+        return url
+
+    @staticmethod
+    def _matches(path,entry):
+        return path.is_file() and path.stat().st_size==entry['size'] and hashlib.sha256(path.read_bytes()).hexdigest()==entry['sha256']
+
+    def _checks(self):
+        map_sets=[('assets/map/felis.json','assets/map/felis.png'),('assets/map/sprout_valley.json','assets/map/sprout_valley.png')]
+        map_available=any(all(safe_path(self.root,p).is_file() for p in paths) for paths in map_sets)
+        groups=[('maps','至少一张地图与配套底图',()),
+                ('templates','识别模板',('assets/coco_annotations.json','assets/map/special_kibo_core8_source.png')),
+                ('ocr','OCR模型',('local-ocr/det/det.onnx','local-ocr/rec/rec.onnx','local-ocr/ppocrv5_dict.txt'))]
+        return [dict(key=key,label=label,available=map_available if key=='maps' else all(safe_path(self.root,p).is_file() for p in paths),detail='仅检查文件存在，实际可用性仍须启动自检。') for key,label,paths in groups]
+
+    @staticmethod
+    def _identity(path):
+        info=path.stat()
+        return (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns)
+
+    def _known_installed(self,path,entry):
+        # 轮询只比较文件身份；完整hash仅由安装工作器核验，避免大图阻塞取消/停止。
+        try:return self._verified_files.get(str(path))==(self._identity(path),entry['sha256'])
+        except OSError:return False
+
+    def status(self):
+        with self._lock:
+            packages=[]
+            for item in self._packages:
+                installed=all(self._known_installed(safe_path(self.root,f['path']),f) for f in item['files'])
+                available=all(bool(f.get('url')) or safe_path(self.resources,f['bundled_path']).is_file() for f in item['files'])
+                packages.append({**{key:item.get(key,'') for key in ('id','label','version','kind','source_url','license_note')},
+                    'required':bool(item.get('required')), 'installed':installed,'available':available,'size':item['size'],
+                    'reason':'' if available else '安装目录中缺少对应资源，且没有可用下载项。'})
+            return dict(readonly=self.readonly,busy=bool(self.is_busy()),catalog_status=self._catalog_state,hint=self._hint,
+                status=self._state,error=self._error,packages=packages,progress=deepcopy(self._progress),checks=self._checks())
+
+    def start(self,package_ids):
+        with self._lock:
+            if self.readonly:raise PermissionError('当前会话不允许安装运行资源')
+            if self.is_busy():raise ValueError('请停止任务后准备资源')
+            if self._thread and self._thread.is_alive():raise ValueError('已有资源准备任务')
+            if not isinstance(package_ids,list) or not 1<=len(package_ids)<=16 or len(set(package_ids))!=len(package_ids):raise ValueError('资源选择无效')
+            selected=[p for p in self._packages if p['id'] in package_ids]
+            if len(selected)!=len(package_ids):raise ValueError('选择的资源不在当前清单中')
+            # 已有资源完整性由工作器校验，不让大文件hash占用API/取消锁。
+            self._state,self._error='running',''
+            self._progress=dict(bytes=0,total=sum(p['size'] for p in selected),
+                packages={p['id']:dict(bytes=0,total=p['size'],status='waiting') for p in selected})
+            self._cancel.clear()
+            self._thread=threading.Thread(target=self._run,args=(selected,),name='resource-setup',daemon=True)
+            self._thread.start()
+        return self.status()
+
+    def _run(self,packages):
+        stage=None
+        installed=[]
+        try:
+            import uuid
+            stage=safe_path(self.root,'resource_setup/staging/'+uuid.uuid4().hex)
+            stage.mkdir(parents=True)
+            ready=[]
+            outer=self
+            class Redirects(HTTPRedirectHandler):
+                def redirect_request(self,req,fp,code,msg,headers,newurl):
+                    outer._url(newurl)
+                    return super().redirect_request(req,fp,code,msg,headers,newurl)
+            opener=build_opener(ProxyHandler({}),Redirects())
+            for package in packages:
+                with self._lock:self._progress['packages'][package['id']]['status']='running'
+                for index,entry in enumerate(package['files']):
+                    if self._cancel.is_set() or self.is_busy():raise InterruptedError('资源准备已取消')
+                    with self._lock:self._progress.update(package_id=package['id'],file=entry['path'])
+                    destination=safe_path(self.root,entry['path'])
+                    if destination.exists():
+                        if not self._matches(destination,entry):raise ValueError('已存在不同版本的资源；原文件保持不变，请使用新的数据目录。')
+                        with self._lock:
+                            self._progress['bytes']+=entry['size']
+                            self._progress['packages'][package['id']]['bytes']+=entry['size']
+                            self._verified_files[str(destination)]=(self._identity(destination),entry['sha256'])
+                        continue
+                    temporary=stage/(package['id']+'-'+str(index))
+                    source=(safe_path(self.resources,entry['bundled_path']).open('rb') if entry.get('bundled_path')
+                        else opener.open(Request(self._url(entry['url']),headers={'User-Agent':'APAP-resource-setup/1'}),timeout=15))
+                    count=0;digest=hashlib.sha256()
+                    with source,temporary.open('xb') as writer:
+                        while True:
+                            if self._cancel.is_set() or self.is_busy():raise InterruptedError('资源准备已取消')
+                            chunk=source.read(128*1024)
+                            if not chunk:break
+                            count+=len(chunk)
+                            if count>entry['size']:raise ValueError('资源大小超过清单')
+                            writer.write(chunk);digest.update(chunk)
+                            with self._lock:
+                                self._progress['bytes']+=len(chunk)
+                                self._progress['packages'][package['id']]['bytes']+=len(chunk)
+                    if count!=entry['size'] or digest.hexdigest()!=entry['sha256']:raise ValueError('资源大小或SHA256校验不符')
+                    ready.append((temporary,entry))
+                with self._lock:self._progress['packages'][package['id']]['status']='verified'
+            if self._cancel.is_set() or self.is_busy():raise InterruptedError('资源准备已取消')
+            for temporary,entry in ready:
+                destination=safe_path(self.root,entry['path'])
+                destination.parent.mkdir(parents=True,exist_ok=True)
+                if self._cancel.is_set() or self.is_busy():raise InterruptedError('资源准备已取消')
+                # 同卷原子硬链接仅创建不存在的目标，不暴露半写文件、不覆盖旧资源。
+                os.link(temporary,destination)
+                identity=self._identity(destination)
+                installed.append((destination,entry,identity))
+                with self._lock:self._verified_files[str(destination)]=(identity,entry['sha256'])
+            with self._lock:self._state='completed'
+        except InterruptedError:
+            with self._lock:self._state,self._error='idle','准备已取消，可重新开始。'
+        except Exception as exc:
+            with self._lock:self._state,self._error='failed',str(exc) if isinstance(exc,(ValueError,FileExistsError)) else '资源读取或写入失败，请检查网络、权限和安装文件。'
+        finally:
+            if self._state!='completed':
+                for destination,entry,identity in reversed(installed):
+                    try:
+                        safe_path(self.root,entry['path'])
+                        if self._identity(destination)==identity:destination.unlink()
+                    except (OSError,ValueError):pass
+                    with self._lock:self._verified_files.pop(str(destination),None)
+            if stage is not None:shutil.rmtree(stage,ignore_errors=True)
+
+    def cancel(self):
+        with self._lock:
+            if self._thread and self._thread.is_alive():
+                self._state='cancelling';self._cancel.set()
+        return self.status()
+
+    def close(self,timeout=3.):
+        self._cancel.set()
+        thread=self._thread
+        if thread is not None:thread.join(timeout)
+        return thread is None or not thread.is_alive()

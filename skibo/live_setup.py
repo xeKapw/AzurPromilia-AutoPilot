@@ -1,0 +1,116 @@
+"""实机前置检查：仅检查本地文件/发行包元数据，不创建引擎、输入或截图。"""
+from __future__ import annotations
+
+import json
+from importlib import metadata
+import os
+from pathlib import Path
+import platform
+import struct
+import sys
+
+REQUIRED = {'windows-capture': '2.0.1', 'onnxocr-ppocrv5': '0.0.14', 'openvino': '2026.0.0',
+            'pywin32': '311', 'opencv-python': '4.12.0.88', 'numpy': None, 'pynput': None, 'comtypes': None}
+MODEL_FILES = ('det/det.onnx', 'rec/rec.onnx', 'ppocrv5_dict.txt')
+
+
+def default_model_dir():
+    explicit = os.environ.get('SKIBO_OCR_MODEL_DIR')
+    if explicit:
+        return Path(explicit).expanduser().resolve()
+    try:
+        return Path(metadata.distribution('onnxocr-ppocrv5').locate_file('onnxocr/models/ppocrv5')).resolve()
+    except metadata.PackageNotFoundError:
+        return None
+
+
+def inspect_setup(root, resources, *, model_dir=None, distribution=metadata.distribution,
+                  system=None, python_version=None, bits=None):
+    root, resources = Path(root).resolve(), Path(resources).resolve()
+    checks = []
+    def add(key, ok, detail):
+        checks.append({'key': key, 'ok': bool(ok), 'detail': str(detail)})
+    version = python_version or sys.version_info[:2]
+    add('python', tuple(version) == (3, 12), f'Python {version[0]}.{version[1]}；要求3.12')
+    add('windows_x64', (system or platform.system()) == 'Windows' and (bits or struct.calcsize('P') * 8) == 64,
+        '要求Windows x64；本检查不连接游戏')
+    add('data_root', root.is_dir(), root)
+    add('frontend', (resources/'frontend/dist/index.html').is_file(), resources/'frontend/dist')
+    versions = {}
+    for name, expected in REQUIRED.items():
+        try:
+            installed = distribution(name).version
+            versions[name] = installed
+            add('package:'+name, expected is None or installed == expected, f'{installed}；锁定{expected or "已安装"}')
+        except metadata.PackageNotFoundError:
+            add('package:'+name, False, '未安装；请使用锁定运行环境')
+    models = Path(model_dir).expanduser().resolve() if model_dir else default_model_dir()
+    for relative in MODEL_FILES:
+        path = models/relative if models else None
+        add('model:'+relative, path is not None and path.is_file() and path.stat().st_size > 0,
+            path or '没有可用本地模型目录')
+    config = {}
+    path = root/'configs/SpecialKiboScanTask.json'
+    try:
+        if path.is_file():
+            config = json.loads(path.read_text(encoding='utf-8-sig'))
+            if not isinstance(config, dict):raise ValueError('任务配置必须是对象')
+        add('task_config', bool(config), '已读取副本配置' if config else '尚未保存任务配置；请先在测试副本中选择地图')
+        from src.map.map_data import MapRegistry
+        registry = MapRegistry(root/'assets/map')
+        selected = registry.get(config.get('地图', ''))
+        add('selected_map', True, selected.name)
+        add('map_image', selected.base_image_path is not None, selected.base_image_path or '所选地图没有可读取底图')
+    except Exception as exc:
+        add('selected_map', False, f'{type(exc).__name__}: {exc}')
+    try:
+        assets = root/'assets'
+        annotation = json.loads((assets/'coco_annotations.json').read_text(encoding='utf-8-sig'))
+        images = annotation.get('images', [])
+        missing = []
+        for image in images:
+            path = (assets/str(image.get('file_name', ''))).resolve()
+            if not path.is_relative_to(assets.resolve()) or not path.is_file():missing.append(image.get('id'))
+        add('templates', bool(images) and bool(annotation.get('annotations')) and not missing,
+            f'{len(images)}张本地模板图，缺失/越界{len(missing)}张')
+    except Exception as exc:
+        add('templates', False, f'模板标注不可用：{exc}')
+    from src.image.detection_assets import inspect_detection_assets
+    checks.extend(inspect_detection_assets(root))
+    return {'schema': 1, 'offline_prerequisites_ok': all(row['ok'] for row in checks),
+            'no_game_io': True, 'data_root': str(root), 'model_dir': str(models) if models else None,
+            'versions': versions, 'checks': checks, 'manual_checks': [
+                '管理员环境与游戏窗口身份/分辨率由实测确认', '截图/OCR/定位内容正确性未由文件检查证明',
+                '先单条短航线验证暂停/停止，再扩大范围；不会自动启动任务'],
+            'commercial_status': 'unapproved'}
+
+
+def ocr_smoke(root, model_dir=None, *, factory=None):
+    """仅合成空白图推理；不创建EngineRuntime或读取屏幕。"""
+    import numpy as np
+    from src.core.ocr import OCREngine
+    engine = (factory or OCREngine)(assets_dir=str(Path(root)/'assets'), model_dir=model_dir)
+    if not engine.initialize():
+        return {'ok': False, 'scope': 'synthetic_blank_only', 'status': engine.status}
+    result = engine.ocr(np.full((96, 320, 3), 255, dtype=np.uint8))
+    status = engine.status
+    return {'ok': status.get('last_call') in ('ok', 'empty'), 'scope': 'synthetic_blank_only',
+            'boxes': len(result), 'status': status, 'no_game_io': True}
+
+
+
+def task_setup_smoke(root):
+    """只构造无通道扫描任务，不创建EngineRuntime、不初始化输入或截图。"""
+    from src.tasks.onetime.special_kibo_scan_task import SpecialKiboScanTask
+    task = SpecialKiboScanTask(data_root=Path(root), ui_icons=False)
+    # 不运行after_init/load_config，避免只读自检触发旧配置迁移写盘。
+    task.validate_detection_assets()
+    from src.image.actual_special_kibo import ActualSpecialKiboDetector
+    from src.image.bigmap_marker import _compact_bank, _mask_key
+    icon = ActualSpecialKiboDetector(Path(root)/'assets/map/special_kibo_core8_source.png')
+    arrow = _compact_bank((1.0,), 30, _mask_key(Path(root)/'assets/map/bigmap_arrow_south_mask.png'))
+    channels = any(value is not None for value in (task._capture, task._interaction, task._ocr_engine))
+    return {'ok': not channels and task.icon is None, 'no_game_io': not channels,
+            'scope': 'task_construction_and_local_templates_only', 'task': task.name,
+            'special_icon_shape': list(icon.template.shape), 'arrow_templates': len(arrow),
+            'note': '未运行run、未创建TaskRunner、未初始化游戏通道'}
