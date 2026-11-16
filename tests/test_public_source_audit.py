@@ -12,7 +12,7 @@ from tools.audit_public_source import REQUIRED_FILES, inspect
 class PublicSourceAuditTests(unittest.TestCase):
     def setUp(self):
         self.temp=TemporaryDirectory();self.addCleanup(self.temp.cleanup)
-        self.root=Path(self.temp.name)/'dev';self.root.mkdir()
+        self.root=(Path(self.temp.name)/'dev').resolve();self.root.mkdir()
         for relative in REQUIRED_FILES:
             path=self.root/relative;path.parent.mkdir(parents=True)
             path.write_bytes(b'{"fixture": true}\n')

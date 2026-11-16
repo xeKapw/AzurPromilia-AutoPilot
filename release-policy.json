@@ -5042,15 +5042,15 @@
       "path": "tests/test_public_source_audit.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "ae0a01a82836a9fe0767a0b59c46e434898e5984904c657c1feb90f897e6da0d",
-      "size": 5111
+      "sha256": "69198a9c056d89f914bbc5569cca6f8e435044442e278232f77c9b0646593729",
+      "size": 5123
     },
     {
       "path": "tests/test_public_source_prepare.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "ea22c8220ebb54c9e2e840d5592a99ac31b0bd166347277048a2b1f2c47313d2",
-      "size": 5917
+      "sha256": "7d5b96fef80aeadfb1df731b685385147113ca5fc26ba6a728cefc1e34c30b23",
+      "size": 5929
     },
     {
       "path": "tests/test_recognition_contracts.py",
@@ -5413,8 +5413,8 @@
       "path": "tools/check_apap_cleanup.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "aa354063f6fc7f5b10650b84032b0c018b26ffe4279b7e0b2ddd49d48087e141",
-      "size": 3276
+      "sha256": "92b6377000b9526243635207633407c72ba61e97f83e675b80550dce1be662ec",
+      "size": 3430
     },
     {
       "path": "tools/check_desktop_artifact.py",
