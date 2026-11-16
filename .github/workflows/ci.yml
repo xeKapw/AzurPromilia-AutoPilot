@@ -42,7 +42,7 @@ jobs:
       - name: Check frontend and selected isolated Mock contracts
         shell: pwsh
         run: |
-          .venv/Scripts/python.exe -I -B -X utf8 tools/check_apap_cleanup.py --output out/ci --frontend --patterns test_public_source_audit.py test_public_source_prepare.py test_server_contracts.py test_mock_runtime.py test_desktop_network.py
+          .venv/Scripts/python.exe -I -B -X utf8 tools/check_apap_cleanup.py --output out/ci --frontend --patterns test_public_source_audit.py test_public_source_prepare.py test_server_contracts.py test_mock_runtime.py test_desktop_network.py test_route_factory_fallback.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Retain isolated check reports
         if: always()

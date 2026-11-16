@@ -8,6 +8,7 @@ import json
 import math
 import os
 import re
+import sys
 import tempfile
 import threading
 from copy import deepcopy
@@ -191,7 +192,22 @@ def parse_route_document(data, map_id, world_map=None):
     return validate_route(normalized, world_map).to_dict()
 
 
+def _route_source(path):
+    """用户库优先；全新目录只读回退基线，不创建或覆盖用户文件。"""
+    if path.exists():
+        return path
+    local = path.with_name('patrol_routes_baseline.json')
+    if local.is_file():
+        return local
+    if getattr(sys, 'frozen', False):
+        bundled = Path(sys._MEIPASS) / 'special_kibo_outputs/patrol_routes_baseline.json'
+        if bundled.is_file():
+            return bundled
+    return path
+
+
 def _read(path):
+    path = _route_source(path)
     if not path.exists():
         return {'schema_version': 1, 'maps': {}}
     try:
@@ -236,9 +252,10 @@ def _write(path, data):
 def list_routes(world_map, path=None):
     target = Path(path or DEFAULT_PATH)
     with _LOCK:
+        source = _route_source(target)
         try:
-            stat = target.stat()
-            version = (stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns, stat.st_ino)
+            stat = source.stat()
+            version = (str(source.absolute()), stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns, stat.st_ino)
         except FileNotFoundError:
             version = None
         key = (str(target.absolute()), id(world_map))

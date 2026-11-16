@@ -3558,8 +3558,8 @@
       "path": "src/map/patrol_routes.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "0fc06d17d14dce859966c3c47b12fcc8fd7dd6595d5e8b66aaa0fe659a368452",
-      "size": 17642
+      "sha256": "ebf8b24139cd2c01d6c96b97f8f42767e9888b4ddadca2a04c3e75be09e648ce",
+      "size": 18232
     },
     {
       "path": "src/map/patrol_sprint.py",
@@ -5095,6 +5095,13 @@
       "size": 5313
     },
     {
+      "path": "tests/test_route_factory_fallback.py",
+      "category": "engineering",
+      "license": "NOASSERTION",
+      "sha256": "55d45ab9c660288f8c3c890f4eff4a97f9ccefda83f1759eb4a0f93d74fb7a20",
+      "size": 4482
+    },
+    {
       "path": "tests/test_route_list_cache.py",
       "category": "engineering",
       "license": "NOASSERTION",
@@ -5833,8 +5840,8 @@
       "path": "viewer/data.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "e14a742eda458bedabdf5daea7410a847a649a3865ca5bb096322b0f60bb2b9a",
-      "size": 96099
+      "sha256": "287e48b68a9561a8ec82694dae97493a4a346351df71f8b227b74789956c2528",
+      "size": 96166
     },
     {
       "path": "viewer/map_icons.py",

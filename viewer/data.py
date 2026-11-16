@@ -952,8 +952,9 @@ class ViewerData:
                     sources.append(backup)
             # 随包默认航线基线（冻结包在 _internal/special_kibo_outputs/）：
             # 全新数据目录没有任何本地来源时，从发行默认恢复 24 条航线。
-            bundled = Path(__file__).resolve().parents[2] / 'special_kibo_outputs' / 'patrol_routes_baseline.json'
-            if bundled.is_file():
+            from skibo.desktop import resource_root
+            bundled = resource_root() / 'special_kibo_outputs' / 'patrol_routes_baseline.json'
+            if bundled.is_file() and not self.route_store.exists():
                 bundled_data = self._read_json(bundled, {})
                 if isinstance(bundled_data, dict) and isinstance(bundled_data.get('maps'), dict):
                     sources.append(bundled_data)
