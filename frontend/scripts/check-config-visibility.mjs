@@ -196,6 +196,7 @@ const deferred = () => {
     '@/components/ui/button': { Button: 'button' },
     '@/components/ui/checkbox': { Checkbox: 'checkbox' },
     '@/components/ui/input': { Input: 'input' },
+    '@/components/ui/segmented': { Segmented: 'segmented' },
     '@/components/ui/select': { Select: 'select' },
     '@/components/ui/switch': { Switch: 'switch' },
     '@/components/ui/tooltip': { Tip: 'tip' },
@@ -269,6 +270,10 @@ const deferred = () => {
   const dropdownProps = dropdown(captureItem).props
   assert.equal(dropdownProps['aria-label'], '截图后端')
   assert.equal(dropdownProps.value, 'bitblt')
+  // 2～3个选项的可见设置渲染为分段选择；更多选项或隐藏键保持下拉。
+  assert.equal(dropdown(captureItem).type, 'segmented', '≤3选项的可见设置用分段选择')
+  assert.equal(dropdown({ ...captureItem, options: ['a', 'b', 'c', 'd'] }).type, 'select', '4个选项仍用下拉')
+  assert.equal(dropdown({ ...captureItem, key: '_起飞方式已确认' }).type, 'select', '隐藏键保持下拉')
   const selectTree = Select(dropdownProps)
   const options = nodes(selectTree).filter((node) => node.type === 'select-Item')
   assert.deepEqual(options.map((node) => [node.props.value, text(node)]), [
@@ -370,6 +375,8 @@ async function fixture({
           item(patrol.PATROL_LEGACY_KEY, legacyEnabled),
           item(patrol.MAP_EXPLORATION_KEY, exploration ? { test: exploration } : {}),
           item(patrol.MINIMAP_MASK_KEY, exploration?.mask ?? false),
+          // 合成默认已确认起飞方式，避免真实模式的起飞弹窗挂起这些启动流。
+          { ...item(patrol.TAKEOFF_CONFIRMED_KEY, true), type: 'bool', hidden: true },
           ...(aaAvailable ? [item(patrol.PATROL_BACKGROUND_KEY, false), item(patrol.PATROL_TWO_STAGE_KEY, false),
             item(patrol.PATROL_RECOVERY_KEY, false), item('B实测航迹镜头纠正', true),
             ...optimizationDefaults.map(([key, value, alternative]) => ({ ...item(key, value), type: 'drop_down',
@@ -686,7 +693,7 @@ const assertPreserved = (f) => {
 
   assert.deepEqual(schema, original)
 }
-console.log('展示投影：37个精确key隐藏（含10项模块选择）、schema不变、未知fallback及实际SettingsPage保留')
+console.log('展示投影：38个精确key隐藏（含10项模块选择）、schema不变、未知fallback及实际SettingsPage保留')
 
 // 挂载不迁移；外部写入/地图更新及运行状态禁止切换，停止与暂停不被转换锁影响。
 {

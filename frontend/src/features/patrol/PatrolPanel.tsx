@@ -4,6 +4,7 @@ import { AlertDialog } from 'radix-ui'
 import { useEffect, useRef, useState } from 'react'
 import { Panel } from '@/components/shell/Panel'
 import { Button } from '@/components/ui/button'
+import { Segmented } from '@/components/ui/segmented'
 import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
 import { mapController } from '@/features/map/controller'
@@ -30,6 +31,8 @@ import {
   PATROL_CALIBRATION_KEY,
   MAP_EXPLORATION_KEY,
   MINIMAP_MASK_KEY,
+  TAKEOFF_MODE_KEY,
+  TAKEOFF_CONFIRMED_KEY,
   runtimePresentation,
   summarizeRoutes,
   type PatrolStartContext,
@@ -213,6 +216,51 @@ function ExplorationDialog({ prompt, onChoose }: { prompt: ExplorationPrompt | n
   )
 }
 
+type TakeoffChoice = '双击空格' | '长按空格' | null
+interface TakeoffPrompt {
+  resolve: (choice: TakeoffChoice) => void
+}
+
+/** 首次真实起飞的召唤方式确认（DESIGN.md §5.1 流程内弹窗）；选择与设置页“起飞方式”分段控件同款。 */
+function TakeoffDialog({ prompt, onChoose }: { prompt: TakeoffPrompt | null; onChoose: (choice: TakeoffChoice) => void }) {
+  const cancel = useRef<HTMLButtonElement | null>(null)
+  const [mode, setMode] = useState<'双击空格' | '长按空格'>('双击空格')
+  // 每次重新弹出都回到默认选项，避免上次的临时选择被误确认。
+  useEffect(() => {
+    if (prompt) setMode('双击空格')
+  }, [prompt])
+  return (
+    <AlertDialog.Root open={prompt !== null} onOpenChange={(open) => { if (!open) onChoose(null) }}>
+      {prompt && <AlertDialog.Portal>
+        <AlertDialog.Overlay className="fixed inset-0 z-[2200] bg-foreground/25 dark:bg-background/75" />
+        <AlertDialog.Content
+          data-themed-dialog
+          className="fixed top-1/2 left-1/2 z-[2201] w-[min(420px,calc(100vw-48px))] -translate-x-1/2 -translate-y-1/2 rounded-2xl border bg-card p-6 text-card-foreground shadow-2xl outline-none"
+          onOpenAutoFocus={(event) => { event.preventDefault(); cancel.current?.focus() }}
+          onKeyDown={(event) => event.stopPropagation()}
+        >
+          <AlertDialog.Title className="text-base font-semibold">起飞方式：游戏内怎么召唤坐骑？</AlertDialog.Title>
+          <AlertDialog.Description className="mt-3 text-xs leading-relaxed text-muted-foreground">
+            巡航起飞靠召唤坐骑。选错方式会起飞失败，确认后不再询问；之后可在任务设置的“起飞方式”里修改。
+          </AlertDialog.Description>
+          <Segmented
+            aria-label="起飞方式"
+            className="mt-4"
+            value={mode}
+            onValueChange={(value) => setMode(value as '双击空格' | '长按空格')}
+            options={[{ value: '双击空格', label: '双击空格' }, { value: '长按空格', label: '长按空格' }]}
+          />
+          <div className="mt-6 flex justify-end gap-2">
+            {/* data-dialog-confirm/cancel 供验收脚本的选择应答观察器使用：true→确认并开始，false→取消 */}
+            <AlertDialog.Cancel asChild><Button ref={cancel} variant="outline" data-dialog-cancel onClick={() => onChoose(null)}>取消</Button></AlertDialog.Cancel>
+            <AlertDialog.Action asChild><Button data-dialog-confirm onClick={() => onChoose(mode)}>确认并开始</Button></AlertDialog.Action>
+          </div>
+        </AlertDialog.Content>
+      </AlertDialog.Portal>}
+    </AlertDialog.Root>
+  )
+}
+
 function ActionBar({
   conversionProblem,
   preparing,
@@ -247,6 +295,14 @@ function ActionBar({
     if (mounted.current) setPrompt(null)
     current?.resolve(choice)
   }
+  const [takeoff, setTakeoff] = useState<TakeoffPrompt | null>(null)
+  const takeoffRef = useRef<TakeoffPrompt | null>(null)
+  const chooseTakeoff = (choice: TakeoffChoice) => {
+    const current = takeoffRef.current
+    takeoffRef.current = null
+    if (mounted.current) setTakeoff(null)
+    current?.resolve(choice)
+  }
   const [sessionOnly, setSessionOnly] = useState(false)
   const context: PatrolStartContext = {
     snapshot,
@@ -272,6 +328,8 @@ function ActionBar({
       mounted.current = false
       promptRef.current?.resolve(null)
       promptRef.current = null
+      takeoffRef.current?.resolve(null)
+      takeoffRef.current = null
     }
   }, [])
   const state = patrolStartState(context)
@@ -415,6 +473,31 @@ function ActionBar({
           throw new Error('后端未确认混合定位')
         if (mounted.current) setSessionOnly((value) => value || result.readonly === true || readCurrent().health.data?.readonly === true)
       }
+      // 首次真实起飞先确认召唤方式（后端 requires_takeoff_setup 门的界面侧前置）。
+      phase = '起飞方式确认失败'
+      if (initial.mode.kind === 'real' && initialValue(TAKEOFF_CONFIRMED_KEY) !== true) {
+        ensureCurrent()
+        const chosen = await new Promise<TakeoffChoice>((resolve) => {
+          const next = { resolve }
+          takeoffRef.current = next
+          if (mounted.current) setTakeoff(next)
+        })
+        ensureCurrent()
+        if (chosen === null) return
+        phase = '起飞方式保存失败'
+        allowWrite(TAKEOFF_MODE_KEY, chosen)
+        allowWrite(TAKEOFF_CONFIRMED_KEY, true)
+        const modeWrite = { key: TAKEOFF_MODE_KEY, value: chosen }
+        ownOperation = modeWrite
+        const savedMode = await set.mutateAsync(modeWrite)
+        ownOperation = null
+        if (!savedMode.ok) throw new Error(savedMode.error ?? '后端未确认起飞方式')
+        const confirmWrite = { key: TAKEOFF_CONFIRMED_KEY, value: true }
+        ownOperation = confirmWrite
+        const savedConfirm = await set.mutateAsync(confirmWrite)
+        ownOperation = null
+        if (!savedConfirm.ok) throw new Error(savedConfirm.error ?? '后端未确认起飞方式')
+      }
       ensureCurrent()
       const currentContext = readCurrent()
       const current = patrolStartState(currentContext, ownWrites)
@@ -468,6 +551,9 @@ function ActionBar({
     <div className="flex flex-col gap-2">
       <ExplorationDialog prompt={prompt} onChoose={(choice) => {
         if (prompt && promptRef.current === prompt) chooseExploration(choice)
+      }} />
+      <TakeoffDialog prompt={takeoff} onChoose={(choice) => {
+        if (takeoff && takeoffRef.current === takeoff) chooseTakeoff(choice)
       }} />
       <Button
         size="lg"

@@ -65,6 +65,7 @@ const hiddenKeys = [
   'AA报告发布', 'AA持键续期', 'AA转身控制', 'AA发现领取',
   'AA定位影子', 'AA图标掩膜影子', 'AA跳变隔离影子', 'AA蛋壳复核影子',
   'AA图标时序识别', 'AA固定站点绑定',
+  '_起飞方式已确认',
 ]
 const expectedAdvanced = [
   '冲刺时长(秒)',
@@ -144,8 +145,8 @@ const projected = visibility.visibleConfigCategories(schema.categories, undefine
 const projectedKeys = projected.flatMap((category) => category.items.map((item) => item.key))
 assert.equal(knownKeys.length, 34)
 assert.equal(new Set(knownKeys).size, 34)
-assert.equal(hiddenKeys.length, 45)
-assert.equal(itemsByKey.size, 79)
+assert.equal(hiddenKeys.length, 46)
+assert.equal(itemsByKey.size, 80)
 assert.deepEqual(structuredClone(projected.map((category) => category.key)), Object.keys(expectedGroups))
 assert.deepEqual(structuredClone(projected.map((category) => category.title)), expectedTitles)
 assert.deepEqual(structuredClone(projectedKeys), knownKeys)
@@ -197,7 +198,7 @@ for (const key of [...knownKeys, ...hiddenKeys, ...futureKeys]) {
 }
 assert.equal(knownKeys.filter(visibility.isAdvancedConfig).length, 17)
 assert.equal(knownKeys.filter((key) => !visibility.isAdvancedConfig(key)).length, 17)
-console.log('设置映射通过：42项通用展示、37项精确隐藏（含10项模块选择）、完整79项schema冻结不变、未知项可达')
+console.log('设置映射通过：42项通用展示、38项精确隐藏（含10项模块选择）、完整80项schema冻结不变、未知项可达')
 
 const jsx = (type, props, key) => ({ type, props, key })
 const nodes = (tree) => {
@@ -469,7 +470,7 @@ selected = 'experimental'
 tree = SettingsPage()
 const cardsSlot = find(tree, (node) => node.type === 'optimization-modules')
 assert.equal(cardsSlot.props.catalog, catalog)
-assert.equal(cardsSlot.props.items.length, 79)
+assert.equal(cardsSlot.props.items.length, 80)
 assert.equal(cardsSlot.props.locked, false)
 assert.ok(!nodes(tree).filter((node) => node.type === 'fieldset').some((node) => nodes(node).includes(cardsSlot)))
 assert.ok(rows(tree).every((node) => !moduleDefaults.some(([, key]) => key === node.props.item.key)))
@@ -659,4 +660,4 @@ assert.equal(elements(reduced)[0].props.module.id, 'site_binding')
 assert.match(text(reduced), /共 1 项生效模块、1 项影子模块/)
 assert.deepEqual(schema, original)
 assert.deepEqual(moduleOriginal.categories, structuredClone(moduleSchema.categories), '局部恢复与失败回滚后完整配置保持原样')
-console.log('AA模块卡通过：完整79项保留、10卡实际值、6live/4shadow、两新增默认legacy与显式保存/回退、分数/来源/队列回滚、运行只锁写')
+console.log('AA模块卡通过：完整80项保留、10卡实际值、6live/4shadow、两新增默认legacy与显式保存/回退、分数/来源/队列回滚、运行只锁写')

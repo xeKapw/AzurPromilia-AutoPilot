@@ -1319,6 +1319,10 @@ class Api:
                         validate = getattr(task, '_patrol_validate_scheme', None)
                         if callable(validate):
                             validate()
+                        # 首次真实起飞必须明确召唤坐骑的方式；素材/分辨率/门控错误优先提示，演示模式不触碰输入无需确认。
+                        if not current.get('_起飞方式已确认'):
+                            return {'ok': False, 'error': '请先选择起飞方式（双击空格或长按空格）',
+                                    'requires_takeoff_setup': True}
                 if allowed is not None and not allowed():
                     return {'ok': False, 'error': '操作已取消'}
                 if action == 'start' and allowed is not None:

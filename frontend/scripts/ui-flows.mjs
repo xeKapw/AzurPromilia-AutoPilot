@@ -166,10 +166,10 @@ export default async function run(page, options) {
     editingEvidence = await routeEditing(page, options, { check, until, nav, api, answer })
     step = '运行环境身份与隐私'
     environmentEvidence = await environmentFlows(page, options, { check, until, nav })
-    step = '六页与79项schema的设置分组'
+    step = '六页与80项schema的设置分组'
     const schema = await api('/api/config/schema')
     const schemaItems = schema.categories.flatMap((cat) => cat.items)
-    check(schema.ready && schemaItems.length === 79, '使用真实79字段元数据')
+    check(schema.ready && schemaItems.length === 80, '使用真实80字段元数据')
     const hiddenKeys = new Set([
       '冲刺加速', '冲刺时长(秒)', '冲刺冷却(秒)',
       '发现识别方式', '地图探索偏好', '小地图图标遮挡掩膜', 'B转身点按时长倍率',
@@ -200,8 +200,9 @@ export default async function run(page, options) {
       '巡航航线',
       '巡航控制方式',
       '镜头导航方案',
+      '_起飞方式已确认',
     ])
-    check(schemaItems.filter((item) => hiddenKeys.has(item.key)).length === 45, '45项设置外配置仍保留在API schema中')
+    check(schemaItems.filter((item) => hiddenKeys.has(item.key)).length === 46, '46项设置外配置仍保留在API schema中')
     const settingsGroups = [
       {
         title: '飞行与动作',

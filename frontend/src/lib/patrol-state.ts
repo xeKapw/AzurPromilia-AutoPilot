@@ -51,6 +51,8 @@ export const PATROL_SCHEME_LEGACY = PATROL_SCHEME_A
 export const PATROL_LEGACY_KEY = '启用旧版方案C'
 export const MAP_EXPLORATION_KEY = '地图探索偏好'
 export const MINIMAP_MASK_KEY = '小地图图标遮挡掩膜'
+export const TAKEOFF_MODE_KEY = '起飞方式'
+export const TAKEOFF_CONFIRMED_KEY = '_起飞方式已确认'
 export const SCHEME_LABELS: Record<string, string> = {
   [PATROL_SCHEME_DEFAULT]: '基准导航',
   [PATROL_PRODUCT_DEFAULT]: '推荐导航',

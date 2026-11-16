@@ -103,6 +103,8 @@ class StartupFixture(unittest.TestCase):
         self.root = Path(temp.name)
         self.runtime = EngineRuntime(self.root)
         self.task = FakeTask(selection_snapshot(self.root))
+        # 起飞方式在替身里视为已确认：感知链路启动测试不经过首次起飞弹窗，弹窗流由前端验收覆盖。
+        self.task.config['_起飞方式已确认'] = True
         self.runner = FakeRunner(self.task)
         self.runtime.task, self.runtime.runner = self.task, self.runner
         self.actions = []

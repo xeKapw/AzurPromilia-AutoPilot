@@ -61,7 +61,8 @@ def runtime_fixture():
     runtime = EngineRuntime(Path.cwd())
     runtime.task = SimpleNamespace(
         enabled=False, paused=False, metadata_only=False, info={}, exit_event=threading.Event(),
-        config={CONFIG_KEY: True, '地图': '测试地图'}, default_config={},
+        # 起飞方式默认已确认：只有起飞门测试显式撤销，其余启动流不经过弹窗。
+        config={CONFIG_KEY: True, '地图': '测试地图', '_起飞方式已确认': True}, default_config={},
         validate_detection_assets=Mock(), validate_patrol_resolution=Mock(),
         _patrol_validate_scheme=Mock(),
     )
@@ -362,6 +363,26 @@ class CancellationTests(unittest.TestCase):
         self.api.gates.return_value = {'rows': [{'ok': False, 'text': '窗口门控拒绝'}]}
         self.assertIn('窗口门控拒绝', self.api.command('start')['error'])
         self.runtime._run_action.assert_not_called()
+
+    def test_takeoff_setup_gate_accepts_confirmation_and_bypasses_simulation(self):
+        self.api._exploration_preference.return_value = {'choice': 'high'}
+        self.api.gates.return_value = {'rows': [{'ok': True, 'text': '门控通过'}]}
+        # 未确认 → requires_takeoff_setup；确认后放行。
+        self.runtime.task.config.pop('_起飞方式已确认', None)
+        self.assertTrue(self.api.command('start')['requires_takeoff_setup'])
+        self.runtime._run_action.assert_not_called()
+        self.runtime.task.config['_起飞方式已确认'] = True
+        self.assertTrue(self.api.command('start')['ok'])
+        self.drain()
+        self.runtime.runner.start.assert_called_once_with()
+        # 演示模式（MockRuntime）不触碰游戏输入，未确认也直接放行。
+        demo = MockRuntime(Path.cwd())
+        demo.task = runtime_fixture().task
+        demo.task.config.pop('_起飞方式已确认', None)
+        api = command_api(demo)
+        with patch('skibo.server.mock_runtime.threading.Thread') as thread:
+            self.assertTrue(api.command('start')['ok'])
+            thread.return_value.start.assert_called_once_with()
 
     def test_legacy_mock_runtime_start_signature_remains_compatible(self):
         runtime = MockRuntime(Path.cwd())

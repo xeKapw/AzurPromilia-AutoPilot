@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
+import { Segmented } from '@/components/ui/segmented'
 import { Select } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
@@ -44,16 +45,29 @@ function ControlValue({
   className?: string
 }) {
   switch (item.type) {
-    case 'drop_down':
+    case 'drop_down': {
+      const options = item.options.map((value) => ({ value, label: item.option_labels?.[value] ?? value }))
+      // 2～3个选项的可见设置用分段选择（同巡航页控制方式样式），更多选项才用下拉；隐藏键不进设置页。
+      if (!item.key.startsWith('_') && options.length > 1 && options.length <= 3)
+        return (
+          <Segmented
+            aria-label={item.label}
+            className={cn('w-64', className)}
+            value={String(item.value ?? '')}
+            onValueChange={save}
+            options={options}
+          />
+        )
       return (
         <Select
           aria-label={item.label}
           className={cn('w-48', className)}
           value={String(item.value ?? '')}
           onValueChange={save}
-          options={item.options.map((value) => ({ value, label: item.option_labels?.[value] ?? value }))}
+          options={options}
         />
       )
+    }
     case 'bool':
       return <Switch aria-label={item.label} checked={Boolean(item.value)} onCheckedChange={save} />
     case 'int':

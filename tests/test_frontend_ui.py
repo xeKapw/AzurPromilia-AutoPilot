@@ -39,7 +39,7 @@ class FrontendUiContracts(unittest.TestCase):
         client=self.client(True)
         maps=client.get('/api/maps').json()['maps']
         self.assertEqual({item['id'] for item in maps},{'island','forest'})
-        self.assertEqual(len(self.values(client)),79)  # 原69项＋10个独立模块选择。
+        self.assertEqual(len(self.values(client)),80)  # 原69项＋10个独立模块选择＋起飞确认标记。
         tap_scale=self.values(client)['B转身点按时长倍率']
         self.assertEqual((tap_scale['type'],tap_scale['default'],tap_scale['value']),('float',1.0,1.0))
         self.assertEqual((tap_scale['min'],tap_scale['max'],tap_scale['step']),(0.6,1.6,0.05))
@@ -463,7 +463,7 @@ class FrontendUiContracts(unittest.TestCase):
     def test_settings_flow_covers_current_groups_and_session_unlock(self):
         source=browser_source()
         required=inspect.getsource(validate_browser_result)
-        for name in ('使用真实79字段元数据','45项设置外配置仍保留在API schema中',
+        for name in ('使用真实80字段元数据','46项设置外配置仍保留在API schema中',
                      '普通与实验设置分组无重复遗漏','21项普通设置均可访问',
                      '实验入口默认隐藏','13项实验与兼容设置解锁后可访问','实验入口可重新关闭'):
             self.assertIn(name,source)

@@ -45,7 +45,7 @@ class ExperimentApiTests(unittest.TestCase):
         self.assertEqual(len([item for cat in schema['categories'] for item in cat['items']]),12)
         from src.tasks.onetime.special_kibo_scan_task import SpecialKiboScanTask
         task=SpecialKiboScanTask(metadata_only=True,data_root=self.root,ui_icons=False)
-        self.assertEqual(len(task.default_config),79)
+        self.assertEqual(len(task.default_config),80)
         for key,value in registry.DEFAULTS.items():
             self.assertEqual(task.default_config[key],value)
 
