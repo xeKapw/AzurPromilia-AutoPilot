@@ -2445,8 +2445,8 @@
       "path": "skibo/desktop_clr.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "99236a7653f571bd6731a532112c74f01292ae2f9c78b298e318c26673310889",
-      "size": 7612
+      "sha256": "3b2896df516ecd754c45d7a98f028c38efce0042ba7af57d22740e520ea24052",
+      "size": 7599
     },
     {
       "path": "skibo/desktop_network.py",

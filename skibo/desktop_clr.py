@@ -89,7 +89,7 @@ def _prepare_local_cache(components=None):
     local = os.environ.get('LOCALAPPDATA')
     if not local or not Path(local).is_absolute() or str(local).startswith(('\\\\', '//')):
         raise DesktopRuntimeError('无法确定本机用户组件缓存目录。')
-    parent = Path(local) / 'SPECIAL-Kibo-Scan' / 'native-runtime'
+    parent = Path(local) / 'APAP' / 'native-runtime'
     _check_local_path(parent)
     parent.mkdir(parents=True, exist_ok=True)
     cache = parent / identity.hexdigest()
