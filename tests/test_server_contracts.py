@@ -37,7 +37,7 @@ class ServerContracts(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix='kibo-server-contract-')
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve()
         for mid, name in (('felis', '契约测试地图'), ('other', '无瓦片地图')):
             self.write_json(f'assets/map/{mid}.json', {
                 'name': name, 'world_size': [4096, 4096], 'base_image': f'{mid}.png',

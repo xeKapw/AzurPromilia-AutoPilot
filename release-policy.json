@@ -5147,8 +5147,8 @@
       "path": "tests/test_server_contracts.py",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "5be8553addbba9f088f1be50dbd684dda5d759615146d04df126e4b4e2f6bb45",
-      "size": 75709
+      "sha256": "5fdb1ab66f1a2966b9dd74f334d7c472d8c38432986bdc52149a36b931bddc95",
+      "size": 75719
     },
     {
       "path": "tests/test_session_logging.py",
