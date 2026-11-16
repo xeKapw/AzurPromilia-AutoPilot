@@ -14,7 +14,7 @@ from tools.desktop_fixture import seed_fixture,snapshot_tree
 class LiveSetupContracts(unittest.TestCase):
     def setUp(self):
         directory=TemporaryDirectory();self.addCleanup(directory.cleanup)
-        self.base=Path(directory.name);self.root=self.base/'source';self.root.mkdir()
+        self.base=Path(directory.name).resolve();self.root=self.base/'source';self.root.mkdir()
         seed_fixture(self.root,'私有测试',21)
         (self.root/'frontend/dist').mkdir(parents=True);(self.root/'frontend/dist/index.html').write_text('fixture')
         self.models=self.root/'local-models'

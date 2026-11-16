@@ -4832,8 +4832,8 @@
       "path": "tests/test_live_setup.py",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "dcf9186187acaa5bc28aa1e5277228beab916d901dae8a1b935052e2e6af1fdc",
-      "size": 7654
+      "sha256": "2b1a338ed5156d2151bba4ace27b80e331dd49d6aef748d4e3d10078cc8956ba",
+      "size": 7664
     },
     {
       "path": "tests/test_local_perception_models.py",
