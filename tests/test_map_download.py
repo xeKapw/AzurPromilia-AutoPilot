@@ -545,8 +545,74 @@ class ResourceMapTests(unittest.TestCase):
             self.assertEqual([call.args[0] for call in wait.call_args_list], [1, 2])
             self.assertTrue(all(call.kwargs['timeout'] == 15 for call in network.call_args_list))
             self.assertEqual(result['progress']['bytes'], 0)
-            self.assertEqual(result['progress']['tile'], dict(x=0, y=0, index=1, attempt=3))
+            self.assertEqual(result['progress']['tile'], dict(x=0, y=0, index=1, attempt=3, cause=result['error']))
             self.assertFalse((self.root / self.entry['path']).exists())
+
+    def test_explicit_tls_disconnects_retry_with_safe_cause_then_succeed(self):
+        service = self.service()
+        for failure in (ssl.SSLEOFError('secret/path'), ssl.SSLZeroReturnError('secret/path'),
+                        URLError(ssl.SSLEOFError('secret/path')), URLError(ssl.SSLZeroReturnError('secret/path'))):
+            count = 0
+            def opened(request, timeout):
+                nonlocal count
+                count += 1
+                if count == 1: raise failure
+                return self.open(request, timeout)
+            def waiting(timeout):
+                tile = service.status()['progress']['tile']
+                self.assertEqual(tile['index'], 1)
+                self.assertEqual(tile['attempt'], 1)
+                self.assertIn('TLS连接中断', tile['cause'])
+                self.assertNotIn('证书', tile['cause'])
+                self.assertNotIn('secret', tile['cause'])
+                return False
+            with self.subTest(kind=type(failure).__name__), \
+                    patch('urllib.request.OpenerDirector.open', side_effect=opened) as network, \
+                    patch.object(service._cancel, 'wait', side_effect=waiting) as wait:
+                result = self.run_service(service)
+            self.assertEqual(result['status'], 'completed', result['error'])
+            self.assertEqual(network.call_count, 5)
+            wait.assert_called_once_with(1)
+            self.assertEqual(result['progress']['bytes'], result['progress']['total'])
+            (self.root / self.entry['path']).unlink()
+
+    def test_tls_disconnect_exhausted_three_attempts_reports_actual_type(self):
+        service = self.service()
+        for failure in (ssl.SSLEOFError('secret'), ssl.SSLZeroReturnError('secret')):
+            with self.subTest(kind=type(failure).__name__), \
+                    patch('urllib.request.OpenerDirector.open', side_effect=failure) as network, \
+                    patch.object(service._cancel, 'wait', return_value=False) as wait:
+                result = self.run_service(service)
+            self.assertEqual(result['status'], 'failed')
+            self.assertIn('TLS连接中断(' + type(failure).__name__ + ')', result['error'])
+            self.assertNotIn('证书', result['error'])
+            self.assertNotIn('secret', result['error'])
+            self.assertEqual(network.call_count, 3)
+            self.assertEqual([call.args[0] for call in wait.call_args_list], [1, 2])
+            self.assertEqual(result['progress']['tile'], dict(x=0, y=0, index=1, attempt=3, cause=result['error']))
+            self.assertEqual(result['progress']['packages']['felis']['tile'], result['progress']['tile'])
+            self.assertEqual(result['progress']['bytes'], 0)
+
+    def test_generic_tls_safe_reason_and_certificate_failures_never_retry(self):
+        service = self.service()
+        protocol = ssl.SSLError('secret/path')
+        protocol.reason = 'WRONG_VERSION_NUMBER'
+        unknown = ssl.SSLError('secret/path')
+        unknown.reason = 'secret/path?token=secret'
+        for failure, expected in ((protocol, 'reason=WRONG_VERSION_NUMBER'), (URLError(protocol), 'reason=WRONG_VERSION_NUMBER'),
+                                  (unknown, 'reason=OTHER'), (ssl.SSLError('secret'), 'reason=OTHER'),
+                                  (ssl.SSLCertVerificationError('secret'), 'TLS证书验证失败'),
+                                  (ssl.CertificateError('secret'), 'TLS证书验证失败')):
+            with self.subTest(expected=expected), \
+                    patch('urllib.request.OpenerDirector.open', side_effect=failure) as network, \
+                    patch.object(service._cancel, 'wait', side_effect=AssertionError('不得重试证书或协议错误')):
+                result = self.run_service(service)
+            self.assertEqual(result['status'], 'failed')
+            self.assertIn(expected, result['error'])
+            self.assertNotIn('secret', result['error'])
+            self.assertEqual(network.call_count, 1)
+            self.assertEqual(result['progress']['tile']['cause'], result['error'])
+            self.assertEqual(result['progress']['bytes'], 0)
 
     def test_cert_policy_and_permanent_http_errors_never_retry(self):
         service = self.service()

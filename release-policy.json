@@ -2557,8 +2557,8 @@
       "path": "skibo/resource_setup.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "189944ccadb3062f4c9c58c7c239824ba3eb01d93e635ee62751dede130e6a7b",
-      "size": 20573
+      "sha256": "f878f60004db9d1fd78451cdbd873de1bf42db305aeffdc7d3a98307bcaaf43d",
+      "size": 21712
     },
     {
       "path": "skibo/runtime_identity.py",
@@ -4895,8 +4895,8 @@
       "path": "tests/test_map_download.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "1ea854dd752e7855616acc3fb17511030d9ca15cfbc90c5040f3865520f04c64",
-      "size": 33695
+      "sha256": "4d9a8d0bf027c6e9725e44d9508e15519e670d3668408b18d167f83f8f3eb2cb",
+      "size": 37888
     },
     {
       "path": "tests/test_map_performance.py",

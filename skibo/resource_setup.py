@@ -21,6 +21,10 @@ from skibo.resource_https import PublicDNS, PinnedHTTPSHandler
 MAX_BYTES = 1024 * 1024 * 1024
 IDENTITY = re.compile(r'^[a-z0-9][a-z0-9._-]{0,63}$')
 RETRY_HTTP = frozenset({429,500,502,503,504})
+SAFE_TLS_REASONS = frozenset({'WRONG_VERSION_NUMBER','UNSUPPORTED_PROTOCOL','NO_PROTOCOLS_AVAILABLE',
+    'TLSV1_ALERT_PROTOCOL_VERSION','TLSV1_ALERT_INTERNAL_ERROR','SSLV3_ALERT_HANDSHAKE_FAILURE',
+    'CERTIFICATE_VERIFY_FAILED','UNEXPECTED_EOF_WHILE_READING','DECRYPTION_FAILED_OR_BAD_RECORD_MAC',
+    'BAD_RECORD_TYPE','BAD_LENGTH','NO_SHARED_CIPHER'})
 
 
 class ResourceNetworkError(ValueError):
@@ -37,7 +41,8 @@ def _network_cause(exc):
 
 def _retry_network(exc):
     cause=_network_cause(exc)
-    if isinstance(cause,(ssl.SSLError,InterruptedError,ValueError,PermissionError,FileNotFoundError,FileExistsError)):
+    if isinstance(cause,(ssl.SSLEOFError,ssl.SSLZeroReturnError)):return True
+    if isinstance(cause,(ssl.SSLError,ssl.CertificateError,InterruptedError,ValueError,PermissionError,FileNotFoundError,FileExistsError)):
         return False
     if isinstance(cause,HTTPError):return cause.code in RETRY_HTTP
     return isinstance(cause,(OSError,URLError,TimeoutError))
@@ -45,7 +50,13 @@ def _retry_network(exc):
 
 def _network_message(exc):
     cause=_network_cause(exc)
-    if isinstance(cause,ssl.SSLError):kind='TLS证书或握手验证失败'
+    if isinstance(cause,ssl.SSLEOFError):kind='TLS连接中断(SSLEOFError)'
+    elif isinstance(cause,ssl.SSLZeroReturnError):kind='TLS连接中断(SSLZeroReturnError)'
+    elif isinstance(cause,(ssl.SSLCertVerificationError,ssl.CertificateError)):kind='TLS证书验证失败(SSLCertVerificationError)'
+    elif isinstance(cause,ssl.SSLError):
+        reason=getattr(cause,'reason',None)
+        reason=reason if isinstance(reason,str) and reason in SAFE_TLS_REASONS else 'OTHER'
+        kind='TLS协议或握手失败(SSLError; reason='+reason+')'
     elif isinstance(cause,HTTPError):kind='HTTP '+str(cause.code) if type(cause.code) is int else 'HTTP错误'
     else:
         name=type(cause).__name__
@@ -265,8 +276,12 @@ class ResourceSetup:
             except (OSError,URLError) as exc:
                 if isinstance(exc,InterruptedError):raise
                 if isinstance(exc,HTTPError):exc.close()
+                message=_network_message(exc)
+                with self._lock:
+                    self._progress['tile']['cause']=message
+                    self._progress['packages'][package_id]['tile']['cause']=message
                 if not _retry_network(exc) or attempt==3:
-                    raise ResourceNetworkError(_network_message(exc)) from exc
+                    raise ResourceNetworkError(message) from exc
                 self._phase(package_id,'retry_wait')
                 if self._cancel.wait(attempt):raise InterruptedError('资源准备已取消')
                 self._check_cancel()
