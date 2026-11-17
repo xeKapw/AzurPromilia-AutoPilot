@@ -229,12 +229,18 @@ class SiteBinder:
     version = VERSION
 
     def __init__(self, catalog, special_sites=(), *, map_id, units_per_meter, radius_m=60.,
-                 pool_egg_sites=False):
+                 pool_egg_sites=False, max_range_m=None, discover_m=None):
         if not _text(map_id, 128) or not all(_number(v) and v > 0 for v in (units_per_meter, radius_m)):
             raise ValueError('invalid_map_or_scale')
         self.map_id, self.units, self.radius_m = map_id, float(units_per_meter), float(radius_m)
         self.sites, self.fingerprint = _catalog(catalog, special_sites, map_id, self.units)
         self.pool_egg_sites = bool(pool_egg_sites)
+        from src.map.map_data import DEFAULT_FORGET_M, DEFAULT_DISCOVER_M
+        self.max_range_m = float(DEFAULT_FORGET_M if max_range_m is None else max_range_m)
+        self.discover_m = float(DEFAULT_DISCOVER_M if discover_m is None else discover_m)
+        if (not all(_number(v) for v in (self.max_range_m, self.discover_m))
+                or not 0 <= self.discover_m <= self.max_range_m <= 2000):
+            raise ValueError('invalid_display_range')
         self.reset()
 
     def reset(self):
@@ -243,7 +249,7 @@ class SiteBinder:
         self._latest_sources = OrderedDict()
 
     def observe(self, label, *, center, frame_size, frame_id, captured_at, observation_time,
-                context, pose_evidence, now, track_id=None):
+                context, pose_evidence, now, track_id=None, range_evidence=None):
         result = dict(schema=SCHEMA, version=VERSION, label=label if label in ('egg', 'special') else None,
             status='unlocated', reason='invalid_label', map_id=self.map_id,
             catalog_fingerprint=self.fingerprint, position=None, position_source=None, site_id=None,
@@ -299,6 +305,11 @@ class SiteBinder:
             self._tracks.move_to_end(key)
             while len(self._tracks) > MAX_TRACKS:
                 self._tracks.popitem(last=False)
+            if projection['mode'] == 'bearing':
+                from src.map.bearing_catalog import associate_bearing
+                return associate_bearing(snapshot, self.sites[label], label=label, units=self.units,
+                    radius_m=self.radius_m, max_range_m=self.max_range_m, discover_m=self.discover_m,
+                    catalog_fingerprint=self.fingerprint, range_evidence=range_evidence)
             if not hits:
                 result.update(status='unmatched', reason='no_catalog_candidate')
                 return result
@@ -372,6 +383,9 @@ def qualified_site_binding(record, units):
     binding = record.get('fixed_site_binding')
     if not isinstance(binding, dict):
         return None
+    if binding.get('version') == 'bearing-catalog-v1':
+        from src.map.bearing_catalog import qualified_bearing_catalog
+        return qualified_bearing_catalog(record, units)
     try:
         allowed = {'schema', 'version', 'label', 'status', 'reason', 'map_id',
             'catalog_fingerprint', 'position', 'position_source', 'site_id', 'measurement',

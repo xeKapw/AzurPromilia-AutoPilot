@@ -59,6 +59,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description='构建地图瓦片金字塔')
     ap.add_argument('map_id', nargs='*', help='地图 id（文件名去掉 .json）；省略=全部')
     ap.add_argument('--force', action='store_true', help='忽略指纹，强制重建')
+    ap.add_argument('--display-output', type=Path, help='在新的独立目录生成512显示金字塔（低层先），不写旧cache')
     ap.add_argument('--quality', type=int, default=95,
                     help='JPEG/WebP 质量（默认 95；JPEG 另强制 4:4:4 色度采样）')
     ap.add_argument('--format', dest='fmt', default='jpg',
@@ -87,6 +88,25 @@ def main() -> int:
     if not targets:
         print(f'没有匹配的地图；可用：{[m.source_path.stem for _, m in [(a, b) for a, b in [(x.source_path.stem, x) for x in maps]]]}')
         return 1
+
+    if args.display_output:
+        from skibo.map_display import MapDisplay
+        import json
+        if args.display_output.exists():
+            ap.error('--display-output必须是尚不存在的新目录')
+        service = MapDisplay(ROOT, catalog=ROOT / 'resources/setup-catalog.json', output=args.display_output)
+        jobs = []
+        try:
+            for mid, world in targets:
+                source = pick_source(world)
+                if source:
+                    jobs.append(service.request(mid, source, world.world_size or [8192, 8192]))
+            while any(service.status(job)['state'] == 'preparing' for job in jobs):
+                time.sleep(.05)
+            print(json.dumps(dict(maps=[service.status(job) for job in jobs], stats=service.stats), ensure_ascii=False))
+            return 0 if jobs and all(service.status(job)['state'] == 'ready' for job in jobs) else 1
+        finally:
+            service.close()
 
     ok = 0
     tile = int(args.tile)

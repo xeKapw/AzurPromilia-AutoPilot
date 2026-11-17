@@ -65,6 +65,29 @@ class RuntimeIdentityContracts(unittest.TestCase):
         build=self.inspect()['build']
         self.assertEqual(build['kind'],'source');self.assertEqual(build['metadata_status'],'source')
         self.assertEqual(build['app_version'],'2.0.0');self.assertIsNone(build['build_id'])
+    def test_alpha_package_version_build_and_public_display(self):
+        from skibo.runtime_identity import display_version
+        info = make_build_info('0.1.0a1', self.entries(), '2026-11-17T04:00:00Z')
+        self.assertTrue(valid_build_info(info))
+        self.assertEqual(info['app_version'], '0.1.0a1')
+        self.write_info(info)
+        self.assertEqual(RuntimeIdentity(self.resources, frozen=True).summary()['app_version'], '0.1.0 alpha')
+        (self.resources / 'pyproject.toml').write_text('[project]\nversion="0.1.0a1"', encoding='utf-8')
+        self.assertEqual(RuntimeIdentity(self.resources, frozen=False).summary()['app_version'], '0.1.0 alpha')
+        self.assertEqual(display_version('2.0.0'), '2.0.0')
+        for version in ('0.1.0a1', '0.1.0b2', '0.1.0rc1', '0.1.0-alpha.1', '2.0.0'):
+            self.assertTrue(valid_build_info(make_build_info(version, self.entries())))
+        for version in ('0.1.0a', '0.1.0 alpha', 'D:/secret', '', True):
+            with self.assertRaises(ValueError):
+                make_build_info(version, self.entries())
+        project = Path(__file__).resolve().parents[1]
+        import tomllib
+        metadata = tomllib.loads((project / 'pyproject.toml').read_text(encoding='utf-8'))
+        lock = tomllib.loads((project / 'uv.lock').read_text(encoding='utf-8'))
+        self.assertEqual(metadata['project']['version'], '0.1.0a1')
+        self.assertEqual(next(row['version'] for row in lock['package']
+                              if row['name'] == metadata['project']['name']), '0.1.0a1')
+
     def test_frozen_frontend_hash_detects_changed_file(self):
         self.write_info(self.info());identity=RuntimeIdentity(self.resources,frozen=True)
         self.assertTrue(self.inspect(identity)['frontend_matches_build'])
@@ -119,7 +142,7 @@ class RuntimeIdentityContracts(unittest.TestCase):
         stage=build/'staging';stage.mkdir(parents=True);project.mkdir()
         from tools.build_desktop import REQUIRED_INPUTS
         content = {value: b'content' for value in REQUIRED_INPUTS}
-        content['pyproject.toml'] = b'[project]\nversion="2.0.0"\n'
+        content['pyproject.toml'] = b'[project]\nversion="0.1.0a1"\n'
         content['release-policy.json'] = b'{"files":[]}'
         digest = hashlib.sha256(b'content').hexdigest()
         content['assets/brand/apap-source.json'] = json.dumps({'redistribution':'not_approved',
@@ -129,14 +152,15 @@ class RuntimeIdentityContracts(unittest.TestCase):
                 path = directory / value; path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(raw)
         sources=[{'path':value,'size':len(raw),'sha256':hashlib.sha256(raw).hexdigest()}
                  for value,raw in sorted(content.items())]
-        info=make_build_info('2.0.0',sources,'2026-10-26T04:00:00Z')
+        info=make_build_info('0.1.0a1',sources,'2026-10-26T04:00:00Z')
         text=json.dumps(info)
         embedded=build/'dist/Autopilot-AzurPromilia/_internal';embedded.mkdir(parents=True)
         frontend=embedded/'frontend/dist/index.html';frontend.parent.mkdir(parents=True);frontend.write_bytes(b'content')
         for path in (build/'build-info.json',embedded/'build-info.json'):path.write_text(text,encoding='utf-8')
         payload={'source_files':sources,'build_info':info,'build_info_sha256':hashlib.sha256(text.encode()).hexdigest()}
         (build/'artifact-manifest.json').write_text(json.dumps(payload),encoding='utf-8')
-        self.assertTrue(inspect_sources(build,project,local_brand=True)['ok'])
+        inspected = inspect_sources(build,project,local_brand=True)
+        self.assertTrue(inspected['ok'], inspected['failures'])
         changed=copy.deepcopy(info);changed['inputs_digest']='d'*64
         (embedded/'build-info.json').write_text(json.dumps(changed),encoding='utf-8')
         self.assertFalse(inspect_sources(build,project,local_brand=True)['ok'])

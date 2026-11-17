@@ -88,7 +88,7 @@ export function ResourceSetupPanel() {
         {data.status === 'completed' && <div role="status" className="space-y-2 text-sm text-primary">
           <p className="flex items-center gap-2"><PackageCheck className="size-4" />所选地图已准备完成。请退出并重新打开软件后使用，不会自动开始巡航。</p>
           {canRestart && <div className="flex flex-wrap items-center gap-3">
-            <Button size="sm" variant="outline" disabled={restart.isPending} onClick={() => restart.mutate()}>
+            <Button size="sm" variant="destructive" disabled={restart.isPending} onClick={() => restart.mutate()}>
               <RefreshCw />{restart.isPending ? '正在重启…' : '重启软件'}
             </Button>
             <p className="text-xs text-muted-foreground">点击后将自动启动新实例并关闭当前窗口；如未自动退出，请手动关闭。</p>

@@ -141,6 +141,10 @@ export interface MapGeometry {
 
 export interface TilesMeta {
   revision?: string
+  display_revision?: string
+  fingerprint?: string
+  state?: 'preparing' | 'ready' | 'failed' | 'cancelled' | 'changed' | 'unavailable'
+  error?: string
   ok: boolean
   available: boolean
   mid: string
@@ -469,6 +473,13 @@ export interface DiscoveryGate {
   scale_assumption?: Record<string, unknown> | null
   geometry_source?: unknown
 }
+/** 只解释原记录已提供的定位/目录绑定证据，不代表坐标门控通过。 */
+export interface DiscoveryBindingEvidence {
+  status?: string | null
+  reason?: string | null
+  diagnostics?: { status?: string | null; reason?: string | null } | null
+  [key: string]: unknown
+}
 export interface DiscoveryMember {
   ref: string
   id?: string | number | null
@@ -531,7 +542,7 @@ export interface TrialDiscoveries {
     run_id: string
     map_id: string
     mode: 'shadow' | 'eggtrial' | 'unknown'
-    status: 'closed' | 'active' | 'unavailable' | 'unknown'
+    status: 'closed' | 'active' | 'unavailable' | 'degraded' | 'unknown'
     model: { model_id: string | null; version: string | null; manifest_sha256: string | null }
     policy_version: string | null
     tracks: TrialTrack[]
@@ -578,6 +589,9 @@ export interface Discovery {
   spans_refresh?: boolean
   position_timestamp?: number | null
   position_gate?: DiscoveryGate | null
+  fixed_site_binding?: DiscoveryBindingEvidence | null
+  /** 必须与当前原帧身份一致，才可用于解释等待/失败原因。 */
+  fixed_site_binding_diagnostics?: DiscoveryBindingEvidence & { frame_id?: string; captured_at?: number } | null
   latest_observation_gate?: DiscoveryGate | null
   coordinate_decisions?: { source: string; timestamp?: number | null; gate?: DiscoveryGate | null }[]
   projection_reason?: string | null
@@ -644,19 +658,11 @@ export interface ConfigWriteResponse {
   schema?: ConfigSchema
 }
 
-export interface MapExplorationPreference {
-  choice: 'high' | 'low' | null
-  mask: boolean
-}
-
-export interface MapExplorationResponse extends ConfigWriteResponse {
-  map_id: string
-  preference: MapExplorationPreference | null
-}
-
-export interface MapExplorationWrite {
-  choice?: 'high' | 'low'
-  mask?: boolean
+export type TakeoffMode = '双击空格' | '长按空格'
+export interface TakeoffConfirmResponse extends ConfigWriteResponse {
+  mode: TakeoffMode
+  confirmed: true
+  schema: ConfigSchema
 }
 
 export interface MapPointDetails extends WorldPoint {

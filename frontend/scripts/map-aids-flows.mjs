@@ -1,4 +1,5 @@
-/* global window, document */
+import { waitMapDisplay, mapDisplayRect } from './map-display-helpers.mjs'
+/* global window, document, requestAnimationFrame */
 /** G12可见像素/交互验收；只操作合成地图，不依赖生产调试全局变量。 */
 export default async function mapAids(page, options, { check, until, nav, selectMap, answer }) {
   const dialog = page.getByRole('dialog', { name: '地图图层与图例', exact: true })
@@ -56,10 +57,10 @@ export default async function mapAids(page, options, { check, until, nav, select
     '参考Canvas不参与点击命中',
   )
   await page.screenshot({ path: options.media + '-grid-on.png' })
-  const evidence = await page.evaluate(() => {
+  const imageRect = await mapDisplayRect(page, 'island')
+  const evidence = await page.evaluate((image) => {
     const c = document.querySelector('canvas.map-coordinate-guides')
-    const rect = c.getBoundingClientRect(),
-      image = document.querySelector('img.leaflet-image-layer').getBoundingClientRect()
+    const rect = c.getBoundingClientRect()
     const data = c.getContext('2d').getImageData(0, 0, c.width, c.height).data
     const sx = c.width / rect.width,
       sy = c.height / rect.height
@@ -93,10 +94,29 @@ export default async function mapAids(page, options, { check, until, nav, select
         landmark('Boss · 验收甲Boss', [224, 90, 90], [255, 89, 100]),
       ],
     }
-  })
+  }, imageRect)
   check(evidence.samples.length >= 3, '网格在可见底图内有实际像素')
   evidence.offImage = options.media + '-grid-off.png'
   evidence.onImage = options.media + '-grid-on.png'
+  // 同位置开关对照，不把浅色/深色底图的不同位置亮度当覆盖证据。
+  const coverageSwitch = '计划覆盖'
+  await set('坐标网格', false)
+  await close()
+  await set(coverageSwitch, true)
+  await close()
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  evidence.coverageOnImage = options.media + '-coverage-on.png'
+  await page.screenshot({ path: evidence.coverageOnImage })
+  await set(coverageSwitch, false)
+  await close()
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  evidence.coverageOffImage = options.media + '-coverage-off.png'
+  await page.screenshot({ path: evidence.coverageOffImage })
+  evidence.coverageColor = [46, 230, 255]
+  evidence.coverageAlpha = 0.25
+  await set(coverageSwitch, true)
+  await set('坐标网格', true)
+  await close()
   await page.getByRole('button', { name: '放大', exact: true }).click()
   await page.waitForTimeout(400)
   await page.getByRole('button', { name: '适应全图', exact: true }).click()
@@ -140,7 +160,7 @@ export default async function mapAids(page, options, { check, until, nav, select
   await page.getByRole('button', { name: '适应全图', exact: true }).click()
   await page.getByRole('button', { name: '传送点 · 验收甲TP', exact: true }).click()
   await page.getByText(/1 个航点/).waitFor()
-  const target = await page.locator('img.leaflet-image-layer').boundingBox()
+  const target = await mapDisplayRect(page, 'island')
   await page.mouse.click(target.x + target.width * 0.75, target.y + target.height * 0.75)
   await page.getByText(/2 个航点/).waitFor()
   check(
@@ -160,10 +180,7 @@ export default async function mapAids(page, options, { check, until, nav, select
   check(true, '非方形地图图例范围来自当前地图')
   await close()
   await selectMap('验收甲地图')
-  await until(
-    async () => (await page.locator('img.leaflet-image-layer').getAttribute('src')).includes('/maps/island/image'),
-    '返回原图未完成',
-  )
+  await waitMapDisplay(page, 'island')
   await set('坐标网格', false)
   await set('世界原点', true)
   await close()

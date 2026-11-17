@@ -34,6 +34,7 @@ from src.map.patrol_routes import (_LOCK, list_routes, save_route, set_active_ro
                                    reset_default_routes, DEFAULT_ROUTE_IDS, validate_route)
 
 ROOT = Path(__file__).resolve().parents[1]
+_LIVE_UNSET = object()
 
 
 def read_json(path, default=None):
@@ -414,9 +415,13 @@ def coordinate_view(record, units, *, egg=False, geometry=None, cycle=None, span
             'position_provenance': {'source_field': 'fixed_site_binding',
                 'measurement': False, 'human_confirmed': False, 'validation': fixed['validation'],
                 'binding': fixed['binding'],
-                'note': '目录关联推测；坐标来自固定站点目录，不是实测位置。'},
-            'position_gate': {'eligible': True, 'reason': 'two_unique_near_center_frames',
-                              'method': 'fixed_site_catalog'},
+                'note': ('方位目录推测；仅在已知目录中唯一匹配，不是实测或物种确认。'
+                         if fixed.get('method') == 'same_frame_bearing_catalog'
+                         else '目录关联推测；坐标来自固定站点目录，不是实测位置。'),
+                'method': fixed.get('method', 'near_center_catalog')},
+            'position_gate': {'eligible': True,
+                'reason': fixed['binding'].get('reason', 'two_unique_near_center_frames'),
+                'method': 'fixed_site_catalog'},
         }
     unlocated_reason = decisions[0]['gate']['reason'] if decisions else None
     if 'coordinate_anchor' in record and record['coordinate_anchor'] is None and not latest_gate['eligible']:
@@ -880,8 +885,9 @@ def annotate_route_execution(planned_routes, report, mid=None):
 
 
 class ViewerData:
-    def __init__(self, root=ROOT, route_store=None, *, create_baseline=True):
+    def __init__(self, root=ROOT, route_store=None, *, create_baseline=True, live_snapshot_provider=None):
         self.root = Path(root).resolve()
+        self._live_snapshot_provider = live_snapshot_provider
         self.json_cache = JsonFileCache()
         self._report_cache = JsonFileCache(max_bytes=4 * 1024 * 1024, project=self._report_metadata)
         self._fixed_catalogs = {}
@@ -1384,17 +1390,64 @@ class ViewerData:
             raise ValueError('坐标复核文件的范围或数据结构不匹配')
         return {**data, 'sidecar': str(path)}
 
-    def _sighting_records(self, mid, run_id=None):
-        """Original tracks with source-specific gates; never mutate history."""
-        m = self.maps[mid]
+    def _live_discoveries(self, mid):
+        provider = self._live_snapshot_provider
+        snapshot = provider() if callable(provider) else None
+        if snapshot is None or snapshot.map_id not in self._map_names.get(mid, (mid, self.maps[mid].name)):
+            return None
+        # 内存来源也必须对应当前数据根下预期的原文件；不能绕过磁盘索引的目录/符号链接门。
+        run_id = snapshot.run_id
+        if not isinstance(run_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]+', run_id):
+            return None
+        base = self.root / 'checkpoints/short_full_patrol' / run_id
+        for field, relative in (('sightings_path', 'special_icons/sightings.json'), ('eggs_path', 'eggs.json')):
+            path = getattr(snapshot, field)
+            if path is None:
+                continue
+            expected = base / relative
+            actual = Path(path)
+            if (not actual.is_absolute() or actual != expected or actual.is_symlink()
+                    or any(parent.is_symlink() for parent in actual.parents)):
+                return None
+        return snapshot
+
+    def _discovery_sources(self, mid, kind, *, run_id=None, snapshot=_LIVE_UNSET):
+        """同run整类替换而非追加；旧run保留，截断窗口明确标live与缺省数量。"""
+        if snapshot is _LIVE_UNSET:
+            snapshot = self._live_discoveries(mid)
         base = self.root / 'checkpoints/short_full_patrol'
-        out = []
-        default_units = self.units_per_meter()
-        entries = indexed_json_files(base / run_id / 'special_icons', 'sightings.json') if run_id else \
-            indexed_json_files(base, '*/special_icons/sightings.json')
+        special = kind == 'sightings'
+        relative = 'special_icons/sightings.json' if special else 'eggs.json'
+        live_path = getattr(snapshot, 'sightings_path' if special else 'eggs_path', None)
+        use_live = live_path is not None and (run_id is None or run_id == snapshot.run_id)
+        if use_live:
+            rows = getattr(snapshot, kind)
+            total = getattr(snapshot, kind + '_total')
+            data = {'map_id': snapshot.map_id, 'units_per_meter': snapshot.units_per_meter}
+            provenance = dict(storage='live', persisted=False, published_at=snapshot.published_at,
+                snapshot_record_count=len(rows), snapshot_total=total,
+                truncated=total > len(rows), omitted_count=max(0, total-len(rows)),
+                record_limit=snapshot.record_limit, kind_byte_limit=snapshot.kind_byte_limit)
+            yield Path(live_path), data, [(index, json.loads(raw)) for index, raw in rows], provenance
+        pattern = '*/' + relative
+        entries = indexed_json_files(base / run_id, relative) if run_id else indexed_json_files(base, pattern)
         for path, _stat in entries:
+            if use_live and path == Path(live_path):
+                continue
             try:
                 data = self._read_json(path, {})
+                if isinstance(data, dict) and isinstance(data.get(kind, []), list):
+                    yield path, data, enumerate(data.get(kind, [])), {}
+            except (OSError, ValueError, TypeError):
+                continue
+
+    def _sighting_records(self, mid, run_id=None, *, snapshot=_LIVE_UNSET):
+        """Original tracks with source-specific gates; never mutate history."""
+        m = self.maps[mid]
+        out = []
+        default_units = self.units_per_meter()
+        for path, data, rows, live in self._discovery_sources(mid, 'sightings', run_id=run_id, snapshot=snapshot):
+            try:
                 if not isinstance(data, dict) or data.get('map_id') not in self._map_names.get(mid, (mid, m.name)):
                     continue
                 run_id = path.parent.parent.name
@@ -1402,14 +1455,16 @@ class ViewerData:
                 corrections = self.coordinate_corrections(run_id, mid)
                 units = data.get('units_per_meter')
                 units = units if finite_number(units) and units > 0 else default_units
-                for index, record in enumerate(data.get('sightings', [])):
+                for index, record in rows:
                     if isinstance(record, dict):
                         classification, evidence = record_classification(record, overrides, record.get('id'))
                         # Reclassification changes lifetime/display kind, never
                         # the original special-coordinate field names or ref.
                         view = sighting_view(record, run_id, index, mid, units, persistent=classification == 'egg')
+                        # 生产未验证位姿会带空candidate_spawns；仅已重放合格的目录绑定可免此旧排除。
                         no_spawns = ('candidate_spawns' in record and not record.get('candidate_spawns')
-                                     and (record.get('bearing_fix') or {}).get('snap', {}).get('status') not in ('unique', 'ambiguous'))
+                                     and (record.get('bearing_fix') or {}).get('snap', {}).get('status') not in ('unique', 'ambiguous')
+                                     and view.get('position_source') != 'fixed_site_catalog')
                         is_excluded = classification in ('egg', 'puzzle', 'background') or no_spawns
                         view.update(classification=classification, classification_evidence=evidence,
                                     classification_provenance=classification_provenance(
@@ -1417,7 +1472,9 @@ class ViewerData:
                                         path.parent / 'classifications.json'),
                                     excluded_from_special=is_excluded,
                                     source_provenance={'file': str(path), 'json_pointer': f'/sightings/{index}',
-                                                       'record_id': record.get('id')})
+                                                       'record_id': record.get('id'), **live})
+                        if live and view['classification_provenance']['kind'] != 'sidecar':
+                            view['classification_provenance'].update(storage='live', persisted=False)
                         if no_spawns:
                             view['exclusion_reason'] = 'no_matching_spawn'
                         apply_coordinate_correction(view, corrections, 'eggs' if classification == 'egg' else 'sightings')
@@ -1428,6 +1485,17 @@ class ViewerData:
                 continue
         return out
 
+    @staticmethod
+    def _live_metadata(snapshot, kind):
+        if snapshot is None:
+            return {}
+        total, count = getattr(snapshot, kind + '_total'), len(getattr(snapshot, kind))
+        return {'live_snapshot': dict(run_id=snapshot.run_id, route_id=snapshot.route_id,
+            published_at=snapshot.published_at, storage='live', persisted=False,
+            record_count=count, total=total, truncated=total > count,
+            omitted_count=max(0, total-count), record_limit=snapshot.record_limit,
+            kind_byte_limit=snapshot.kind_byte_limit)}
+
     def all_sightings(self, mid):
         """Keep every raw record; only 45m-gated anchors create map coordinates.
 
@@ -1435,7 +1503,8 @@ class ViewerData:
         their own counts and are never presented as confirmed creature identities.
         隐藏记录保留在响应里（带 dismissed 标记）供诊断，但不参与分组。
         """
-        out = self._sighting_records(mid)
+        snapshot = self._live_discoveries(mid)
+        out = self._sighting_records(mid, snapshot=snapshot)
         hidden = self.dismissals.dismissed('sightings')
         for s in out:
             s['dismissed'] = s['ref'] in hidden
@@ -1443,7 +1512,8 @@ class ViewerData:
         excluded = [s for s in out if s['excluded_from_special'] and not s['dismissed']]
         dismissed = [s for s in out if s['dismissed']]
         groups = group_sightings(active)
-        return {'map_id': mid, 'count': len(out), 'active_count': len(active),
+        return {'map_id': mid, **self._live_metadata(snapshot, 'sightings'),
+                'count': len(out), 'active_count': len(active),
                 'sightings': out, 'excluded_count': len(excluded), 'excluded': excluded,
                 'dismissed_count': len(dismissed), 'dismissed': dismissed,
                 'group_count': len(groups), 'groups': groups,
@@ -1467,18 +1537,14 @@ class ViewerData:
         review sidecar can authorize only its exact run/ref/fingerprint anchors.
         """
         m = self.maps[mid]
-        base = self.root / 'checkpoints/short_full_patrol'
         default_units = self.units_per_meter() or 3.2768
+        snapshot = self._live_discoveries(mid)
         records, out, excluded, dismissed, pending = [], [], [], [], []
         hidden_eggs = self.dismissals.dismissed('eggs')
-        for path, _stat in indexed_json_files(base, '*/eggs.json'):
+        for path, data, rows, live in self._discovery_sources(mid, 'eggs', snapshot=snapshot):
             try:
-                data = self._read_json(path, {})
-                if not isinstance(data, dict):
-                    continue
-                raw_eggs = data.get('eggs', [])
-                if not isinstance(raw_eggs, list):
-                    continue
+                rows = list(rows)
+                raw_eggs = [e for _, e in rows]
                 file_map = data.get('map_id')
                 summary_path = path.parent / 'summary.json'
                 if file_map is None and any(isinstance(e, dict) and e.get('map_id') is None for e in raw_eggs):
@@ -1491,7 +1557,7 @@ class ViewerData:
                                 file_map = contexts[0]
                 overrides = classification_records(path.parent / 'egg_classifications.json', self._read_json)
                 corrections = self.coordinate_corrections(path.parent.name, mid)
-                for index, e in enumerate(raw_eggs):
+                for index, e in rows:
                     if not isinstance(e, dict) or e.get('map_id', file_map) not in self._map_names.get(mid, (mid, m.name)):
                         continue
                     classification, evidence = record_classification(e, overrides, index)
@@ -1508,7 +1574,9 @@ class ViewerData:
                                     path.parent / 'egg_classifications.json'),
                                 dismissed=view['ref'] in hidden_eggs,
                                 source_provenance={'file': str(path), 'json_pointer': f'/eggs/{index}',
-                                                   'record_id': e.get('id')})
+                                                   'record_id': e.get('id'), **live})
+                    if live and view['classification_provenance']['kind'] != 'sidecar':
+                        view['classification_provenance'].update(storage='live', persisted=False)
                     from viewer.trial_discoveries import image_descriptor
                     view['evidence_image'] = image_descriptor(self.root, mid, path.parent.name, 'egg', index, e)
                     apply_coordinate_correction(view, corrections, 'eggs')
@@ -1533,7 +1601,7 @@ class ViewerData:
             except (OSError, ValueError, TypeError):
                 continue
         hidden_eggs = self.dismissals.dismissed('eggs')
-        for s in self._sighting_records(mid):
+        for s in self._sighting_records(mid, snapshot=snapshot):
             if s['classification'] == 'egg':
                 # Keep the same source-specific gate and original ref/provenance
                 # after classification, including the run-scoped review policy.
@@ -1562,7 +1630,8 @@ class ViewerData:
             egg_sites=[{key: site.get(key) for key in ('site_id', 'name', 'position', 'source_id')}
                        for site in catalog.get('eggs', ())])
         # count/active_count/eggs 保留旧记录集合语义；正式发现统计取 groups/located_count。
-        return {'map_id': mid, 'count': len(out), 'active_count': len(out), 'eggs': out,
+        return {'map_id': mid, **self._live_metadata(snapshot, 'eggs'),
+                'count': len(out), 'active_count': len(out), 'eggs': out,
                 'fixed_catalog': fixed_catalog,
                 'groups': groups, 'group_count': len(groups),
                 'located_count': sum(g['position'] is not None for g in groups),

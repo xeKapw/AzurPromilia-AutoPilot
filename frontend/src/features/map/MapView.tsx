@@ -1,6 +1,5 @@
 import L from 'leaflet'
 import { useEffect, useMemo, useRef } from 'react'
-import { api } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import {
   useConfigSchema,
@@ -34,6 +33,7 @@ import { CoverageLayer } from './CoverageLayer'
 import { LifecycleCanvas } from './LifecycleCanvas'
 import { CoordinateGuideLayer } from './CoordinateGuideLayer'
 import { NameLabelLayer } from './NameLabelLayer'
+import { DisplayTiles } from './DisplayTiles'
 import { landmarkSymbol, bindLandmarkKeys } from './landmarks'
 import { displaySpawns, habitatForSpawn, selectedPortrait } from './habitat-species'
 import { portraitSource } from './portraits'
@@ -113,7 +113,8 @@ function LeafletMap({ tiles, geometry }: { tiles: TilesMeta; geometry: MapGeomet
   const followZoomSet = useRef(false)
   const wasRunning = useRef(false)
   const [W, H] = geometry.world_size
-  const tile = tiles.tile ?? 512
+  const tile = 512
+  const displayRef = useRef<DisplayTiles | null>(null)
 
   // ── 创建 / 销毁 ──
   useEffect(() => {
@@ -136,21 +137,7 @@ function LeafletMap({ tiles, geometry }: { tiles: TilesMeta; geometry: MapGeomet
     const basePane = map.createPane('baseImagePane')
     basePane.style.zIndex = '210'
     basePane.style.pointerEvents = 'none'
-    if (tiles.available) {
-      // 接缝由 leaflet.css 的 mix-blend-mode: plus-lighter 处理；不要再把瓦片放大 1px，
-      // 重叠部分会被 plus-lighter 叠加成亮线
-      L.tileLayer(api.tileUrl(geometry.id, geometry.revision), {
-        tileSize: tile,
-        minNativeZoom: tiles.min_z,
-        maxNativeZoom: tiles.max_z,
-        bounds,
-        noWrap: true,
-        keepBuffer: 4,
-        updateWhenZooming: false,
-      }).addTo(map)
-    } else if (geometry.image_available !== false) {
-      L.imageOverlay(api.imageUrl(geometry.id, 2048, geometry.revision), bounds, { pane: 'baseImagePane' }).addTo(map)
-    }
+    displayRef.current = new DisplayTiles(map, geometry.id, bounds)
     guideRef.current = new CoordinateGuideLayer([W, H]).addTo(map)
     coverageRef.current = new CoverageLayer().addTo(map)
     for (const key of [
@@ -199,6 +186,8 @@ function LeafletMap({ tiles, geometry }: { tiles: TilesMeta; geometry: MapGeomet
     ro.observe(el.current)
     return () => {
       ro.disconnect()
+      displayRef.current?.remove()
+      displayRef.current = null
       mapController.detach(map)
       map.remove()
       mapRef.current = null
@@ -206,7 +195,11 @@ function LeafletMap({ tiles, geometry }: { tiles: TilesMeta; geometry: MapGeomet
       guideRef.current = null
       groups.current = {}
     }
-  }, [geometry.id, geometry.revision, geometry.image_available, W, H, tile, tiles.available, tiles.min_z, tiles.max_z])
+  }, [geometry.id, geometry.revision, W, H, tile])
+
+  useEffect(() => {
+    displayRef.current?.update(tiles)
+  }, [tiles])
 
   const refreshCycle = useRefreshCycle()
   const historic = useUi((s) => s.page === 'history')

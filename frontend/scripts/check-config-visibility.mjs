@@ -53,7 +53,6 @@ const hiddenKeys = [
   '镜头导航方案',
   '发现识别方式',
   '地图探索偏好',
-  '小地图图标遮挡掩膜',
   'B转身点按时长倍率',
   'AA报告发布', 'AA持键续期', 'AA转身控制', 'AA发现领取',
   'AA定位影子', 'AA图标掩膜影子', 'AA跳变隔离影子', 'AA蛋壳复核影子',
@@ -65,6 +64,7 @@ const visibleKeys = [
   '固定镜头标识',
   '_未来新增阈值',
   '未来未知参数',
+  patrol.MINIMAP_MASK_KEY,
 ]
 const item = (
   key,
@@ -96,8 +96,12 @@ const schema = freeze({
 })
 const original = structuredClone(schema)
 const categories = visibility.visibleConfigCategories(schema.categories, undefined, true)
-assert.equal(hiddenKeys.length, 45)
-assert.deepEqual(structuredClone(categories.map((category) => category.key)), ['flight', 'camera', 'calibration', 'experimental'])
+assert.equal(hiddenKeys.length, 44)
+assert.deepEqual(structuredClone(categories.map((category) => category.key)), ['flight', 'camera', 'localization', 'calibration', 'experimental'])
+const mask = categories.find((category) => category.key === 'localization').items[0]
+assert.equal(mask.key, patrol.MINIMAP_MASK_KEY)
+assert.equal(visibility.isAdvancedConfig(mask.key), false)
+assert.equal(visibility.isExperimentalConfig(mask.key), false)
 assert.deepEqual(new Set(categories.flatMap((category) => category.items.map((entry) => entry.key))), new Set(visibleKeys))
 for (const key of hiddenKeys) assert.equal(visibility.isConfigVisible(key), false, key)
 const correction = categories.find((c) => c.key === 'camera').items[0]
@@ -305,6 +309,22 @@ const deferred = () => {
   assert.deepEqual(resets, ['截图后端'], '恢复默认仅提交当前配置 key')
   assert.equal(writes.length, 5)
   assert.deepEqual(captureItem, originalCapture)
+
+  const maskItem = { ...mask, value: false, default: false }
+  const maskControl = instance()(ConfigControl, { item: maskItem })
+  const maskValue = find(maskControl, (node) => typeof node.type === 'function')
+  const maskSwitch = maskValue.type(maskValue.props)
+  assert.equal(maskSwitch.type, 'switch')
+  assert.equal(maskSwitch.props['aria-label'], patrol.MINIMAP_MASK_KEY)
+  assert.equal(maskSwitch.props.checked, false)
+  maskSwitch.props.onCheckedChange(true)
+  assert.deepEqual(structuredClone(writes.at(-1)), { key: patrol.MINIMAP_MASK_KEY, value: true })
+  const maskReset = (value) => find(ConfigRow({ item: { ...maskItem, value } }),
+    (node) => node.type === 'button' && node.props['aria-label'] === '恢复默认')
+  assert.ok(maskReset(false).props.className.includes('invisible'))
+  assert.ok(!maskReset(true).props.className.includes('invisible'))
+  maskReset(true).props.onClick()
+  assert.deepEqual(resets, ['截图后端', patrol.MINIMAP_MASK_KEY])
 }
 console.log('配置下拉通过：BitBlt/WGC显示标签、原值保存、旧选项fallback、挂载不写与逐项恢复')
 
@@ -315,6 +335,7 @@ const optimizationDefaults = [
   ['AA定位影子', 'off', 'candidate'], ['AA图标掩膜影子', 'off', 'candidate'],
   ['AA跳变隔离影子', 'off', 'candidate'], ['AA蛋壳复核影子', 'off', 'candidate'],
   ['AA图标时序识别', 'legacy', 'tracked'], ['AA固定站点绑定', 'legacy', 'catalog'],
+  ['AA尺度定位备用', 'off', 'guarded'],
 ]
 async function fixture({
   mode = '录制模式',
@@ -324,7 +345,7 @@ async function fixture({
   scheme = patrol.PATROL_SCHEME_B,
   calibration = patrol.PATROL_HYBRID,
   legacyEnabled = true,
-  exploration = { choice: 'high', mask: false },
+  takeoffConfirmed = true,
   perception = patrol.PERCEPTION_EXISTING,
   model = '',
   aaAvailable = true,
@@ -337,8 +358,9 @@ async function fixture({
     ...(aaAvailable ? { experiments: {
       version: 'synthetic-registry-v1', score_scale: { min: -2, max: 2, description: '合成范围' },
       modules: optimizationDefaults.map(([key, defaultValue, alternative], index) => ({
-        id: key === 'AA图标时序识别' ? 'icon_tracking' : key === 'AA固定站点绑定' ? 'site_binding' : `synthetic-${index}`,
-        key, label: key, default: defaultValue, mode: defaultValue === 'off' ? 'shadow' : 'live',
+        id: key === 'AA图标时序识别' ? 'icon_tracking' : key === 'AA固定站点绑定' ? 'site_binding'
+          : key === 'AA尺度定位备用' ? 'scale_retry' : `synthetic-${index}`,
+        key, label: key, default: defaultValue, mode: defaultValue === 'off' && key !== 'AA尺度定位备用' ? 'shadow' : 'live',
         variants: [defaultValue, alternative].map((value) => ({
           value, label: value, version: `${value}-v1`, status: 'candidate', available: true,
           runtime_available: true, expected_score: 1, measured_score: null, measurement_scope: '合成样本',
@@ -373,10 +395,10 @@ async function fixture({
           { ...item(patrol.PERCEPTION_MODEL_KEY, model), type: 'str', default: '' },
           item('地图', 'test'),
           item(patrol.PATROL_LEGACY_KEY, legacyEnabled),
-          item(patrol.MAP_EXPLORATION_KEY, exploration ? { test: exploration } : {}),
-          item(patrol.MINIMAP_MASK_KEY, exploration?.mask ?? false),
-          // 合成默认已确认起飞方式，避免真实模式的起飞弹窗挂起这些启动流。
-          { ...item(patrol.TAKEOFF_CONFIRMED_KEY, true), type: 'bool', hidden: true },
+          item(patrol.MAP_EXPLORATION_KEY, {}),
+          item(patrol.MINIMAP_MASK_KEY, false),
+          item(patrol.TAKEOFF_MODE_KEY, '双击空格', ['双击空格', '长按空格']),
+          { ...item(patrol.TAKEOFF_CONFIRMED_KEY, takeoffConfirmed), hidden: true },
           ...(aaAvailable ? [item(patrol.PATROL_BACKGROUND_KEY, false), item(patrol.PATROL_TWO_STAGE_KEY, false),
             item(patrol.PATROL_RECOVERY_KEY, false), item('B实测航迹镜头纠正', true),
             ...optimizationDefaults.map(([key, value, alternative]) => ({ ...item(key, value), type: 'drop_down',
@@ -391,8 +413,11 @@ async function fixture({
   let commandHold = null
   let holdAfterConfirm = null
   let betweenWrites = false
-  let explorationReadHold = null
-  const explorationRequests = []
+  const takeoffRequests = [], explorationRequests = []
+  const unexpectedExploration = (method) => async () => {
+    explorationRequests.push(method)
+    throw new Error(`巡航不应发送探索度 ${method}`)
+  }
   const mutationListeners = new Set()
   const listeners = new Set()
   const notify = () => listeners.forEach((listener) => listener())
@@ -483,6 +508,24 @@ async function fixture({
       configSchema.categories.flatMap((category) => category.items).find((entry) => entry.key === key),
     useConfigSchema: () => ({ data: configSchema }),
     useConfigSet: () => mutation,
+    useTakeoffConfirm: () => ({
+      async mutateAsync(operation) {
+        configPending++
+        mutationListeners.forEach((listener) => listener({ type: 'updated', action: { type: 'pending' }, mutation: { options: { mutationKey: ['config-write', 'takeoff-confirm'] }, state: { variables: operation } } }))
+        const request = { operation, ...deferred() }
+        takeoffRequests.push(request)
+        try {
+          const response = await request.promise
+          if (!response.ok) throw new Error(response.error ?? '合成起飞保存失败')
+          configSchema = { ...configSchema, categories: configSchema.categories.map((category) => ({
+            ...category, items: category.items.map((entry) => entry.key === patrol.TAKEOFF_MODE_KEY
+              ? { ...entry, value: operation.mode } : entry.key === patrol.TAKEOFF_CONFIRMED_KEY ? { ...entry, value: true } : entry),
+          })) }
+          notify()
+          return { ...response, schema: configSchema }
+        } finally { configPending-- }
+      },
+    }),
     useConfigPending: () => configPending > 0,
     useMapPending: () => mapPending,
     useHealth: () => queryData.health,
@@ -490,31 +533,8 @@ async function fixture({
     useMaps: () => queryData.maps,
     useRoutes: () => queryData.routes,
     usePerceptionModels: () => queryData['perception-models'],
-    readMapExploration: async (mid) => {
-      if (explorationReadHold) await explorationReadHold.promise
-      return { ok: true, readonly, map_id: mid, preference: queries.useConfigItem(patrol.MAP_EXPLORATION_KEY)?.value[mid] ?? null }
-    },
-    useMapExplorationSet: () => ({
-      async mutateAsync(operation) {
-        configPending++
-        mutationListeners.forEach((listener) => listener({ type: 'updated', action: { type: 'pending' }, mutation: { options: { mutationKey: ['config-write', 'map-exploration'] }, state: { variables: operation } } }))
-        const call = { operation, ...deferred() }
-        explorationRequests.push(call)
-        events.push('exploration')
-        try {
-          const response = await call.promise
-          if (!response.ok) throw new Error(response.error ?? '探索度保存失败')
-          const previous = queries.useConfigItem(patrol.MAP_EXPLORATION_KEY)?.value ?? {}
-          const preference = operation.choice
-            ? previous[operation.mid]?.choice ? previous[operation.mid] : { choice: operation.choice, mask: operation.choice === 'low' }
-            : { choice: previous[operation.mid]?.choice ?? null, mask: operation.mask }
-          configSchema = response.schema ?? { ...configSchema, categories: configSchema.categories.map((category) => ({ ...category, items: category.items.map((entry) => entry.key === patrol.MAP_EXPLORATION_KEY ? { ...entry, value: { ...previous, [operation.mid]: preference } } : entry.key === patrol.MINIMAP_MASK_KEY ? { ...entry, value: preference.mask } : entry) })) }
-          notify()
-          return { ...response, map_id: operation.mid, preference, schema: configSchema }
-        } finally { configPending-- }
-      },
-      error: null,
-    }),
+    readMapExploration: unexpectedExploration('GET'),
+    useMapExplorationSet: () => ({ mutateAsync: unexpectedExploration('POST'), error: null }),
     useEngineCommand: () => command,
   }
   const qc = {
@@ -590,7 +610,7 @@ async function fixture({
     const modeTree = modeElement ? renderMode(modeElement.type, modeElement.props) : null
     const footer = panel.props.footer
     const actions = renderActions(footer.type, footer.props)
-    const prompt = find(actions, (node) => typeof node.type === 'function' && node.type.name === 'ExplorationDialog')
+    const prompt = find(actions, (node) => typeof node.type === 'function' && node.type.name === 'TakeoffDialog')
     return {
       panel,
       mode: modeTree,
@@ -605,7 +625,7 @@ async function fixture({
     render,
     requests,
     explorationRequests,
-    pauseExplorationRead: () => (explorationReadHold = deferred()),
+    takeoffRequests,
     commands,
     snapshot,
     engine,
@@ -681,7 +701,8 @@ const assertPreserved = (f) => {
   assert.equal(button(tree, '全部恢复默认'), undefined)
   f.ui.settingsSection = 'experimental'
   const trial = render(SettingsPage)
-  assert.deepEqual(new Set(nodes(trial).filter((node) => node.type === 'row').map((node) => node.props.item.key)), new Set(visibleKeys.slice(3)))
+  assert.deepEqual(new Set(nodes(trial).filter((node) => node.type === 'row').map((node) => node.props.item.key)),
+    new Set(['_未来新增阈值', '未来未知参数']))
   assert.match(text(trial), /全部配置的适用范围（只读）/)
   assert.match(text(trial), /不代表已验证的效果/)
   assert.equal(nodes(trial).filter((node) => node.type === 'dt').length,
@@ -693,7 +714,7 @@ const assertPreserved = (f) => {
 
   assert.deepEqual(schema, original)
 }
-console.log('展示投影：38个精确key隐藏（含10项模块选择）、schema不变、未知fallback及实际SettingsPage保留')
+console.log(`展示投影：${hiddenKeys.length}个夹具key精确隐藏、schema不变、未知fallback及实际SettingsPage保留`)
 
 // 挂载不迁移；外部写入/地图更新及运行状态禁止切换，停止与暂停不被转换锁影响。
 {
@@ -1104,73 +1125,50 @@ for (const [key, alternate] of [
   assert.equal(f.commands.length, 0)
   assert.equal(f.requests.length, 0)
 }
-for (const choice of ['high', 'low', null]) {
-  const f = await fixture({ ...normalOptions, exploration: null })
-  clickStart(f)
-  await setImmediate()
-  let view = f.render()
-  assert.match(text(view.dialog), /测试地图的解谜和调查探索度如何/)
-  assert.match(text(view.dialog), /高：关闭掩膜；低：开启掩膜/)
-  const content = find(view.dialog, (node) => node.type === 'Content')
-  let stopped = false
-  content.props.onKeyDown({ stopPropagation: () => { stopped = true } })
-  assert.equal(stopped, true)
-  button(view.dialog, choice === null ? '取消' : choice === 'high' ? '高' : '低').props.onClick()
-  await setImmediate()
-  assert.equal(f.commands.length, 0)
-  if (choice !== null) {
-    assert.equal(f.explorationRequests.length, 1)
-    f.explorationRequests[0].resolve({ ok: true, readonly: true })
-    await setImmediate()
-    assert.deepEqual(f.events, ['exploration', 'start'])
-    assert.equal(f.value(patrol.MINIMAP_MASK_KEY), choice === 'low')
-    assert.equal(f.value(patrol.MAP_EXPLORATION_KEY).test.choice, choice)
-    assert.match(text(f.render().actions), /当前会话生效，未写盘/)
-    clickStart(f)
-    await setImmediate()
-    assert.equal(f.explorationRequests.length, 1)
-    assert.equal(f.render().prompt.props.prompt, null)
-  } else {
-    assert.equal(f.explorationRequests.length, 0)
-    assert.equal(f.render().prompt.props.prompt, null)
-  }
-}
-for (const failure of ['business', 'network']) {
-  const f = await fixture({ ...normalOptions, exploration: null })
-  clickStart(f)
-  await setImmediate()
-  button(f.render().dialog, '低').props.onClick()
-  await setImmediate()
-  if (failure === 'business') f.explorationRequests[0].resolve({ ok: false, error: '探索度拒绝' })
-  else f.explorationRequests[0].reject(new Error('探索度断线'))
-  await setImmediate()
-  assert.equal(f.commands.length, 0)
-  assert.equal(Object.keys(f.value(patrol.MAP_EXPLORATION_KEY)).length, 0)
-  assert.match(text(f.render().actions), /探索度保存失败/)
-}
 {
-  const f = await fixture({ ...normalOptions, exploration: { choice: null, mask: false } })
+  const f = await fixture(normalOptions)
+  const view = f.render()
+  assert.deepEqual(structuredClone(f.value(patrol.MAP_EXPLORATION_KEY)), {})
+  assert.equal(f.value(patrol.MINIMAP_MASK_KEY), false)
+  assert.ok(!nodes([view.panel, view.mode, view.actions]).some((node) =>
+    node.type?.name === 'MaskOptions' || node.type?.name === 'ExplorationDialog' ||
+      node.props['aria-label'] === patrol.MINIMAP_MASK_KEY))
+  assert.doesNotMatch(text([view.panel, view.mode, view.actions]), /小地图图标遮挡掩膜|解谜和调查探索度/)
   clickStart(f)
   await setImmediate()
-  button(f.render().dialog, '低').props.onClick()
-  await setImmediate()
-  f.explorationRequests[0].resolve({ ok: true })
-  await setImmediate()
-  assert.equal(f.value(patrol.MINIMAP_MASK_KEY), true)
-  assert.equal(f.value(patrol.MAP_EXPLORATION_KEY).test.choice, 'low')
-  assert.deepEqual(f.commands, ['start'])
+  assert.deepEqual(f.commands, ['start'], '首轮没有探索偏好也能直接启动')
+  assert.deepEqual(f.explorationRequests, [], '未发送探索度 GET 或 POST')
+  assert.deepEqual(f.requests, [], '没有隐式配置写入')
+  assert.equal(f.render().prompt.props.prompt, null)
 }
-for (const phase of ['read', 'dialog', 'save']) {
-  for (const change of ['map', 'page', 'route', 'scheme', 'mask']) {
-    const f = await fixture({ ...normalOptions, exploration: null })
-    const hold = phase === 'read' ? f.pauseExplorationRead() : null
-    clickStart(f)
+
+// 在剩余的校准写入、起飞弹窗和原子确认等待点验证同一份完整启动 token。
+async function awaitStartPhase(f, phase) {
+  clickStart(f)
+  await setImmediate()
+  assert.deepEqual(f.commands, [], `确实停在 ${phase} 等待点`)
+  if (phase === 'calibration') {
+    assert.equal(f.requests.length, 1)
+    assert.equal(f.requests[0].change.key, patrol.PATROL_CALIBRATION_KEY)
+    return () => f.requests[0].resolve({ ok: true })
+  }
+  const stale = f.render().prompt
+  assert.ok(stale.props.prompt, '起飞弹窗已打开')
+  if (phase === 'takeoff-save') {
+    stale.props.onChoose('双击空格')
     await setImmediate()
-    const stale = f.render().prompt
-    if (phase === 'save') {
-      button(f.render().dialog, '高').props.onClick()
-      await setImmediate()
-    }
+    assert.equal(f.takeoffRequests.length, 1)
+    assert.deepEqual(f.commands, [])
+    return () => f.takeoffRequests[0].resolve({ ok: true })
+  }
+  return () => stale.props.onChoose('长按空格')
+}
+const startPhases = ['calibration', 'takeoff-dialog', 'takeoff-save']
+const phaseOptions = (phase) => phase === 'calibration' ? { calibration: '仅大地图' } : { takeoffConfirmed: false }
+for (const phase of startPhases) {
+  for (const change of ['map', 'page', 'route', 'scheme', 'mask']) {
+    const f = await fixture({ ...normalOptions, ...phaseOptions(phase) })
+    const resume = await awaitStartPhase(f, phase)
     if (change === 'map' || change === 'page') {
       const key = change === 'map' ? 'mapId' : 'page'
       const previous = f.ui[key]
@@ -1184,15 +1182,13 @@ for (const phase of ['read', 'dialog', 'save']) {
       f.updateItem(key, { value: change === 'route' ? [] : change === 'scheme' ? patrol.PATROL_SCHEME_AA : true })
       f.updateItem(key, { value: previous })
     }
-    if (hold) hold.resolve()
-    if (phase === 'save') f.explorationRequests[0].resolve({ ok: true })
-    if (stale) stale.props.onChoose('low')
+    resume()
     await setImmediate()
     assert.equal(f.commands.length, 0, `${phase}/${change}`)
     assert.match(text(f.render().actions), /启动已取消/)
   }
 }
-console.log('探索度：首次高低取消、持久确认后启动、手动mask优先、保存失败、跨读取/弹窗/保存的上下文往返竞态')
+console.log('首轮无探索偏好直接启动且零探索请求；跨校准写入、起飞弹窗和起飞保存的上下文往返仍取消')
 
 // 发现识别保持导航身份；仅 A 下启用实验，保存必须是用户选择且只修改对应字段。
 for (const steer of controlModes) {
@@ -1217,18 +1213,11 @@ for (const steer of controlModes) {
   preservedSelection(f)
 }
 // 同步 QueryClient 观察指纹与状态；中途变化再恢复，也不得继续旧点击。
-for (const phase of ['read', 'dialog', 'save']) {
+for (const phase of startPhases) {
   for (const change of ['fingerprint', 'error', 'pending', 'unusable', 'model', 'mode']) {
-    const f = await fixture({ ...normalOptions, scheme: patrol.PATROL_SCHEME_DEFAULT,
-      perception: 'eggtrial', model: 'synthetic-model', exploration: null })
-    const hold = phase === 'read' ? f.pauseExplorationRead() : null
-    clickStart(f)
-    await setImmediate()
-    const stale = f.render().prompt
-    if (phase === 'save') {
-      button(f.render().dialog, '高').props.onClick()
-      await setImmediate()
-    }
+    const f = await fixture({ ...normalOptions, ...phaseOptions(phase), scheme: patrol.PATROL_SCHEME_DEFAULT,
+      perception: 'eggtrial', model: 'synthetic-model' })
+    const resume = await awaitStartPhase(f, phase)
     if (change === 'model' || change === 'mode') {
       const key = change === 'model' ? patrol.PERCEPTION_MODEL_KEY : patrol.PERCEPTION_MODE_KEY
       const previous = f.value(key)
@@ -1245,9 +1234,7 @@ for (const phase of ['read', 'dialog', 'save']) {
       Object.assign(query, previous)
       f.notify()
     }
-    if (hold) hold.resolve()
-    if (phase === 'save') f.explorationRequests[0].resolve({ ok: true })
-    if (stale) stale.props.onChoose('low')
+    resume()
     await setImmediate()
     assert.equal(f.commands.length, 0, `${phase}/${change}`)
     assert.match(text(f.render().actions), /启动已取消/)
@@ -1340,32 +1327,26 @@ for (const [key, next] of [[patrol.PATROL_SCHEME_KEY, patrol.PATROL_SCHEME_DEFAU
   [patrol.PATROL_CALIBRATION_KEY, patrol.PATROL_MINIMAP], [patrol.PATROL_STEER_KEY, patrol.PATROL_WASD],
   [patrol.PATROL_BACKGROUND_KEY, true], [patrol.PATROL_TWO_STAGE_KEY, true], [patrol.PATROL_RECOVERY_KEY, true],
   ['B实测航迹镜头纠正', false], [patrol.PERCEPTION_MODE_KEY, 'shadow']]) {
-  const f = await fixture({ ...normalOptions, scheme: patrol.PATROL_SCHEME_AA })
-  const hold = f.pauseExplorationRead()
-  clickStart(f)
+  const f = await fixture({ ...normalOptions, scheme: patrol.PATROL_SCHEME_AA, takeoffConfirmed: false })
+  const resume = await awaitStartPhase(f, 'takeoff-dialog')
   const before = f.value(key)
   f.updateItem(key, { value: next })
   f.updateItem(key, { value: before })
-  hold.resolve()
+  resume()
   await setImmediate()
   assert.equal(f.commands.length, 0, key)
   assert.match(text(f.render().actions), /启动已取消/)
 }
 console.log('AA实际组件：显式raw保存/失败回滚、北向说明、三识别模式、镜头前台门控、保留校准策略与完整准备取消通过')
 
-// 连续识别/站点绑定的新变体仅AA+existing；旧模式和A仍支持原模型组合。
-for (const [key, , alternative] of optimizationDefaults.slice(-2)) {
+// 连续识别/站点绑定支持AA规则/CNN融合与影子；模型与运行写锁门仍保留。
+for (const [key, , alternative] of optimizationDefaults.filter(([key]) => ['AA图标时序识别', 'AA固定站点绑定'].includes(key))) {
   for (const perception of ['shadow', 'eggtrial']) {
     const f = await fixture({ ...normalOptions, scheme: patrol.PATROL_SCHEME_AA, perception, model: 'synthetic-model' })
     assertStart(f.render(), false, '两新模块legacy不额外限制原模型试用')
     f.updateItem(key, { value: alternative })
-    assertStart(f.render(), true)
-    assert.match(text(f.render().actions), /连续识别\/站点绑定仅支持标准识别/)
-    clickStart(f)
-    await setImmediate()
-    assert.equal(f.commands.length, 0)
-    assert.equal(f.requests.length, 0)
-    assert.equal(f.value(key), alternative, '组合门不自动替换已保存选择')
+    assertStart(f.render(), false, '新模块允许同帧融合与影子')
+    assert.equal(f.value(key), alternative, '不自动替换已保存选择')
     f.snapshot.running = true
     assert.equal(button(f.render().actions, '暂停').props.disabled, false)
     assert.equal(button(f.render().actions, '停止').props.disabled, false)
@@ -1376,14 +1357,13 @@ for (const [key, , alternative] of optimizationDefaults.slice(-2)) {
     f.updateItem(patrol.PATROL_SCHEME_KEY, { value: patrol.PATROL_SCHEME_DEFAULT })
     assertStart(f.render(), false, 'A不受AA连续识别/站点绑定组合限制')
   }
-  const f = await fixture({ ...normalOptions, scheme: patrol.PATROL_SCHEME_AA })
+  const f = await fixture({ ...normalOptions, scheme: patrol.PATROL_SCHEME_AA, takeoffConfirmed: false })
   f.updateItem(key, { value: alternative })
   assertStart(f.render(), false, 'AA+现有识别允许新变体')
-  const hold = f.pauseExplorationRead()
-  clickStart(f)
+  const resume = await awaitStartPhase(f, 'takeoff-dialog')
   f.updateItem(patrol.PERCEPTION_MODE_KEY, { value: 'shadow' })
   f.updateItem(patrol.PERCEPTION_MODE_KEY, { value: 'existing' })
-  hold.resolve()
+  resume()
   await setImmediate()
   assert.equal(f.commands.length, 0, `${key}准备期间识别方式往返仍取消启动`)
   assert.match(text(f.render().actions), /启动已取消/)
@@ -1410,45 +1390,42 @@ for (const moduleIndex of [7, 8, 9]) for (const flag of ['available', 'runtime_a
   assertStart(f.render(), false, 'A不受AA影子资源缺失影响')
 }
 for (const [key, value, alternative] of optimizationDefaults) {
-  const f = await fixture({ ...normalOptions, scheme: patrol.PATROL_SCHEME_AA })
-  const hold = f.pauseExplorationRead()
-  clickStart(f)
+  const f = await fixture({ ...normalOptions, scheme: patrol.PATROL_SCHEME_AA, takeoffConfirmed: false })
+  const resume = await awaitStartPhase(f, 'takeoff-dialog')
   f.updateItem(key, { value: alternative })
   f.updateItem(key, { value })
-  hold.resolve()
+  resume()
   await setImmediate()
   assert.equal(f.commands.length, 0, `${key}变化往返仍取消`)
   assert.match(text(f.render().actions), /启动已取消/)
 }
 for (const moduleIndex of [0, 8, 9]) for (const [field, value] of [['available', false], ['runtime_available', false], ['version', 'changed-v2']]) {
-  const f = await fixture({ ...normalOptions, scheme: patrol.PATROL_SCHEME_AA })
+  const f = await fixture({ ...normalOptions, scheme: patrol.PATROL_SCHEME_AA, takeoffConfirmed: false })
   const selected = f.config().experiments.modules[moduleIndex].variants[0]
   const previous = selected[field]
-  const hold = f.pauseExplorationRead()
-  clickStart(f)
+  const resume = await awaitStartPhase(f, 'takeoff-dialog')
   selected[field] = value
   f.notify()
   selected[field] = previous
   f.notify()
-  hold.resolve()
+  resume()
   await setImmediate()
   assert.equal(f.commands.length, 0, field)
   assert.match(text(f.render().actions), /启动已取消/)
 }
 {
-  const f = await fixture({ ...normalOptions, scheme: patrol.PATROL_SCHEME_AA })
-  const hold = f.pauseExplorationRead()
-  clickStart(f)
+  const f = await fixture({ ...normalOptions, scheme: patrol.PATROL_SCHEME_AA, takeoffConfirmed: false })
+  const resume = await awaitStartPhase(f, 'takeoff-save')
   const catalog = f.config().experiments
   Object.assign(catalog.modules[0].variants[0], { expected_score: -1, measured_score: 0, evidence: 'new.md',
     measurement_scope: '只更新说明', checked_at: 123 })
   catalog.modules[0].variants[1].version = 'unselected-v2'
   f.notify()
-  hold.resolve()
+  resume()
   await setImmediate()
   assert.deepEqual(f.commands, ['start'], '评分/范围/时间/未选变体版本变化不取消准备')
 }
-console.log('AA模块启动通过：仅AA不可用阻新启动、暂停停止保留、10项选择往返/版本/可用性锁存取消、评分与时间不入token')
+console.log('AA模块启动通过：仅AA不可用阻新启动、暂停停止保留、11项选择往返/版本/可用性锁存取消、评分与时间不入token')
 
 console.log(
   '启动竞态：await后active/disconnect/map/选择/方案/转向/旧模式/门控/目录变化取消，恢复原值仍需重新点击，暂停停止保留',

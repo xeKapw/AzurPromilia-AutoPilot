@@ -23,7 +23,6 @@ from skibo.hud_model import CONFIG_KEY, HudGeometry
 from skibo.patrol_hud import PatrolHud, _default_geometry, _window_geometry
 from src.core.file_util import read_json_file
 
-_CONFIRM_EXPLORATION = '请到巡航页完成首次探索度确认'
 _CONFIG_POLL_SECONDS = .5
 _APPEARANCE_POLL_SECONDS = .5
 _MAX_CONFIG_BYTES = 1024 * 1024
@@ -395,7 +394,7 @@ class HudHost:
     def _start_allowed(self, generation):
         with self._lock:
             valid = not self._closed and generation == self._start_generation and self._allowed()
-        # 等待探索度或 API 锁时关闭 HUD，不能让迟到的按钮启动继续派发。
+        # 等待启动准备或 API 锁时关闭 HUD，不能让迟到的按钮启动继续派发。
         return valid and self.config().get(CONFIG_KEY) is True
 
     def _queue(self, action):
@@ -574,13 +573,6 @@ class HudHost:
             config = self.config()
             if config.get(CONFIG_KEY) is not True:
                 raise RuntimeError('游戏内巡航 HUD 已关闭')
-            # 稳定地图 ID 由现有 API 解析，不按显示名猜测，不保存探索偏好。
-            mid, _ = self.api._resolve_task_map(config.get('地图'))
-            preference = self.api.map_exploration(mid)
-            self._accepted(preference)
-            choice = _mapping(preference.get('preference')).get('choice')
-            if choice not in ('high', 'low'):
-                raise RuntimeError(_CONFIRM_EXPLORATION)
             if not allowed():
                 raise RuntimeError('巡航启动已取消')
             result = self._accepted(self.api.command('start', allowed=allowed))

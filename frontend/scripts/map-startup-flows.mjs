@@ -1,6 +1,7 @@
 /** G15从首个应用文档开始捕获请求；目录故障只在隔离浏览器上下文注入。 */
 export default async function mapStartup(page, options, { check, until, nav, fault }) {
   const reads = []
+  const explorationRequests = []
   const cases = []
   let mode = 'delay'
   let release = () => {}
@@ -10,6 +11,7 @@ export default async function mapStartup(page, options, { check, until, nav, fau
   const read = (request) => {
     const path = new URL(request.url()).pathname
     const match = /^\/api\/maps\/([^/]+)\//.exec(path)
+    if (/^\/api\/maps\/[^/]+\/exploration$/.test(path)) explorationRequests.push({ method: request.method(), path })
     if (match && request.method() === 'GET') reads.push({ path, mid: decodeURIComponent(match[1]), mode })
   }
   page.on('request', read)
@@ -154,16 +156,16 @@ export default async function mapStartup(page, options, { check, until, nav, fau
     )
     const health = await (await page.request.get(options.base + '/api/health')).json()
     check(health.simulate === true && health.readonly === options.readonly, '首屏运行控制仅操作隔离MockRuntime')
-    // 预设探索度偏好并刷新页面（让前端config读到新值），避免启动时弹出探索度对话框。
-    await page.request.post(options.base + '/api/maps/island/exploration', {
-      headers: { 'X-Kibo-Token': options.token },
-      data: { choice: 'low' },
-    })
-    await seed('patrol', 'island')
-    await page.reload({ waitUntil: 'domcontentloaded' })
+    const schemaResponse = await page.request.get(options.base + '/api/config/schema')
+    check(schemaResponse.ok(), '可读取首轮配置元数据')
+    const schema = await schemaResponse.json()
+    const exploration = schema.categories.flatMap((category) => category.items).find((item) => item.key === '地图探索偏好')?.value
+    check(exploration != null && typeof exploration === 'object' && !Array.isArray(exploration) && Object.keys(exploration).length === 0,
+      '首轮夹具没有探索偏好')
     await waitMap()
     await page.getByRole('button', { name: '运行界面演示', exact: true }).click()
     await page.getByRole('button', { name: '暂停', exact: true }).waitFor()
+    check(await page.getByRole('alertdialog').count() === 0, '没有探索偏好也能直接启动演示，不弹探索度对话框')
     mode = 'failure'
     fault(true)
     await page.reload({ waitUntil: 'domcontentloaded' })
@@ -209,6 +211,7 @@ export default async function mapStartup(page, options, { check, until, nav, fau
       '演示模式有持续可见的非游戏说明',
     )
     await nav('巡航')
+    check(explorationRequests.length === 0, `首屏及启动全程没有探索度请求：${JSON.stringify(explorationRequests)}`)
     await page.screenshot({ path: options.media + '-startup-recovered.png' })
     return { cases, reads, initializedBeforeNavigation: true }
   } finally {

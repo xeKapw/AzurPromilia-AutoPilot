@@ -14,6 +14,17 @@ import tomllib
 
 BUILD_INFO_NAME = 'build-info.json'
 _HEX = re.compile(r'^[a-f0-9]{64}$')
+# 保留旧构建身份的读取，并接受 Python PEP 440 的 a/b/rc 预发行编号。
+_VERSION = re.compile(r'[0-9]+(?:\.[0-9]+){1,3}(?:(?:a|b|rc)[0-9]+)?(?:[-+][A-Za-z0-9.-]+|\.[A-Za-z][A-Za-z0-9.-]*)?')
+
+
+def display_version(version):
+    """包版本保留 PEP 440；对外统一使用 alpha/beta/rc 文案。"""
+    if isinstance(version, str):
+        match = re.fullmatch(r'([0-9]+(?:\.[0-9]+){1,3})(a|b|rc)([0-9]+)', version)
+        if match:
+            return match[1] + ' ' + {'a': 'alpha', 'b': 'beta', 'rc': 'rc'}[match[2]]
+    return version
 
 
 def input_digest(entries):
@@ -38,7 +49,7 @@ def frontend_files(directory):
 
 def make_build_info(version, entries, built_at=None):
     """构建器调用；必须由实际staging文件计算，不从用户配置取得版本。"""
-    if not isinstance(version, str) or not re.fullmatch(r'[0-9]+(?:\.[0-9]+){1,3}(?:[-+.][A-Za-z0-9.-]+)?', version):
+    if not isinstance(version, str) or not _VERSION.fullmatch(version):
         raise ValueError('构建版本格式无效')
     if not entries or any(not _HEX.fullmatch(item.get('sha256', '')) for item in entries):
         raise ValueError('构建输入摘要无效')
@@ -58,7 +69,7 @@ def make_build_info(version, entries, built_at=None):
 def valid_build_info(data):
     if not isinstance(data, dict) or data.get('schema') != 1 or data.get('commercial_status') != 'unapproved':
         return False
-    if not isinstance(data.get('app_version'), str) or not re.fullmatch(r'[0-9]+(?:\.[0-9]+){1,3}(?:[-+.][A-Za-z0-9.-]+)?', data['app_version']):
+    if not isinstance(data.get('app_version'), str) or not _VERSION.fullmatch(data['app_version']):
         return False
     if not isinstance(data.get('build_id'), str) or not re.fullmatch(r'[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}', data['build_id']):
         return False
@@ -115,13 +126,15 @@ class RuntimeIdentity:
             try:
                 data = tomllib.loads((self.resources / 'pyproject.toml').read_text(encoding='utf-8'))
                 version = data['project']['version']
-                if isinstance(version, str) and re.fullmatch(r'[0-9]+(?:\.[0-9]+){1,3}(?:[-+.][A-Za-z0-9.-]+)?', version):
+                if isinstance(version, str) and _VERSION.fullmatch(version):
                     self.build['app_version'] = version
             except (OSError, ValueError, KeyError, TypeError):
                 pass
 
     def summary(self):
-        return dict(self.build)
+        result = dict(self.build)
+        result['app_version'] = display_version(result['app_version'])
+        return result
 
     def inspect(self, root, *, simulate, readonly, frontend_dir, native_window=False):
         from skibo.live_setup import default_model_dir, MODEL_FILES

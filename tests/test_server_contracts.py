@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import socket
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -28,7 +29,7 @@ PNG = base64.b64decode(
 TOKEN = 'server-contract-test-token'
 HEADERS = {'X-Kibo-Token': TOKEN}
 DEFAULTS = {'地图': '契约测试地图', '飞行速度(单位)': 12.0, '输出坐标清单': True,
-            '截图后端': 'bitblt',
+            '截图后端': 'bitblt', '起飞方式': '双击空格', '_起飞方式已确认': False,
             MAP_EXPLORATION_CONFIG_KEY: {'felis': {'choice': 'high', 'mask': False}},
             MINIMAP_MASK_CONFIG_KEY: False}
 
@@ -126,6 +127,7 @@ class ServerContracts(unittest.TestCase):
     def test_health_and_initial_snapshot(self):
         health = self.client.get('/api/health')
         self.assertEqual(health.status_code, 200)
+        self.assertEqual(self.app.version, '0.1.0 alpha')
         payload = health.json()
         identity = payload.pop('build')
         self.assertEqual(payload, {'ok': True, 'readonly': True, 'simulate': True, 'clients': 0, 'native_window': False})
@@ -167,23 +169,40 @@ class ServerContracts(unittest.TestCase):
         self.assertNotIn(serialized_root, json.dumps(body, ensure_ascii=False))
         self.assertNotIn('file://', response.text)
 
+    def ready_tiles(self, client=None, mid='felis'):
+        client = client or self.client
+        for _ in range(300):
+            response = client.get(f'/api/maps/{mid}/tiles')
+            self.assertEqual(response.status_code, 200)
+            meta = response.json()
+            if meta.get('state') != 'preparing':
+                self.assertEqual(meta['state'], 'ready', meta)
+                return meta
+            time.sleep(.01)
+        self.fail('显示准备超时')
+
     def test_tiles_metadata_reports_native_levels(self):
-        response = self.client.get('/api/maps/felis/tiles')
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {
-            'ok': True, 'available': True, 'mid': 'felis', 'revision': str(self.app.state.api.map_revision), 'tile': 256,
-            'min_z': 0, 'max_z': 0, 'ext': 'png', 'world_size': [4096, 4096]})
+        before = self.disk_snapshot()
+        meta = self.ready_tiles()
+        self.assertTrue(meta['available'])
+        self.assertEqual((meta['tile'], meta['min_z'], meta['max_z']), (512, 0, 0))
+        self.assertEqual(meta['world_size'], [4096,4096])
+        self.assertEqual(meta['revision'], str(self.app.state.api.map_revision))
+        self.assertIn('display_revision', meta)
+        self.assertEqual(self.disk_snapshot(), before)  # readonly不改旧256缓存。
 
     def test_tile_response_contains_bytes_type_and_cache_header(self):
-        response = self.client.get('/api/maps/felis/tiles/0/0/0')
+        meta = self.ready_tiles()
+        response = self.client.get('/api/maps/felis/tiles/0/0/0?v='+meta['display_revision'])
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.content, PNG)
-        self.assertEqual(response.headers['content-type'], 'image/png')
+        self.assertTrue(response.content.startswith(b'\xff\xd8'))
+        self.assertEqual(response.headers['content-type'], 'image/jpeg')
         self.assertEqual(response.headers['cache-control'], 'public, max-age=86400')
+        self.assertEqual(self.client.get('/api/maps/felis/tiles/0/0/0?v=stale:0').status_code,404)
 
     def test_missing_tiles_and_unknown_maps_return_404(self):
         for url in ('/api/maps/felis/tiles/0/1/1', '/api/maps/felis/tiles/9/0/0',
-                    '/api/maps/other/tiles/0/0/0', '/api/maps/unknown/tiles/0/0/0'):
+                    '/api/maps/felis/tiles/-1/0/0', '/api/maps/unknown/tiles/0/0/0'):
             with self.subTest(url=url):
                 response = self.client.get(url)
                 self.assertEqual(response.status_code, 404)
@@ -192,7 +211,16 @@ class ServerContracts(unittest.TestCase):
             with self.subTest(mid=mid):
                 response = self.client.get(f'/api/maps/{mid}/tiles')
                 self.assertEqual(response.status_code, 200)
-                self.assertEqual(response.json(), {'ok': True, 'available': False, 'mid': mid, 'revision': str(self.app.state.api.map_revision)})
+                meta = response.json()
+                self.assertTrue(meta['ok'])
+                self.assertEqual(meta['mid'], mid)
+                if mid == 'unknown':
+                    self.assertFalse(meta['available'])
+                    self.assertEqual(meta['state'], 'unavailable')
+                else:
+                    self.assertIn(meta['state'], ('preparing','ready'))
+        # 缺旧cache的合法本地图现在自动准备，而不是永久不可用。
+        self.assertTrue(self.ready_tiles(mid='other')['available'])
 
     def test_writes_require_valid_header_token(self):
         before = self.disk_snapshot()
@@ -773,7 +801,8 @@ class ServerContracts(unittest.TestCase):
 
     def test_map_replace_bypasses_stale_tiles_and_thumbnail(self):
         client, _app, _runtime = self.open_client(readonly=False)
-        self.assertTrue(client.get('/api/maps/felis/tiles').json()['available'])
+        old_tiles = self.ready_tiles(client)
+        self.assertTrue(old_tiles['available'])
         old_image = client.get('/api/maps/felis/image').content
         cache = self.root / 'cache/map_tiles/felis/meta.json'
         old_cache = cache.read_bytes()
@@ -784,7 +813,9 @@ class ServerContracts(unittest.TestCase):
         result = client.post('/api/maps/import', headers=HEADERS,
                              json={'files': files, 'preview': False, 'replace': True, 'revision': preview['plan_revision']}).json()
         self.assertTrue(result['ok'], result)
-        self.assertFalse(client.get('/api/maps/felis/tiles').json()['available'])
+        new_tiles = self.ready_tiles(client)
+        self.assertNotEqual(new_tiles['fingerprint'], old_tiles['fingerprint'])
+        self.assertEqual(client.get('/api/maps/felis/tiles/0/0/0?v='+old_tiles['display_revision']).status_code,404)
         self.assertNotEqual(client.get('/api/maps/felis/image').content, old_image)
         self.assertEqual(cache.read_bytes(), old_cache)
 
@@ -1096,12 +1127,62 @@ class ServerContracts(unittest.TestCase):
         self.assertNotIn(str(self.root), response.json()['detail'])
         self.assertEqual(self.disk_snapshot(), before)
 
+    def test_takeoff_confirmation_atomic_persistence_and_schema(self):
+        client, app, _ = self.open_client(readonly=False)
+        config = app.state.api._meta_task.config
+        with patch.object(config, 'save', wraps=config.save) as save:
+            response = client.post('/api/config/takeoff/confirm', headers=HEADERS, json={'mode': '长按空格'})
+        self.assertEqual(response.status_code, 200)
+        result = response.json()
+        self.assertTrue(result['ok'])
+        self.assertFalse(result['readonly'])
+        self.assertEqual(result['mode'], '长按空格')
+        self.assertIs(result['confirmed'], True)
+        save.assert_called_once_with()
+        values = {item['key']: item['value'] for category in result['schema']['categories'] for item in category['items']}
+        self.assertEqual(values['起飞方式'], '长按空格')
+        self.assertIs(values['_起飞方式已确认'], True)
+        saved = json.loads(Path(config.file_path).read_text(encoding='utf-8'))
+        self.assertEqual(saved['起飞方式'], '长按空格')
+        self.assertIs(saved['_起飞方式已确认'], True)
+        self.assertEqual(self.config_values(self.open_client(readonly=False)[0]), values)
+
+    def test_takeoff_confirmation_readonly_and_failures_do_not_partially_write(self):
+        before = self.disk_snapshot()
+        result = self.client.post('/api/config/takeoff/confirm', headers=HEADERS, json={'mode': '长按空格'}).json()
+        self.assertTrue(result['ok'])
+        self.assertTrue(result['readonly'])
+        self.assertEqual(self.config_values()['起飞方式'], '长按空格')
+        self.assertIs(self.config_values()['_起飞方式已确认'], True)
+        self.assertEqual(self.disk_snapshot(), before)
+        client, app, runtime = self.open_client(readonly=False)
+        config = app.state.api._meta_task.config
+        with patch.object(config, 'save', side_effect=OSError('合成写盘失败')):
+            result = client.post('/api/config/takeoff/confirm', headers=HEADERS, json={'mode': '长按空格'}).json()
+        self.assertFalse(result['ok'])
+        self.assertEqual(config['起飞方式'], '双击空格')
+        self.assertIs(config['_起飞方式已确认'], False)
+        self.assertEqual(self.disk_snapshot(), before)
+        self.assertEqual(client.post('/api/config/takeoff/confirm', json={'mode': '长按空格'}).status_code, 401)
+        for mode in (None, True, 1, {}, '未知方式', ''):
+            response = client.post('/api/config/takeoff/confirm', headers=HEADERS, json={'mode': mode})
+            self.assertTrue(response.status_code == 422 or response.json()['ok'] is False)
+        for flag in ('enabled', 'running', 'paused', 'preparing'):
+            with patch.object(runtime, 'snapshot', return_value={flag: True}):
+                self.assertFalse(client.post('/api/config/takeoff/confirm', headers=HEADERS,
+                                            json={'mode': '长按空格'}).json()['ok'])
+        with patch.object(app.state.api, '_task', return_value=None):
+            self.assertFalse(client.post('/api/config/takeoff/confirm', headers=HEADERS,
+                                        json={'mode': '长按空格'}).json()['ok'])
+        self.assertEqual(self.disk_snapshot(), before)
+
     def test_appearance_defaults_and_readonly_updates_never_write_disk(self):
         before = self.disk_snapshot()
         response = self.client.get('/api/appearance')
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()['readonly'])
-        self.assertEqual(response.json()['settings']['theme'], 'dark')
+        self.assertEqual(response.json()['settings']['theme'], 'light')
+        self.assertEqual(response.json()['settings']['palette'], 'sprout')
         patch_value = {'theme': 'auto', 'palette': 'neutral', 'reduced_motion': True}
         response = self.client.post('/api/appearance', headers=HEADERS, json=patch_value)
         self.assertEqual(response.status_code, 200)

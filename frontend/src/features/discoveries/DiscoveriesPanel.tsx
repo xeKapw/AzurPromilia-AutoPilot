@@ -17,7 +17,7 @@ import { useRefreshCycle } from '@/lib/useRefreshCycle'
 import { DiscoveryEvidence } from './DiscoveryEvidence'
 import { TrialDiscoverySection } from './TrialDiscoverySection'
 import { FixedEggCatalogSection } from './FixedEggCatalogSection'
-import { classificationLabel, discoveryKey, discoveryStateLabel, evidenceRecords, excludedEvidence, isCatalogAssociated, type EvidenceTarget } from './evidence'
+import { classificationLabel, discoveryKey, discoveryLocationSummary, discoveryStateLabel, evidenceRecords, excludedEvidence, type EvidenceTarget } from './evidence'
 
 const stamp = (value: number | null) =>
   value == null ? '时间未知' : new Date(value * 1000).toLocaleString('zh-CN', { hour12: false })
@@ -25,7 +25,8 @@ const coordinates = (item: Discovery, kind: 'sightings' | 'eggs') =>
   located(item)
     ? `${item.position[0].toFixed(1)}, ${item.position[1].toFixed(1)}`
     : kind === 'sightings' && item.player_pose && Array.isArray(item.player_pose) && item.player_pose.length === 2
-      ? `感知区域 · (~${item.player_pose[0].toFixed(0)}, ${item.player_pose[1].toFixed(0)})`
+      && item.player_pose.every((value) => typeof value === 'number' && Number.isFinite(value))
+      ? `观测时玩家位置 · (~${item.player_pose[0].toFixed(0)}, ${item.player_pose[1].toFixed(0)})，非目标坐标`
       : '仅感知 · 未定位'
 
 export function DiscoveriesPanel() {
@@ -226,6 +227,8 @@ export function DiscoveriesPanel() {
           {displayed.map(({ item, kind }) => {
             const key = `${kind}:${item.group_id ?? item.ref}`
             const fresh = kind === 'sightings' && isFresh(item, refreshCycle)
+            const locationSummary = discoveryLocationSummary(item,
+              evidenceRecords(kind === 'eggs' ? eggs.data : sightings.data, kind, mid))
             return (
               <button
                 key={key}
@@ -274,8 +277,8 @@ export function DiscoveriesPanel() {
                     {item.coordinate_status === 'boss_suspect_spawn' && '；坐标取旁边的刷新点，非实测'}
                   </span>
                 )}
-                {isCatalogAssociated(item) && (
-                  <span className="mt-1 block text-[11px] text-muted-foreground">目录关联推测，坐标来自固定站点目录；非实测</span>
+                {locationSummary && (
+                  <span className="mt-1 block text-[11px] leading-relaxed text-muted-foreground">{locationSummary}</span>
                 )}
                 <span className="mt-2 flex items-center gap-2 font-mono text-xs text-muted-foreground tabular-nums">
                   <MapPin className="size-3" />

@@ -207,9 +207,6 @@ export function patrolStartState(context: PatrolStartContext, ownWrites: Record<
   const optimizationProblem = (() => {
     for (const { module, variant } of optimizationModules) {
       if (!variant) return `导航模块「${module.label}」的当前变体未知，请在实验性选项中明确选择`
-      if ((module.id === 'icon_tracking' || module.id === 'site_binding') &&
-          variant.value !== 'legacy' && perceptionMode !== PERCEPTION_EXISTING)
-        return '连续识别/站点绑定仅支持标准识别；请切换识别方式，或将这两个实验模块切回旧模式后再开始'
       if (variant.available === false || variant.runtime_available === false)
         return `导航模块「${module.label}」不可用：${variant.unavailable_reason || '当前变体尚未支持或缺少本地资源'}；请在实验性选项中调整`
     }

@@ -100,7 +100,8 @@ class AARuntimeTests(unittest.TestCase):
         frozen=deepcopy(aa.report['experiments'])
         self.assertEqual(frozen,aa.auto_report['experiments'])
         self.assertEqual(frozen['registry_version'],experiments.VERSION)
-        self.assertEqual(len(frozen['modules']),10)
+        self.assertEqual(len(frozen['modules']),11)
+        self.assertEqual(next(m for m in frozen['modules'] if m['module_id']=='scale_retry')['effective'], 'off')
         self.assertEqual(aa.experiment_selection,experiments.selection({}))
         self.assertIn('report=async',aa.auto_report['implementation'])
         task.config[experiments.HOLD_KEY]='legacy'

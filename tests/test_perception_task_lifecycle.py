@@ -422,11 +422,13 @@ class PerceptionTaskLifecycleTests(unittest.TestCase):
         self.assertEqual([processor.closed for processor in self.processors], [1, 1])
         self.assertIsNone(self.task._perception_trial)
 
-    def test_prepare_initialization_and_identity_change_failures_leave_no_provider(self):
+    def test_prepare_initialization_degrades_but_identity_change_remains_fail_closed(self):
         self.processor_hook = lambda processor: setattr(processor, 'ready', False)
-        with self.assertRaises(NavigationError):
-            self.prepare()
-        self.assertEqual(self.processors[-1].closed, 1)
+        session = self.prepare()
+        self.assertIsNotNone(session)
+        self.assertTrue(any('CNN 未加载' in str(call) for call in self.task.info_set.call_args_list))
+        self.assertTrue(self.task._close_perception_trial())
+        self.provider_factory.reset_mock()
         self.processor_hook = None
         self.resolver.side_effect = [selection_snapshot(), {**selection_snapshot(), 'fingerprint': 'changed-during-load'}]
         with self.assertRaises(NavigationError):
@@ -436,17 +438,16 @@ class PerceptionTaskLifecycleTests(unittest.TestCase):
         self.assertIsNone(self.task._perception_trial)
         self.assertFalse(self.task._perception_preparing)
 
-    def test_prepare_cleanup_error_does_not_replace_primary_initialization_failure(self):
+    def test_degraded_initialization_keeps_close_failure_visible(self):
         def fail(processor):
             processor.ready = False
             processor.close_error = RuntimeError('secondary-close-failure')
         self.processor_hook = fail
-        with self.assertRaises(NavigationError) as raised:
-            self.prepare()
-        self.assertIn('fake-initialization-failure', str(raised.exception))
-        self.assertNotIn('secondary-close-failure', str(raised.exception))
+        self.assertIsNotNone(self.prepare())
+        self.assertFalse(self.task._close_perception_trial())
         self.assertEqual(self.processors[0].closed, 1)
-        self.provider_factory.assert_not_called()
+        self.assertIsNotNone(self.task._perception_trial)
+        self.assertIn('secondary-close-failure', str(self.task._first_report))
         self.assertFalse(self.task._perception_preparing)
 
     def test_trial_missing_pose_never_uses_current_estimate_and_preserves_source_registration(self):

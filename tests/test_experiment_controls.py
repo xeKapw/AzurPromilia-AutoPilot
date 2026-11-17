@@ -32,7 +32,7 @@ class ExperimentApiTests(unittest.TestCase):
         self.api._meta_ready.set()
         self.api._vd=Mock(return_value=SimpleNamespace())
 
-    def test_schema_has_catalog_and_task_has_79_defaults_without_runtime_imports(self):
+    def test_schema_has_catalog_and_task_has_81_defaults_without_runtime_imports(self):
         original=builtins.__import__
         def guarded(name,*args,**kwargs):
             self.assertFalse(name.startswith(('cv2','openvino','src.autopilot.aa_shadow','src.perception.icons')))
@@ -42,23 +42,22 @@ class ExperimentApiTests(unittest.TestCase):
         self.assertEqual(schema['experiments']['version'],registry.VERSION)
         shell=next(m for m in schema['experiments']['modules'] if m['id']=='shell_shadow')
         self.assertFalse(next(v for v in shell['variants'] if v['value']=='local')['runtime_available'])
-        self.assertEqual(len([item for cat in schema['categories'] for item in cat['items']]),12)
+        self.assertEqual(len([item for cat in schema['categories'] for item in cat['items']]),13)
         from src.tasks.onetime.special_kibo_scan_task import SpecialKiboScanTask
         task=SpecialKiboScanTask(metadata_only=True,data_root=self.root,ui_icons=False)
-        self.assertEqual(len(task.default_config),80)
+        self.assertEqual(len(task.default_config),81)
         for key,value in registry.DEFAULTS.items():
             self.assertEqual(task.default_config[key],value)
 
-    def test_core_icon_modules_require_existing_recognition_only_for_aa(self):
+    def test_core_icon_modules_accept_fused_and_shadow_modes_only_for_aa(self):
         for key, value in ((registry.ICON_TRACKING_KEY, 'tracked'), (registry.SITE_BINDING_KEY, 'catalog')):
-            config = {**self.task.config, key: value, MODE_KEY: SHADOW}
-            with self.assertRaisesRegex(ValueError, '仅支持现有识别'):
-                self.api._experiment_start_identity(config)
-            config[MODE_KEY] = EXISTING
-            self.assertIsNotNone(self.api._experiment_start_identity(config))
+            for mode in (EXISTING, SHADOW, 'eggtrial'):
+                config = {**self.task.config, key: value, MODE_KEY: mode}
+                self.assertIsNotNone(self.api._experiment_start_identity(config))
             config[SCHEME_CONFIG_KEY] = SCHEME_DEFAULT
-            config[MODE_KEY] = SHADOW
             self.assertIsNone(self.api._experiment_start_identity(config))
+        with self.assertRaises(ValueError):
+            self.api._experiment_start_identity({**self.task.config, registry.ICON_TRACKING_KEY: 'invalid'})
 
     def test_exact_values_reset_and_all_runtime_locks(self):
         before=deepcopy(self.task.config)

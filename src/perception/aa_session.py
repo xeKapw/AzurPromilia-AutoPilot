@@ -332,14 +332,83 @@ class AATrialSession(EggTrialSession):
     def _view(self, journal):
         view = copy(journal)
         view.report = _ReportDraft(journal.report, self._report_lock)
+        # 连续跟踪器、binder、pending中的record引用必须在同一deepcopy图内隔离。
+        runtime = journal._shared_runtime
+        with runtime.lock:
+            with runtime.source_lock:
+                shared = {key: value for key, value in vars(runtime).items()
+                          if key not in ('lock', 'source_lock')}
+                names = ('eggs', '_egg_pending_evidence', '_egg_notified_ids', '_pending',
+                         '_unnotified_ids', '_track_snapshots', '_boss_suspect_hits', '_tracker')
+                payload = dict(shared=shared, journal={name: getattr(journal, name) for name in names},
+                               sightings={key: value for key, value in vars(journal.sightings).items() if not callable(value)}
+                                   if journal.sightings is not None else None,
+                               snapshots=dict(vars(journal.snapshots)))
+                cloned = deepcopy(payload)
+                view._transaction_base = (runtime.epoch, runtime.context, deepcopy(runtime.fixes),
+                                          deepcopy(runtime.rejected_fixes),
+                                          deepcopy(getattr(runtime, 'range_results', {})))
+        view._shared_runtime = copy(runtime)
+        vars(view._shared_runtime).update(cloned['shared'])
+        view._shared_runtime.lock = threading.RLock()
+        view._shared_runtime.source_lock = threading.Lock()
+        vars(view).update(cloned['journal'])
+        view.snapshots = copy(journal.snapshots)
+        vars(view.snapshots).update(cloned['snapshots'])
+        if journal.sightings is not None:
+            view.sightings = copy(journal.sightings)
+            vars(view.sightings).update(cloned['sightings'])
         return view
 
-    def _commit_capture(self, journal, view):
+    def _commit_capture(self, journal, view, source=None):
         prepared = view.report.prepared()
-        state = {key: value for key, value in vars(view).items() if key not in ('report', '_clock')}
+        state = {key: value for key, value in vars(view).items()
+                 if key not in ('report', '_clock', '_shared_runtime', '_transaction_base', '_log')}
+        runtime = journal._shared_runtime
         with self._report_lock:
-            vars(journal).update(state)
-            journal.report.update(prepared)
+            with self._cv:
+                with runtime.lock:
+                    epoch, context, fixes, rejected_fixes, ranges = view._transaction_base
+                    if (runtime.epoch != epoch or runtime.context != context or runtime.fixes != fixes
+                            or runtime.rejected_fixes != rejected_fixes
+                            or getattr(runtime, 'range_results', {}) != ranges
+                            or (source is not None and not self._source_valid(source, model=False))):
+                        self._counts['capture_revoked'] += 1
+                        return False
+                    with runtime.source_lock:
+                        # 来源注册/定位投递可以发生在计算期间；保留后来的来源与原始测量。
+                        sources, incoming = runtime.sources, runtime.incoming
+                        vars(runtime).update({key: value for key, value in vars(view._shared_runtime).items()
+                            if key not in ('lock', 'source_lock', 'sources', 'incoming')})
+                        runtime.sources, runtime.incoming = sources, incoming
+                    vars(journal).update(state)
+                    journal.report.update(prepared)
+                    return True
+
+    def _apply_fused(self, journal, result, context):
+        # base.poll使用代理；真正事务提交必须面向原journal。
+        journal = getattr(journal, 'journal', journal)
+        source_context = dict(context['fusion'])
+        icon_epoch = source_context.pop('icon_epoch')
+        job = result.job
+        source = _Source(journal, str(job.frame_id), job.captured_at, job.observation_time,
+            str(job.route_id), job.epoch, str(job.map_id), source_context['force'],
+            job.pose, job.pose_error, job.pose_verified)
+        if not self._valid_job(job, journal) or journal.shared_icon_epoch != icon_epoch:
+            self._counts['fusion_revoked'] += 1
+            return
+        from .egg_trial import fusion_eggs
+        view = self._view(journal)
+        view._clock = _SourceClock(self.clock, source)
+        notifications = []
+        view._log = lambda *args, **kwargs: notifications.append((args, kwargs))
+        eggs = fusion_eggs(result) if view.shared_icon_tracking_enabled else result.confirmed
+        view.capture(job.image, cnn_eggs=eggs if result.status == 'complete' else (),
+            trial_sink=lambda _frame, **row: self._fusion_comparison(result, row), **source_context)
+        if self._commit_capture(journal, view, source):
+            self._counts['fusion_captures'] += 1
+            for args, kwargs in notifications:
+                journal._log(*args, **kwargs)
 
     def _capture(self, source, image):
         if not self._source_valid(source, model=False):
@@ -350,16 +419,25 @@ class AATrialSession(EggTrialSession):
         view._clock = _SourceClock(self.clock, source)
         self._capture_source = source
         started = self.clock.perf_counter()
+        notifications = []
+        view._log = lambda *args, **kwargs: notifications.append((args, kwargs))
         try:
-            def offer(frame, **context):
-                self._offer(view, frame, **context)
-            view.capture(image, force=source.force, pose=source.pose, pose_error=source.pose_error,
-                pose_verified=source.pose_verified, frame_stamp=source.captured_at,
-                frame_id=source.frame_id, run_id=self.run_id, route_id=source.route_id,
-                trial_sink=offer, minimap_eggs_enabled=self.mode != EGG_TRIAL)
+            if self._fusion_enabled(view):
+                self._capture_fused(view, image, frame_id=source.frame_id,
+                    frame_stamp=source.captured_at, route_id=source.route_id,
+                    force=source.force, pose=source.pose, pose_error=source.pose_error,
+                    pose_verified=source.pose_verified)
+            else:
+                def offer(frame, **context):
+                    self._offer(view, frame, **context)
+                view.capture(image, force=source.force, pose=source.pose, pose_error=source.pose_error,
+                    pose_verified=source.pose_verified, frame_stamp=source.captured_at,
+                    frame_id=source.frame_id, run_id=self.run_id, route_id=source.route_id,
+                    trial_sink=offer, minimap_eggs_enabled=self.mode != EGG_TRIAL or self._disabled)
+            if self._commit_capture(source.journal, view, source):
+                for args, kwargs in notifications:
+                    source.journal._log(*args, **kwargs)
         finally:
-            # 进行中的旧识别仍可保留其原来源；模型资格独立由冻结 token 控制。
-            self._commit_capture(source.journal, view)
             self._capture_source = None
             self._events.append(dict(event='aa_capture', frame_id=source.frame_id, epoch=source.epoch,
                 legacy_capture_ms=(self.clock.perf_counter()-started)*1000))
@@ -371,30 +449,19 @@ class AATrialSession(EggTrialSession):
             return 0
         # 复用原 record_eggs（含 Boss 审查、来源证明及定位）；仅隔离它会修改的内存。
         view = self._view(journal)
-        view.eggs = deepcopy(journal.eggs)
-        view._egg_pending_evidence = list(journal._egg_pending_evidence)
-        view._egg_notified_ids = set(journal._egg_notified_ids)
-        view.snapshots = copy(journal.snapshots)
-        for name in ('per_reason', '_last_key', '_pending'):
-            setattr(view.snapshots, name, copy(getattr(journal.snapshots, name)))
         notifications = []
         view._log = lambda *args, **kwargs: notifications.append((args, kwargs))
         applied = view.record_eggs(detections, frame, **context)
-        prepared = view.report.prepared()
-        fields = ('eggs', '_egg_pending_evidence', '_egg_notified_ids', '_egg_notify_last',
-                  '_egg_dirty', 'snapshots')
-        # 全项目锁序：report_lock -> cv；reset/capture 只用 cv，等 owner 时不占 report_lock。
-        with self._report_lock:
-            with self._cv:
-                if not self._valid_job(job, journal):
-                    self._counts['record_revoked'] += 1
-                    return 0
-                for name in fields:
-                    setattr(journal, name, getattr(view, name))
-                journal.report.update(prepared)
-                self._events.append(dict(event='aa_record', frame_id=job.frame_id, epoch=job.epoch,
-                    world=bool(context.get('world')), applied=applied,
-                    source_to_record_ms=(self.clock.perf_counter()-job.captured_at)*1000))
+        # 在隔离view上序列化不可变快照，避免扩大提交锁；撤销的job不能发布此结果。
+        view._publish_live_snapshot()
+        source = _Source(journal, str(job.frame_id), job.captured_at, job.observation_time,
+            str(job.route_id), job.epoch, str(job.map_id), True, job.pose, job.pose_error, job.pose_verified)
+        if not self._valid_job(job, journal) or not self._commit_capture(journal, view, source):
+            self._counts['record_revoked'] += 1
+            return 0
+        self._events.append(dict(event='aa_record', frame_id=job.frame_id, epoch=job.epoch,
+            world=bool(context.get('world')), applied=applied,
+            source_to_record_ms=(self.clock.perf_counter()-job.captured_at)*1000))
         for args, kwargs in notifications:
             journal._log(*args, **kwargs)
         return applied
@@ -405,7 +472,7 @@ class AATrialSession(EggTrialSession):
             failed = self._disabled or status.get('disabled', False)
             self._diag_cache = dict(mode=self.mode, model_ref=self.snapshot['model_ref'],
                 fingerprint=self.snapshot['fingerprint'], model=self.snapshot['model_identity'],
-                policy=self.snapshot['policy'], status='unavailable' if failed else 'closed' if self._closed else 'active',
+                policy=self.snapshot['policy'], status='degraded' if failed else 'closed' if self._closed else 'active',
                 reason=self._error or status.get('reason'), counts=dict(self._counts), provider=status,
                 discovery_degraded=bool(failed and self.mode == EGG_TRIAL), accuracy=None,
                 scope='同帧差异，不代表新增候选都正确', scheduler='aa-owner',

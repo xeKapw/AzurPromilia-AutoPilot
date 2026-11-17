@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import FrozenInstanceError, replace
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import threading
@@ -226,6 +227,43 @@ class AASessionTests(unittest.TestCase):
         self.assertEqual(event['aa_compute_to_take_ms'], 4.)
         self.assertEqual(self.session.POLL_SECONDS, .02)
 
+    def test_model_record_publishes_detached_snapshot_without_next_capture_or_io(self):
+        self.assertTrue(self.capture())
+        self.assertTrue(self.provider.submitted.wait(.5))
+        self.settled()
+        before = self.journal.live_snapshot
+        self.assertIsNotNone(before)
+        self.assertEqual(before.eggs, ())
+        published_on = []
+        publish = DiscoveryJournal._publish_live_snapshot
+        def observed_publish(journal):
+            published_on.append(threading.get_ident())
+            return publish(journal)
+        with patch.object(DiscoveryJournal, '_publish_live_snapshot', observed_publish), \
+                patch.object(DiscoveryJournal, 'flush', side_effect=AssertionError('不能新增刷盘')):
+            self.provider.publish(self.result())
+            self.assertTrue(self.provider.taken.wait(.5))
+            self.settled(predicate=lambda: len(self.journal.eggs) == 1)
+        current = self.journal.live_snapshot
+        self.assertIsNot(current, before)
+        self.assertEqual((current.run_id, current.route_id, current.map_id), ('run-test', 'route-a', 'map-a'))
+        self.assertEqual(current.eggs_total, 1)
+        self.assertEqual(current.eggs[0][0], 0)
+        encoded = current.eggs[0][1]
+        decoded = json.loads(encoded)
+        self.assertEqual(decoded['id'], self.journal.eggs[0]['id'])
+        self.assertEqual(self.journal.report['live_discovery_snapshot']['eggs'], 1)
+        self.assertEqual(before.eggs, ())
+        self.journal.eggs[0]['snapshot_test_mutation'] = True
+        self.assertEqual(current.eggs[0][1], encoded)
+        self.assertNotIn('snapshot_test_mutation', json.loads(encoded))
+        with self.assertRaises(FrozenInstanceError):
+            current.eggs_total = 9
+        self.assertTrue(published_on)
+        self.assertEqual(set(published_on), {self.session._owner.ident})
+        self.assertEqual(self.detectors['detect_special_minimap'].call_count, 1)
+        self.assertEqual(list(self.root.rglob('*')), [])
+
     def test_real_provider_waits_for_worker_idle_and_no_next_legacy_until_consumed(self):
         processor = SimpleNamespace(ready=True, policy=dict(POLICY),
             _diag=SimpleNamespace(note=Mock()),
@@ -434,25 +472,33 @@ class AASessionTests(unittest.TestCase):
         self.settled(predicate=lambda: len(self.provider.resets) == 1)
 
     def test_final_commit_rechecks_cancel_and_source_age_after_record_preparation(self):
-        original = DiscoveryJournal.record_eggs
+        original = DiscoveryJournal._publish_live_snapshot
         entered, release = threading.Event(), threading.Event()
         self.releases.append(release)
-        def slow_record(journal, *args, **kwargs):
-            result = original(journal, *args, **kwargs)
+        def slow_publish(journal):
+            original(journal)
             entered.set()
             self.assertTrue(release.wait(2.))
-            return result
         self.assertTrue(self.capture())
         self.assertTrue(self.provider.submitted.wait(.5))
-        with patch.object(DiscoveryJournal, 'record_eggs', slow_record):
+        self.settled()
+        before = self.journal.live_snapshot
+        summary = deepcopy(self.journal.report['live_discovery_snapshot'])
+        with patch.object(DiscoveryJournal, '_publish_live_snapshot', slow_publish):
             self.provider.publish(self.result())
             self.assertTrue(entered.wait(.5))
+            self.assertTrue(self.session._report_lock.acquire(timeout=.02))
+            self.session._report_lock.release()
             self.assertEqual(self.journal.eggs, [])
+            self.assertIs(self.journal.live_snapshot, before)
             self.session.reset('route-a', reason='cancel')
             self.clock.now += .8
             release.set()
             self.settled(predicate=lambda: self.session._counts['record_revoked'] == 1)
         self.assertEqual(self.journal.eggs, [])
+        self.assertIs(self.journal.live_snapshot, before)
+        self.assertEqual(before.eggs, ())
+        self.assertEqual(self.journal.report['live_discovery_snapshot'], summary)
         self.journal._log.assert_not_called()
 
     def test_freshness_rechecked_after_comparison_and_world_detection(self):
@@ -639,7 +685,7 @@ class AASessionTests(unittest.TestCase):
         self.assertEqual(POLICY['max_source_age'], .75)
         self.assertEqual(POLICY['max_events'], 256)
 
-    def test_disabled_drains_model_slot_and_preserves_legacy_special_world_discovery(self):
+    def test_disabled_drains_model_slot_preserves_special_and_keeps_world_detection_paused(self):
         self.assertTrue(self.capture())
         self.assertTrue(self.provider.submitted.wait(.5))
         old = self.result()
@@ -658,12 +704,14 @@ class AASessionTests(unittest.TestCase):
         self.assertEqual(self.detectors['detect_special_minimap'].call_count, 1)
         self.provider.publish(old)
         self.assertTrue(self.provider.taken.wait(.5))
-        self.settled(predicate=lambda: len(self.journal.eggs) == 1)
+        self.settled(predicate=lambda: self.detectors['detect_special_minimap'].call_count == 2)
         self.assertEqual(self.session._counts['disabled_result_dropped'], 1)
         self.assertFalse(self.session.provider.inflight)
         self.assertEqual(len(self.provider.submissions), 1)
-        self.assertEqual([egg['source'] for egg in self.journal.eggs], ['world_marker'])
-        self.assertTrue(self.journal.report['world_marker_confirmed'])
+        self.assertEqual(len(self.journal.eggs), 1)
+        self.assertFalse(self.journal.report.get('world_marker_confirmed', False))
+        self.detectors['detect_world_marker'].assert_not_called()
+        self.detectors['detect_egg_world'].assert_not_called()
         self.assertEqual(self.journal.sightings.observe.call_count, 1)
         self.assertTrue(self.session.diagnostics()['discovery_degraded'])
         self.assertEqual(list(self.root.rglob('*')), [])
@@ -687,6 +735,77 @@ class AASessionTests(unittest.TestCase):
         self.assertFalse(session.flush(self.root/'unconfirmed-summary', .5))
         self.assertFalse((self.root/'unconfirmed-summary').exists())
         self.assertTrue(session.close(.5))
+
+    def test_shared_fusion_has_one_owner_capture_per_source_and_independent_votes(self):
+        self.journal.configure_shared_icon_tracking(True, variant='multitracked')
+        self.detectors['detect_egg_minimap'].return_value = [((164.5, 123.), 80., 50.)]
+        for index in range(2):
+            self.provider.submitted.clear()
+            self.provider.taken.clear()
+            self.assertTrue(self.capture(frame_id=f'shared-{index}'))
+            self.assertTrue(self.provider.submitted.wait(.5))
+            self.settled()
+            self.assertEqual(self.detectors['detect_egg_minimap'].call_count, index)
+            self.provider.publish(self.result())
+            self.assertTrue(self.provider.taken.wait(.5))
+            self.settled(predicate=lambda: self.session._counts['fusion_captures'] == index+1)
+            self.assertEqual(self.detectors['detect_egg_minimap'].call_count, index+1)
+            self.assertEqual(len(self.journal.eggs), int(index > 0))
+            self.clock.now += .4
+
+    def test_transaction_clones_tracker_binder_and_rejects_epoch_changed_during_capture(self):
+        self.journal.configure_shared_icon_tracking(True, variant='multitracked')
+        self.journal._shared_runtime.tracker = SimpleNamespace(reset=Mock())
+        self.journal._shared_runtime.binder = SimpleNamespace(rows=[], reset=Mock())
+        view = self.session._view(self.journal)
+        self.assertIsNot(view._shared_runtime, self.journal._shared_runtime)
+        self.assertIsNot(view._shared_runtime.tracker, self.journal._shared_runtime.tracker)
+        view._shared_runtime.binder.rows.append('private')
+        self.assertEqual(self.journal._shared_runtime.binder.rows, [])
+        self.journal.reset_shared_icon_tracking('test')
+        view.eggs.append({'id': 'revoked'})
+        self.assertFalse(self.session._commit_capture(self.journal, view))
+        self.assertEqual(self.journal.eggs, [])
+
+    def test_transaction_preserves_late_world_range_results_without_overwriting(self):
+        from collections import OrderedDict
+        self.journal._shared_runtime.range_results = OrderedDict()
+        view = self.session._view(self.journal)
+        self.journal._shared_runtime.range_results[100.] = ('immutable-reading',)
+        self.assertFalse(self.session._commit_capture(self.journal, view))
+        self.assertEqual(self.journal._shared_runtime.range_results[100.], ('immutable-reading',))
+
+    def test_shared_capture_transaction_revoked_if_route_resets_while_rules_running(self):
+        self.journal.configure_shared_icon_tracking(True, variant='multitracked')
+        entered, release = self.block('detect_egg_minimap', [((164.5, 123.), 80., 50.)])
+        self.assertTrue(self.capture())
+        self.assertTrue(self.provider.submitted.wait(.5))
+        self.provider.publish(self.result())
+        self.assertTrue(entered.wait(.5))
+        self.session.reset('route-b', after=self.clock.now, reason='test-reset')
+        release.set()
+        self.settled(predicate=lambda: not self.session.provider.inflight)
+        self.assertIsNone(self.journal._shared_runtime.tracker)
+        self.assertEqual(self.journal.eggs, [])
+        self.assertNotIn('recognition_timing', self.journal.report)
+        self.assertGreaterEqual(self.session._counts['capture_revoked'], 1)
+
+    def test_shared_provider_loses_result_without_leaving_fusion_pending_forever(self):
+        self.journal.configure_shared_icon_tracking(True, variant='multitracked')
+        self.detectors['detect_egg_minimap'].return_value = [((164.5, 123.), 80., 50.)]
+        self.assertTrue(self.capture())
+        self.assertTrue(self.provider.submitted.wait(.5))
+        with self.provider.lock:
+            self.provider.job = None
+            self.provider.idle = True
+        self.session.poll(self.journal)
+        self.settled(predicate=lambda: not self.session.provider.inflight)
+        self.assertFalse(self.session._offered_context)
+        self.assertEqual(self.detectors['detect_egg_minimap'].call_count, 1)
+        self.clock.now += .4
+        self.provider.submitted.clear()
+        self.assertTrue(self.capture(frame_id='next'))
+        self.assertTrue(self.provider.submitted.wait(.5))
 
     def test_wrong_context_and_existing_mode_are_rejected(self):
         with self.assertRaises(ValueError):

@@ -22,8 +22,8 @@ def command_api(runtime):
     api._task = Mock(return_value=task)
     api._current_config = Mock(return_value=task.config)
     api._resolve_task_map = Mock(return_value=('map-id', None))
-    api._exploration_preference = Mock(return_value={'choice': 'low'})
-    api.map_exploration = Mock(return_value={'ok': True, 'preference': {'choice': 'low'}})
+    api._exploration_preference = Mock(side_effect=AssertionError('启动不读取探索偏好'))
+    api.map_exploration = Mock(side_effect=AssertionError('启动不调用探索接口'))
     api.gates = Mock(return_value={'rows': [{'ok': True, 'text': '替身检查通过'}]})
     return api
 
@@ -248,26 +248,36 @@ class CancellationTests(unittest.TestCase):
             dispatch = factory.call_args.kwargs['target']
             self.runtime.panic_stop('替身热键')
             dispatch()
+        self.api._current_config.assert_not_called()
         self.api.map_exploration.assert_not_called()
         self.runtime._run_action.assert_not_called()
 
-    def test_external_panic_during_host_map_preparation_prevents_api_start(self):
+    def test_external_panic_during_hud_config_read_prevents_api_start(self):
         entered, release = threading.Event(), threading.Event()
+        config = self.host.config
+        reads = 0
 
-        def preference(_mid):
-            entered.set()
-            release.wait(3)
-            return {'ok': True, 'preference': {'choice': 'low'}}
+        def read():
+            nonlocal reads
+            result = config()
+            reads += 1
+            # 首次读取来自取消 guard；第二次是启动流程自己的读取。
+            if reads == 2:
+                entered.set()
+                release.wait(3)
+            return result
 
-        self.api.map_exploration.side_effect = preference
-        try:
-            self.host.queue_start()
-            self.assertTrue(entered.wait(1))
-            self.runtime.panic_stop('替身热键')
-        finally:
-            release.set()
-            self.host._workers['start'].join(2)
+        with patch.object(self.host, 'config', side_effect=read):
+            try:
+                self.host.queue_start()
+                self.assertTrue(entered.wait(1))
+                self.runtime.panic_stop('替身热键')
+            finally:
+                release.set()
+                self.host._workers['start'].join(2)
         self.assertFalse(self.host._workers['start'].is_alive())
+        self.api._current_config.assert_not_called()
+        self.api.map_exploration.assert_not_called()
         self.runtime._run_action.assert_not_called()
         self.runtime.task.validate_detection_assets.assert_not_called()
 
@@ -339,7 +349,6 @@ class CancellationTests(unittest.TestCase):
 
     def test_paused_start_preserves_resume_path_and_existing_asset_resolution_checks(self):
         self.runtime.task.enabled = self.runtime.task.paused = True
-        self.api._exploration_preference.return_value = None
         self.assertTrue(self.api.command('start')['ok'])
         self.drain()
         self.runtime.runner.resume.assert_called_once_with()
@@ -348,7 +357,7 @@ class CancellationTests(unittest.TestCase):
         self.runtime.task._patrol_validate_scheme.assert_not_called()
         self.api._exploration_preference.assert_not_called()
 
-    def test_existing_start_gates_still_reject_assets_resolution_exploration_and_scheme(self):
+    def test_existing_start_gates_still_reject_assets_resolution_map_window_and_scheme(self):
         task = self.runtime.task
         for validator in (task.validate_detection_assets, task.validate_patrol_resolution,
                           task._patrol_validate_scheme):
@@ -357,15 +366,23 @@ class CancellationTests(unittest.TestCase):
                 self.assertIn('原门控拒绝', self.api.command('start')['error'])
                 self.runtime._run_action.assert_not_called()
                 validator.side_effect = None
-        self.api._exploration_preference.return_value = None
-        self.assertTrue(self.api.command('start')['requires_exploration'])
-        self.api._exploration_preference.return_value = {'choice': 'high'}
+        with patch.object(self.api, '_resolve_task_map', side_effect=ValueError('任务地图不可用')) as resolve:
+            self.assertIn('任务地图不可用', self.api.command('start')['error'])
+            resolve.assert_called_once_with(task.config['地图'])
         self.api.gates.return_value = {'rows': [{'ok': False, 'text': '窗口门控拒绝'}]}
         self.assertIn('窗口门控拒绝', self.api.command('start')['error'])
         self.runtime._run_action.assert_not_called()
 
+    def test_hud_first_start_without_preference_reaches_real_api_and_engine_queue(self):
+        self.assertTrue(self.host.start_patrol()['ok'])
+        self.api._resolve_task_map.assert_called_once_with('测试地图')
+        self.api.map_exploration.assert_not_called()
+        self.api._exploration_preference.assert_not_called()
+        self.assertEqual([name for name, _ in self.actions], ['启动'])
+        self.drain()
+        self.runtime.runner.start.assert_called_once_with()
+
     def test_takeoff_setup_gate_accepts_confirmation_and_bypasses_simulation(self):
-        self.api._exploration_preference.return_value = {'choice': 'high'}
         self.api.gates.return_value = {'rows': [{'ok': True, 'text': '门控通过'}]}
         # 未确认 → requires_takeoff_setup；确认后放行。
         self.runtime.task.config.pop('_起飞方式已确认', None)

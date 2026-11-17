@@ -70,6 +70,57 @@ class EggTrialSession:
         if status.get('disabled'):
             self._disable(status.get('reason') or '模型工作器不可用')
 
+    def _fusion_enabled(self, journal):
+        return self.mode == EGG_TRIAL and (journal.shared_icon_tracking_enabled or journal.site_binding_enabled)
+
+    def _capture_fused(self, journal, frame, *, frame_id, frame_stamp, route_id,
+                       force=False, pose=None, pose_error=0., pose_verified=False):
+        """先收模型再让同一原帧只经过一次规则/共享跟踪；失败显式降级规则。"""
+        source = dict(force=force, pose=pose, pose_error=pose_error, pose_verified=pose_verified,
+            frame_stamp=frame_stamp, frame_id=str(frame_id), run_id=self.run_id,
+            route_id=self.route_id, icon_epoch=journal.shared_icon_epoch)
+        try:
+            self._offer(journal, frame, frame_id=frame_id, captured_at=frame_stamp,
+                observation_time=self.clock.time()-max(0., self.clock.perf_counter()-frame_stamp),
+                pose=pose, pose_error=pose_error, pose_verified=pose_verified,
+                run_id=self.run_id, route_id=route_id, legacy_eggs=())
+        except Exception as exc:
+            self._disable(f'CNN 提交失败，降级规则识别：{exc}')
+        context = self._offered_context.get(str(frame_id))
+        if context is not None:
+            from .egg_trial import _copy_frame
+            context['fusion'] = source
+            context['epoch'] = self.epoch
+            context['image'] = frame if not frame.flags.writeable else _copy_frame(frame)
+            return
+        # 不可用/忙/推理拒绝不变成导航异常，也不把未加载模型标成启用。
+        source.pop('icon_epoch')
+        journal.capture(frame, **source)
+        self._counts['fusion_rules_only'] += 1
+
+    @staticmethod
+    def _fusion_comparison(result, context):
+        from .egg_trial import _comparison
+        centers = tuple(tuple(egg[0] if isinstance(egg, (tuple, list)) else egg.center)
+                        for egg in context['legacy_eggs'])
+        # 规则运行后才有同帧旧候选；不能把提交时空列表当作“模型新增”。
+        result.comparison.update(_comparison(centers, result.candidates,
+            POLICY['association_radius_px'], complete=result.status == 'complete'))
+
+    def _apply_fused(self, journal, result, context):
+        source = dict(context['fusion'])
+        icon_epoch = source.pop('icon_epoch')
+        if not self._valid_job(result.job, journal) or journal.shared_icon_epoch != icon_epoch:
+            self._counts['fusion_revoked'] += 1
+            return
+        from .egg_trial import fusion_eggs
+        eggs = fusion_eggs(result) if journal.shared_icon_tracking_enabled else result.confirmed
+        journal.capture(result.job.image, cnn_eggs=eggs if result.status == 'complete' else (),
+                        trial_sink=lambda _frame, **row: self._fusion_comparison(result, row), **source)
+        self._counts['fusion_captures'] += 1
+        if result.status != 'complete':
+            self._counts['fusion_rules_only'] += 1
+
     def capture(self, journal, frame, *, frame_id, frame_stamp, route_id,
                 force=False, pose=None, pose_error=0., pose_verified=False):
         with self._lock:
@@ -78,6 +129,13 @@ class EggTrialSession:
                 self.reset(route, after=frame_stamp-.000001 if frame_stamp is not None else None,
                            reason='route_changed')
             self.poll(journal)
+            if self._fusion_enabled(journal):
+                self._capture_fused(journal, frame, frame_id=frame_id, frame_stamp=frame_stamp,
+                    route_id=route_id, force=force, pose=pose, pose_error=pose_error,
+                    pose_verified=pose_verified)
+                self.poll(journal)
+                journal.report['perception_trial'] = self.diagnostics(full=False)
+                return
             def offer(image, **context):
                 try:
                     self._offer(journal, image, **context)
@@ -87,7 +145,7 @@ class EggTrialSession:
             journal.capture(frame, force=force, pose=pose, pose_error=pose_error,
                 pose_verified=pose_verified, frame_stamp=frame_stamp, frame_id=frame_id,
                 run_id=self.run_id, route_id=route_id, trial_sink=offer,
-                minimap_eggs_enabled=self.mode != EGG_TRIAL)
+                minimap_eggs_enabled=self.mode != EGG_TRIAL or self._disabled)
             self.poll(journal)
             journal.report['perception_trial'] = self.diagnostics(full=False)
 
@@ -99,6 +157,22 @@ class EggTrialSession:
         except (TypeError, ValueError, AttributeError):
             return False
 
+    def _fallback_fused(self, journal):
+        from types import SimpleNamespace
+        from .egg_trial import TrialResult
+        for identity, context in tuple(self._offered_context.items()):
+            if 'fusion' not in context:
+                continue
+            source = context['fusion']
+            job = SimpleNamespace(image=context['image'], frame_id=identity,
+                captured_at=source['frame_stamp'], observation_time=self.clock.time()-max(0.,
+                self.clock.perf_counter()-source['frame_stamp']), run_id=self.run_id,
+                route_id=source['route_id'], map_id=str(journal.map_id), epoch=context['epoch'],
+                pose=source['pose'], pose_error=source['pose_error'], pose_verified=source['pose_verified'])
+            self._offered_context.pop(identity, None)
+            self._apply_fused(journal, TrialResult(job, status='error', reason='model_unavailable'), context)
+            self._counts['fusion_rules_only'] += 1
+
     def poll(self, journal):
         if self._closed or self._disabled or self.route_id is None:
             return
@@ -107,10 +181,14 @@ class EggTrialSession:
             if result is None:
                 status = self.provider.snapshot(full=False)
                 if status.get('disabled'):
+                    self._fallback_fused(journal)
                     self._disable(status.get('reason') or '试验模型不可用')
+                elif not status.get('inflight', True):
+                    self._fallback_fused(journal)
                 return
             job = result.job
             if not self._valid_job(job, journal):
+                self._offered_context.pop(str(job.frame_id), None)
                 self._counts['stale_or_wrong_context'] += 1
                 return
             context = self._offered_context.pop(str(job.frame_id), {})
@@ -118,6 +196,8 @@ class EggTrialSession:
             self._offered_context = {key: value for key, value in self._offered_context.items()
                                      if key == str(job.frame_id)}
             self._counts['consumed'] += 1
+            if 'fusion' in context:
+                self._apply_fused(journal, result, context)
             comparison = deepcopy(result.comparison)
             row = dict(event='comparison', frame_id=job.frame_id, captured_at=job.captured_at,
                 observation_time=job.observation_time, route_id=job.route_id, map_id=job.map_id, epoch=job.epoch,
@@ -131,7 +211,7 @@ class EggTrialSession:
                 self._counts['incomplete'] += 1
                 if result.status == 'error':
                     self._disable(result.reason or '试验识别失败')
-            elif self.mode == EGG_TRIAL:
+            elif self.mode == EGG_TRIAL and 'fusion' not in context:
                 if not self._valid_job(job, journal):
                     self._counts['stale_before_record'] += 1
                     return
@@ -169,7 +249,8 @@ class EggTrialSession:
                            evidence_crop=[34, 13, 220, 220])
             self._events.append(row)
         except Exception as exc:
-            # 实验异常不能变为导航异常；试用不会暗自恢复旧小地图蛋。
+            # 增强异常不能变为导航异常；模型状态明确降级后允许规则继续。
+            self._fallback_fused(journal)
             self._disable(f'领取试验识别失败：{exc}')
 
     def diagnostics(self, *, full=True):
@@ -182,7 +263,7 @@ class EggTrialSession:
             failed = self._disabled or status.get('disabled', False)
             result = dict(mode=self.mode, model_ref=self.snapshot['model_ref'],
                           fingerprint=self.snapshot['fingerprint'], model=self.snapshot['model_identity'],
-                          policy=self.snapshot['policy'], status='unavailable' if failed else 'closed' if self._closed else 'active',
+                          policy=self.snapshot['policy'], status='degraded' if failed else 'closed' if self._closed else 'active',
                           reason=self._error or status.get('reason'), counts=dict(self._counts),
                           provider=status, discovery_degraded=bool(failed and self.mode == EGG_TRIAL),
                           accuracy=None, scope='同帧差异，不代表新增候选都正确')

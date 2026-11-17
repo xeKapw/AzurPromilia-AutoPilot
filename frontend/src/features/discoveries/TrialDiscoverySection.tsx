@@ -81,6 +81,7 @@ export function TrialDiscoverySection({ mid, runs, onVisit }: {
             {query.data?.runs.map((run) => (
               <div key={run.run_id} className="border-t pt-3">
                 <p className="break-all text-xs font-medium">{run.mode === 'shadow' ? '同帧对照' : run.mode === 'eggtrial' ? '蛋模型试用' : '未知试验方式'} · {run.run_id}</p>
+                {run.status === 'degraded' && <p className="mt-1 text-xs text-warning">CNN 未加载或推理失败，已降级规则识别；本轮不代表模型正常启用。</p>}
                 <p className="mt-1 break-all text-[11px] text-muted-foreground"
                   title={`模型 ${run.model?.model_id ?? '未记录'} · ${run.model?.version ?? '未记录'} · 清单 ${run.model?.manifest_sha256 ?? '未记录'}`}>
                   策略 {run.policy_version ?? '未记录'}

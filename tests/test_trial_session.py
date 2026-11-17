@@ -164,7 +164,7 @@ class TrialSessionTests(unittest.TestCase):
             timings={'complete': status == 'complete', 'total_ms': 3.}, status=status, reason=reason)
         return self.provider.result
 
-    def test_shadow_preserves_exact_legacy_records_specials_and_world_without_formal_new(self):
+    def test_shadow_preserves_legacy_records_specials_and_paused_world_without_formal_new(self):
         baseline = self.new_journal('baseline')
         self.session = EggTrialSession(snapshot(SHADOW), self.provider, run_id='run-test', clock=self.clock)
         special = SimpleNamespace(center=(104.5, 123.), mode='clear', edge_clamped=False)
@@ -179,12 +179,15 @@ class TrialSessionTests(unittest.TestCase):
         self.session.poll(self.journal)
         self.assertEqual(self.journal.eggs, baseline.eggs)
         self.assertEqual(self.journal._log.call_args_list, baseline._log.call_args_list)
-        self.assertEqual(len(self.journal.eggs), 2)
+        self.assertEqual(len(self.journal.eggs), 1)
+        self.assertEqual([record['source'] for record in self.journal.eggs], ['minimap'])
         self.assertTrue(all('recognition' not in egg for egg in self.journal.eggs))
         self.assertEqual(self.journal.report['candidate_tracks'], baseline.report['candidate_tracks'])
-        self.assertEqual(self.journal.report['world_marker_confirmed'], baseline.report['world_marker_confirmed'])
+        self.assertFalse(self.journal.report.get('world_marker_confirmed', False))
+        self.assertFalse(baseline.report.get('world_marker_confirmed', False))
         self.assertEqual(self.journal.sightings.observe.call_count, baseline.sightings.observe.call_count)
-        self.assertEqual(self.patches['detect_egg_world'].call_count, 2)
+        self.patches['detect_world_marker'].assert_not_called()
+        self.patches['detect_egg_world'].assert_not_called()
         self.assertEqual(self.session.diagnostics()['counts'].get('applied_confirmed', 0), 0)
         self.assertEqual(list(self.root.rglob('*')), [])
 
@@ -288,15 +291,20 @@ class TrialSessionTests(unittest.TestCase):
         self.patches['detect_egg_world'].assert_called_once()
         self.assertEqual(self.journal.eggs, [])
 
-    def test_unavailable_trial_keeps_world_trigger_but_never_falls_back_to_old_minimap(self):
+    def test_unavailable_trial_explicitly_degrades_to_rules_without_world_detection(self):
         self.provider.disabled, self.provider.reason = True, 'fake_inference_failed'
+        self.patches['detect_special_minimap'].return_value = [
+            SimpleNamespace(center=(104.5, 123.), mode='clear', edge_clamped=False)]
         self.patches['detect_egg_minimap'].return_value = [((164.5, 123.), 80., 50.)]
         self.patches['detect_egg_world'].return_value = [((800., 500.), 90., 40.)]
         self.capture()
-        self.assertEqual([record['source'] for record in self.journal.eggs], ['world_marker'])
+        self.assertEqual(len(self.journal.eggs), 1)
+        self.assertEqual(self.journal.sightings.observe.call_count, 1)
+        self.patches['detect_world_marker'].assert_not_called()
+        self.patches['detect_egg_world'].assert_not_called()
         self.assertEqual(self.provider.submissions, [])
         diagnostic = self.session.diagnostics()
-        self.assertEqual(diagnostic['status'], 'unavailable')
+        self.assertEqual(diagnostic['status'], 'degraded')
         self.assertTrue(diagnostic['discovery_degraded'])
         self.assertIn('fake_inference_failed', diagnostic['reason'])
 
@@ -309,7 +317,7 @@ class TrialSessionTests(unittest.TestCase):
                 session = EggTrialSession(snapshot(), provider, run_id='run-test', clock=self.clock)
                 session.capture(journal, self.frame, frame_id='source', frame_stamp=100.,
                                 route_id='route-a', force=True)
-                self.assertEqual(session.diagnostics()['status'], 'unavailable')
+                self.assertEqual(session.diagnostics()['status'], 'degraded')
                 self.assertIn('primary-'+failure, session.diagnostics()['reason'])
                 self.assertEqual(journal.eggs, [])
 
@@ -481,6 +489,76 @@ class TrialSessionTests(unittest.TestCase):
         self.assertEqual(self.journal.report['egg_boss_checks']['suspect'], 1)
         self.assertEqual(self.journal.eggs[0]['boss_coordinate_check']['reason'], 'egg_shell_conflicts_with_boss_site')
         self.journal._log.assert_not_called()
+
+    def test_shared_fusion_consumes_original_frame_once_and_same_source_is_one_vote(self):
+        self.journal.configure_shared_icon_tracking(True, variant='multitracked')
+        self.patches['detect_egg_minimap'].return_value = [((164.5, 123.), 80., 50.)]
+        for index in range(2):
+            self.capture(frame_id=f'fused-{index}')
+            self.assertEqual(self.journal.report.get('recognition_timing', {}).get('frames', 0), index)
+            self.publish()
+            self.session.poll(self.journal)
+            self.assertEqual(self.journal.report['recognition_timing']['frames'], index+1)
+            if index == 0:
+                self.assertEqual(self.journal.eggs, [], '规则+CNN同源不能形成两票')
+            self.clock.now += .4
+        self.assertEqual(len(self.journal.eggs), 1)
+        evidence = self.journal.eggs[0]['shared_icon_tracking']
+        self.assertEqual(len({hit['frame_id'] for hit in evidence['source_history']}), 2)
+        self.assertEqual(self.session.diagnostics()['counts']['fusion_captures'], 2)
+
+    def test_shared_shadow_cnn_never_changes_formal_tracker_or_records(self):
+        self.journal.configure_shared_icon_tracking(True, variant='multitracked')
+        self.session = EggTrialSession(snapshot(SHADOW), self.provider, run_id='run-test', clock=self.clock)
+        baseline = self.new_journal('shadow-shared-baseline')
+        baseline.configure_shared_icon_tracking(True, variant='multitracked')
+        for index in range(2):
+            baseline.capture(self.frame, frame_id=f'shadow-{index}', frame_stamp=self.clock.now,
+                run_id='run-test', route_id='route-a', force=True, pose=(10., 20.),
+                pose_error=1., pose_verified=True)
+            self.capture(frame_id=f'shadow-{index}')
+            self.publish()
+            self.session.poll(self.journal)
+            self.assertEqual(self.journal.eggs, baseline.eggs)
+            self.assertEqual(self.journal.report['shared_icon_tracking'], baseline.report['shared_icon_tracking'])
+            self.clock.now += .4
+        self.assertEqual(self.journal.eggs, [])
+
+    def test_shared_cnn_only_shell_candidates_still_need_two_unique_source_frames(self):
+        self.journal.configure_shared_icon_tracking(True, variant='multitracked')
+        for index in range(2):
+            self.capture(frame_id=f'cnn-only-{index}')
+            result = self.publish(confirmed=False)
+            self.provider.result = replace(result, candidates=(dict(center=(164.5, 123.),
+                accepted=True, nms_kept=True, model_positive=True, label='egg', score=.98,
+                structure=dict(shell=True, conflict=None)),))
+            self.session.poll(self.journal)
+            self.assertEqual(len(self.journal.eggs), int(index > 0))
+            self.clock.now += .4
+        self.assertNotIn('recognition', self.journal.eggs[0], '共享类别票不伪装模型独立确认')
+
+    def test_shared_model_failure_is_degraded_and_rules_keep_running(self):
+        self.journal.configure_shared_icon_tracking(True, variant='multitracked')
+        self.patches['detect_egg_minimap'].return_value = [((164.5, 123.), 80., 50.)]
+        self.capture(frame_id='failed-first')
+        self.publish(status='error', reason='inference_failed')
+        self.session.poll(self.journal)
+        self.assertEqual(self.session.diagnostics()['status'], 'degraded')
+        self.assertEqual(self.journal.report['recognition_timing']['frames'], 1)
+        self.clock.now += .4
+        self.capture(frame_id='rules-second')
+        self.assertEqual(len(self.journal.eggs), 1)
+        self.assertTrue(self.session.diagnostics()['discovery_degraded'])
+
+    def test_fusion_converter_rejects_other_icon_and_unknown_without_shell(self):
+        from src.perception.egg_trial import fusion_eggs
+        self.capture()
+        base = self.publish(confirmed=False)
+        for label, shell in (('other_icon', True), ('egg', False)):
+            result = replace(base, candidates=(dict(center=(164.5, 123.), accepted=True,
+                nms_kept=True, model_positive=True, label=label, score=.99,
+                structure=dict(shell=shell, conflict=None)),))
+            self.assertEqual(fusion_eggs(result), ())
 
     def test_shadow_diagnostics_have_bounded_events_and_crop_evidence_only(self):
         self.session = EggTrialSession(snapshot(SHADOW), self.provider, run_id='run-test', clock=self.clock)

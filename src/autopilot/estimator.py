@@ -200,13 +200,17 @@ class PositionFilter:
         self._replay_from(i)
         return True, nis, ""
 
-    def observe_position(self, z, sigma, t, *, gate=True):
+    def observe_position(self, z, sigma, t, *, gate=True, allow_reset=True):
         R = np.eye(2) * float(sigma) ** 2
         ok, nis, reason = self._insert(t, _H_POS, z, R, self.cfg.fix_gate if gate else None)
         if ok:
             self.last_fix_at = max(self.last_fix_at or -math.inf, float(t))
             self._rejected.clear()
             return True, nis, ""
+        if not allow_reset:
+            # bridge 复核候选不可污染普通三一致恢复队列，也不能靠重复拒绝续租预算。
+            self._rejected.clear()
+            return False, nis, reason
         if reason == "gate":
             self._rejected.append((float(t), tuple(z), float(sigma)))
             if self._consistent_rejections():
@@ -421,6 +425,103 @@ class HeadingFilter:
             self._turn_probe = None
 
 
+# ── VO 桥接诊断（不参与控制放行） ──
+
+class _BridgeDiagnostics:
+    """保留绝对锚点预算；包络按最大可能运动累加，不使用融合后收缩的 KF 位置 sigma。
+
+    这是未校准的最坏运动包络，不是经真值验证的误差置信界。来源连续也不等于质量合格。
+    """
+    MAX_VO_GAP = 1.2
+
+    def __init__(self, cfg, t, sigma):
+        self.cfg = cfg
+        self.fix_at = self.t = float(t)
+        self.sigma = float(sigma)
+        self.distance = self.motion_envelope = 0.0
+        self._segments = deque(maxlen=512)
+        self.vo_end = None
+        self.vo_start = None
+        self.vo_break = 'not_observed'
+        self.last_odometry = None
+
+    def advance(self, t, speed0, speed1, velocity_sigma):
+        if t <= self.t:
+            return
+        start = max(self.t, self.fix_at)
+        dt = max(0.0, t - start)
+        distance = max(speed0, speed1) * dt
+        # 即使 VO/KF 自信地报零速，也保留完整速度先验上界；不把键盘积分当位置证据。
+        upper = max(1.6 * self.cfg.speed, speed0, speed1) + 3.0 * velocity_sigma
+        envelope = upper * dt
+        if dt > 0:
+            self._segments.append((start, float(t), distance, envelope))
+        self.distance += distance
+        self.motion_envelope += envelope
+        self.t = float(t)
+
+    def absolute_fix(self, t, sigma):
+        if t <= self.fix_at:
+            return
+        self.fix_at, self.sigma = float(t), float(sigma)
+        self.distance = self.motion_envelope = 0.0
+        if t < self.t and (not self._segments or t < self._segments[0][0]):
+            self.distance = self.motion_envelope = math.inf
+        else:
+            for a, b, distance, envelope in self._segments:
+                fraction = max(0.0, b - max(a, t)) / (b - a)
+                self.distance += distance * fraction
+                self.motion_envelope += envelope * fraction
+
+    def break_continuity(self, reason):
+        self.vo_start = self.vo_end = None
+        self.vo_break = reason
+
+    def odometry(self, reading, fused, nis, reason, now):
+        start, end = getattr(reading, 'source_start', None), getattr(reading, 'source_end', None)
+        valid = (all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+                     for v in (start, end)) and start < end <= now
+                 and math.isclose(end - start, reading.dt, rel_tol=1e-6, abs_tol=1e-6)
+                 and math.isclose((end + start) * .5, reading.captured_at, abs_tol=1e-6)
+                 and end - start <= self.MAX_VO_GAP
+                 and getattr(reading, 'key_id', None) is not None
+                 and getattr(reading, 'frame_id', None) is not None)
+        serialize = getattr(reading, 'to_dict', None)
+        raw = serialize() if callable(serialize) else dict(captured_at=reading.captured_at,
+            accepted=reading.accepted, reason=getattr(reading, 'reason', ''))
+        self.last_odometry = dict(raw, fused=bool(fused),
+            fusion_nis=nis if math.isfinite(nis) else None, fusion_reason=reason,
+            provenance_valid=bool(valid))
+        if not fused or not valid:
+            self.break_continuity(reason or 'missing_or_invalid_provenance')
+            return
+        if self.vo_end is not None and end <= self.vo_end:
+            self.break_continuity('non_increasing_source')
+            return
+        if (self.vo_end is None or end - self.vo_end > self.MAX_VO_GAP
+                or start - self.vo_end > self.MAX_VO_GAP):
+            self.vo_start = start
+        self.vo_end, self.vo_break = end, ''
+
+    def snapshot(self, now):
+        gap = None if self.vo_end is None else max(0.0, now - self.vo_end)
+        age = max(0.0, now - self.fix_at)
+        # state(now) 可以外推；只读快照不能反过来续期/推进预算。
+        extra = max(0.0, now - self.t) * 1.6 * self.cfg.speed
+        envelope = self.motion_envelope + extra
+        drift = self.sigma + envelope
+        return dict(mode='diagnostics_only', control_enabled=False, quality_verified=False,
+            last_trusted_absolute_at=self.fix_at, absolute_age_s=age,
+            distance_since_absolute_m=self.distance / self.cfg.units, distance_is_model_estimate=True,
+            motion_envelope_m=envelope / self.cfg.units, conservative_drift_m=drift / self.cfg.units,
+            drift_model='uncalibrated_full_motion_envelope_not_kf_sigma',
+            vo_source_start=self.vo_start, vo_source_end=self.vo_end, vo_gap_s=gap,
+            vo_continuous=gap is not None and self.vo_end <= now and gap <= self.MAX_VO_GAP,
+            vo_last_reason=self.vo_break, max_vo_gap_s=self.MAX_VO_GAP,
+            within_original_age_limit=age <= 10.0, within_original_drift_limit=drift <= 25.0 * self.cfg.units,
+            independent_camera_evidence=False)
+
+
 # ── 组合 ──
 
 class NavEstimator:
@@ -439,6 +540,8 @@ class NavEstimator:
         self.recent_fixes: deque = deque(maxlen=24)
         self._arrow_heading = self._arrow_at = self._arrow_sigma = None
         self._fix_watermark = None
+        self._bridge = _BridgeDiagnostics(cfg, t, sigma)
+        self._last_fix_fusion = None
         self._camera_course = CameraCourseObserver(cfg.units, cfg.speed)
         self.events: list = []
 
@@ -483,10 +586,27 @@ class NavEstimator:
             return
         self.heading.predict(t)
         vcmd, tau, q = self._segment(t)
+        speed0 = math.hypot(*self.pos.latest.x[2:4])
+        sigma0 = max(float(self.pos.latest.P[2, 2]), float(self.pos.latest.P[3, 3]), 0.0)
         self.pos.advance(t, vcmd, tau, q)
+        speed1 = math.hypot(*self.pos.latest.x[2:4])
+        velocity_sigma = math.sqrt(max(sigma0, float(self.pos.latest.P[2, 2]),
+                                       float(self.pos.latest.P[3, 3]), 0.0))
+        self._bridge.advance(t, speed0, speed1, velocity_sigma)
         self.t = t
 
     # 观测
+    def _diagnose_odometry(self, reading, fused, nis, reason):
+        # 可选 provenance/序列化不能给原融合路径新增异常；不以异常制造可用质量票。
+        try:
+            dt = getattr(reading, 'dt', 0.0)
+            source_now = max(self.t, reading.captured_at + .5 * dt)
+            self._bridge.odometry(reading, fused, nis, reason, source_now)
+        except Exception as exc:  # 诊断附带信息，不改变原 accepted/fused 返回值。
+            self._bridge.break_continuity('diagnostic_error')
+            self._bridge.last_odometry = dict(fused=bool(fused), provenance_valid=False,
+                fusion_reason=reason, diagnostic_error=type(exc).__name__)
+
     def observe_arrow(self, reading, t):
         if reading is None or not reading.accepted:
             return False
@@ -502,7 +622,10 @@ class NavEstimator:
         return ok
 
     def observe_odometry(self, reading):
-        if reading is None or not reading.accepted:
+        if reading is None:
+            return False
+        if not reading.accepted:
+            self._diagnose_odometry(reading, False, math.inf, getattr(reading, 'reason', '') or 'quality_rejected')
             return False
         ok, nis, reason = self.pos.observe_velocity(reading.velocity, max(reading.sigma, 0.4 * self.cfg.units),
                                                     reading.captured_at)
@@ -516,9 +639,10 @@ class NavEstimator:
                     ratio = speed / self.cfg.speed
                     if 0.5 <= ratio <= 1.6:
                         self.speed_gain = min(1.4, max(0.6, self.speed_gain + 0.08 * (ratio - self.speed_gain)))
+        self._diagnose_odometry(reading, ok, nis, reason)
         return ok
 
-    def observe_fix(self, fix, *, source="sift", gate=True):
+    def observe_fix(self, fix, *, source="sift", gate=True, allow_reset=True):
         if fix is None or not fix.accepted or fix.position is None:
             return False
         stamp = fix.captured_at
@@ -527,8 +651,20 @@ class NavEstimator:
             return False
         self._fix_watermark = stamp
         sigma = max(float(fix.sigma), 1.0 * self.cfg.units)
-        ok, nis, reason = self.pos.observe_position(fix.position, sigma, stamp, gate=gate)
+        previous_fix_at = self.pos.last_fix_at
+        if source == 'sift_scale_guarded':
+            allow_reset = False
+        ok, nis, reason = self.pos.observe_position(fix.position, sigma, stamp, gate=gate, allow_reset=allow_reset)
+        self._last_fix_fusion = dict(captured_at=stamp, fused=ok, reason=reason,
+                                    nis=nis if math.isfinite(nis) else None, allow_reset=allow_reset)
         if ok:
+            if source == 'sift_scale_guarded':
+                # 几何备用可修正当前位置，但不独立续绝对锚预算/到点/镜头取证。
+                # 原last_fix_at不可被连续备用候选延长，仍受原10秒安全期限。
+                self.pos.last_fix_at = previous_fix_at
+                return True
+            # 延迟绝对观测只回到其采集时刻；绝不能以消费时刻买回预算。
+            self._bridge.absolute_fix(stamp, sigma)
             if reason == "reset":
                 self.recent_fixes.clear()
                 self._camera_course.reset(self.t, holding=self.heading.holding)
@@ -546,6 +682,8 @@ class NavEstimator:
         self.advance(max(self.t, t))
         self._camera_course.reset(self.t, holding=self.heading.holding)
         self.pos.reset(position, max(float(sigma), 0.5 * self.cfg.units), t)
+        self._bridge.absolute_fix(t, max(float(sigma), 0.5 * self.cfg.units))
+        self._bridge.break_continuity('absolute_anchor')
         self.recent_fixes.clear()
         self._fix_watermark = max(t, self._fix_watermark if self._fix_watermark is not None else t)
         self._arrow_heading = self._arrow_at = self._arrow_sigma = None
@@ -603,6 +741,17 @@ class NavEstimator:
         return True
 
     # 读取
+    def break_odometry_continuity(self, reason='navigation_resume'):
+        """暂停/关键帧重建只断 VO 来源链，不刷新绝对定位预算。"""
+        self._bridge.break_continuity(reason)
+
+    def bridge_quality(self, now=None) -> dict:
+        """单个有界诊断快照；不是 water 分类，也不能被当作导航放行票。"""
+        out = self._bridge.snapshot(self.t if now is None else float(now))
+        out['last_odometry'] = self._bridge.last_odometry
+        out['last_fix_fusion'] = self._last_fix_fusion
+        return out
+
     def state(self, now=None) -> NavState:
         now = self.t if now is None else float(now)
         x, P = self.pos.state_at(now)

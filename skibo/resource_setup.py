@@ -89,9 +89,10 @@ def install_path(relative):
 
 
 class ResourceSetup:
-    def __init__(self, root, resources, *, readonly=True, is_busy=lambda:False):
+    def __init__(self, root, resources, *, readonly=True, is_busy=lambda:False, on_map_installed=None):
         self.root, self.resources = Path(root).resolve(), Path(resources).resolve()
         self.readonly, self.is_busy = readonly, is_busy
+        self.on_map_installed = on_map_installed
         self._lock = threading.RLock()
         self._cancel = threading.Event()
         self._thread = None
@@ -484,6 +485,13 @@ class ResourceSetup:
                 self._state='completed'
                 self._progress['phase']='completed'
                 for package in packages:self._progress['packages'][package['id']]['phase']='completed'
+            if self.on_map_installed:
+                for package in packages:
+                    for entry in package['files']:
+                        if entry.get('kind') == 'tile_recipe':
+                            # 此时全部安装成功；显示准备失败不能回滚有效的原资源。
+                            try:self.on_map_installed(safe_path(self.root,entry['path']),entry,cache.verified)
+                            except (OSError,ValueError):pass
         except InterruptedError:
             with self._lock:self._state,self._error='idle','准备已取消，可重新开始。'
         except Exception as exc:

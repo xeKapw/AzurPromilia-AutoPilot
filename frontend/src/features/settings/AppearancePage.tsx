@@ -37,8 +37,8 @@ export function AppearancePage() {
                 value={settings.theme}
                 onValueChange={(theme) => change({ theme: theme as AppearanceSettings['theme'] })}
                 options={[
-                  { value: 'dark', label: '深色' },
                   { value: 'light', label: '浅色' },
+                  { value: 'dark', label: '深色' },
                   { value: 'auto', label: '跟随系统' },
                 ]}
               />

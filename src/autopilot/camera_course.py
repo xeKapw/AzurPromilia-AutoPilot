@@ -5,6 +5,49 @@ from collections import deque
 from .geometry import angle_diff, bearing, wrap360
 
 
+def aa_stationary_evidence(now, since, arrows, fixes, units, *, diagnostics=None):
+    """AA停键重试准入；各门单独诊断，静止箭头绝不用于offset校正。"""
+    recent = [r for r in arrows if since <= r[0] <= now and now-r[0] <= .6]
+    unique = {f['captured_at']: f for f in fixes if f['source'] == 'sift'
+              and since <= f['captured_at'] <= now and now-f['captured_at'] <= .6}
+    votes = [unique[t] for t in sorted(unique)][-3:]
+    arrow_finite = bool(recent) and all(math.isfinite(v) for row in recent for v in row)
+    fix_finite = bool(votes) and all(math.isfinite(v) for f in votes for v in (*f['position'], f['sigma']))
+    headings = ([recent[-1][1]+angle_diff(row[1], recent[-1][1]) for row in recent]
+                if arrow_finite else [])
+    arrow_spread = max(headings)-min(headings) if headings else None
+    spread = (max(math.dist(a['position'], b['position']) for a in votes for b in votes)
+              if fix_finite else None)
+    arrow_span = recent[-1][0]-recent[0][0] if recent else 0.
+    fix_span = votes[-1]['captured_at']-votes[0]['captured_at'] if votes else 0.
+    gates = dict(arrow_count=len(recent) >= 3, arrow_span=arrow_span >= .2,
+        arrow_fresh=bool(recent) and now-recent[-1][0] <= .3,
+        arrow_finite=arrow_finite,
+        arrow_sigma=arrow_finite and all(0 < r[2] <= CameraCourseObserver.MAX_ARROW_SIGMA for r in recent),
+        arrow_spread=arrow_spread is not None and arrow_spread <= CameraCourseObserver.MAX_ARROW_SPREAD,
+        fix_count=len(votes) >= 3, fix_span=fix_span >= .35,
+        fix_fresh=bool(votes) and now-votes[-1]['captured_at'] <= .3,
+        fix_finite=fix_finite,
+        fix_sigma=fix_finite and all(0 < f['sigma'] <= 3.*units for f in votes),
+        fix_spread=spread is not None and spread <= 2.*units)
+    if diagnostics is not None:
+        diagnostics.update(gates=gates, failed_gates=[k for k, ok in gates.items() if not ok],
+            arrow_count=len(recent), arrow_span_s=arrow_span, arrow_spread_deg=arrow_spread,
+            arrow_sigma_max_deg=max(r[2] for r in recent) if arrow_finite else None,
+            arrow_age_s=now-recent[-1][0] if recent else None,
+            fix_count=len(votes), fix_span_s=fix_span,
+            position_spread_m=None if spread is None else spread/units,
+            fix_sigma_max_m=max(f['sigma'] for f in votes)/units if fix_finite else None,
+            fix_age_s=now-votes[-1]['captured_at'] if votes else None)
+    if not all(gates.values()):
+        return None
+    return dict(arrow_from=recent[0][0], arrow_to=recent[-1][0], arrow_count=len(recent),
+                arrow_spread_deg=arrow_spread,
+                fix_from=votes[0]['captured_at'], fix_to=votes[-1]['captured_at'],
+                fix_count=len(votes), position_spread_m=spread/units,
+                purpose='retry_admission_only_not_camera_truth')
+
+
 class CameraCourseObserver:
     WINDOW = 1.6
     HOLD_SETTLE = .8

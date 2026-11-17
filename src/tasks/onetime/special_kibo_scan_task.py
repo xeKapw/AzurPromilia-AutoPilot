@@ -411,7 +411,7 @@ class SpecialKiboScanTask(BaseGameTask):
             CAMERA_COURSE_CONFIG_KEY: '按稳定飞行航迹纠正镜头方向偏差，不修改已保存的灵敏度。',
             PIVOT_TAP_SCALE_CONFIG_KEY: '历史试验兼容参数，当前巡航不使用。',
             SCHEME_CONFIG_KEY: '推荐导航用于前台镜头＋W，小地图需锁定方向；基准导航保留用于实验，预留及已停用导航不可启动。',
-            PERCEPTION_MODE_KEY: '默认使用现有识别；同帧对照记录差异，蛋模型试用替换蛋候选识别，特殊奇波仍使用现有识别。',
+            PERCEPTION_MODE_KEY: '默认使用现有识别；同帧对照只记录差异。蛋模型试用在AA连续识别中与规则同帧融合，失败明确降级规则；特殊奇波仍使用现有识别。',
             PERCEPTION_MODEL_KEY: '选择已安装的本地蛋识别试用模型；默认留空。',
             LEGACY_SCHEME_CONFIG_KEY: '仅保留历史配置兼容；旧导航已停止支持，请选择推荐导航。',
             MAP_EXPLORATION_CONFIG_KEY: '保存每张地图的探索度和图标掩膜偏好。',
@@ -694,9 +694,10 @@ class SpecialKiboScanTask(BaseGameTask):
             from src.perception.egg_trial import EggTrialProcessor, EggTrialProvider
             from src.perception.trial_session import EggTrialSession
             resource = processor = EggTrialProcessor(snapshot['model_path'], policy=snapshot['policy'])
-            if not processor.initialize():
-                raise NavigationError(f"蛋模型初始化失败：{processor.status.get('reason')}")
-            if processor.status.get('manifest_sha256') != snapshot['model_identity']['manifest_sha256']:
+            initialized = processor.initialize()
+            if not initialized:
+                self.info_set('发现识别', f"CNN 未加载，已降级规则识别：{processor.status.get('reason')}")
+            if initialized and processor.status.get('manifest_sha256') != snapshot['model_identity']['manifest_sha256']:
                 raise NavigationError('已加载模型与冻结的选择不一致，请重新开始')
             check_active()
             self.validate_perception_selection(expected=snapshot['fingerprint'])
@@ -717,7 +718,8 @@ class SpecialKiboScanTask(BaseGameTask):
                 resource = provider = EggTrialProvider(processor, run_id=self._first_out.name)
                 resource = session = EggTrialSession(snapshot, provider, run_id=self._first_out.name)
             diagnostics = session.diagnostics()
-            self.info_set('发现识别', PERCEPTION_LABELS[snapshot['mode']]+' · CPU开发候选')
+            self.info_set('发现识别', (PERCEPTION_LABELS[snapshot['mode']]+' · CPU开发候选')
+                          if initialized else 'CNN 未加载 · 已降级规则识别')
             check_active()  # 构造/诊断完成后、正式挂载前最后复核；迟到结果不能开始试验。
             self._perception_trial = session
             self._perception_close_pending = False
@@ -987,11 +989,6 @@ class SpecialKiboScanTask(BaseGameTask):
                 self._patrol_experiment_selection = experiment_registry.selection(self.config)
             except ValueError as exc:
                 raise NavigationError(str(exc)) from exc
-            if (any(self._patrol_experiment_selection.get(key, 'legacy') != 'legacy'
-                    for key in ('icon_tracking', 'site_binding'))
-                    and self.config.get(PERCEPTION_MODE_KEY, PERCEPTION_EXISTING) != PERCEPTION_EXISTING):
-                raise NavigationError('推荐导航图标时序识别／固定站点绑定仅支持现有识别（existing）；'
-                                      '请选择现有识别，或将这两个模块均切回 legacy；未发送任何移动')
             if mode != PATROL_CONTROL_CAMERA or self.config.get(BACKGROUND_CONFIG_KEY, False) is not False:
                 raise NavigationError('推荐导航首版仅支持前台镜头＋W；小地图须为锁定方向，未发送任何移动')
             if self._patrol_strategy_config()['strategy'] not in (CALIBRATION_STRATEGY_HYBRID, CALIBRATION_STRATEGY_MINIMAP_ONLY):
@@ -5958,16 +5955,11 @@ class SpecialKiboScanTask(BaseGameTask):
                 fixed_catalog=fixed_catalog,
                 map_id=self._patrol_map_id, units_per_meter=self._patrol_units,
                 radius_m=self._patrol_minimap_radius_m, report=report, log=self.log_info, ocr=self.ocr,
+                discover_m=world_map.minimap.discover_m, max_range_m=world_map.minimap.forget_m,
                 show_count=lambda count, path: self.info_set(self.tr("Special icon sightings"), f"{count} | {path}"))
             self._shared_icon_source_context = None
             selected = getattr(self, '_patrol_experiment_selection', None) or {}
             aa = scheme_id(self.config.get(SCHEME_CONFIG_KEY, SCHEME_DEFAULT)) == 'autopilot_aa'
-            core_requested = aa and any(selected.get(key, 'legacy') != 'legacy'
-                                        for key in ('icon_tracking', 'site_binding'))
-            if core_requested and (self.config.get(PERCEPTION_MODE_KEY, PERCEPTION_EXISTING) != PERCEPTION_EXISTING
-                                   or getattr(self, '_perception_trial', None) is not None):
-                raise NavigationError('推荐导航图标时序识别／固定站点绑定仅支持现有识别（existing）且无活动识别试验；'
-                                      '请停止试验后重启，或将这两个模块均切回 legacy')
             icon_variant = selected.get('icon_tracking', 'legacy')
             self._discoveries.configure_shared_icon_tracking(aa and icon_variant != 'legacy', variant=icon_variant)
             binding_variant = selected.get('site_binding', 'legacy')

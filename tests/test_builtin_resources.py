@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from skibo.builtin_resources import ensure_builtin_resources
 
@@ -34,6 +35,32 @@ class BuiltinResourceTests(unittest.TestCase):
         self.assertEqual(ensure_builtin_resources(self.root,self.resources)['copied'],0)
         self.assertFalse((self.root/'configs').exists())
         self.assertFalse((self.root/'assets/map/felis.png').exists())
+
+    def test_same_path_hashes_once_each_launch_without_skipping_verification(self):
+        original = hashlib.sha256
+        with patch('skibo.builtin_resources.hashlib.sha256', wraps=original) as digest:
+            self.assertEqual(ensure_builtin_resources(self.bundle, self.resources)['copied'], 0)
+            self.assertEqual(digest.call_count, 1)
+            self.assertEqual(ensure_builtin_resources(self.bundle, self.resources)['copied'], 0)
+            self.assertEqual(digest.call_count, 2)
+            (self.bundle/self.name).write_bytes(b'X'*10)
+            with self.assertRaisesRegex(ValueError, '校验失败'):
+                ensure_builtin_resources(self.bundle, self.resources)
+            self.assertEqual(digest.call_count, 3)
+
+    def test_distinct_existing_file_still_gets_its_own_hash(self):
+        ensure_builtin_resources(self.root, self.resources)
+        with patch('skibo.builtin_resources.hashlib.sha256', wraps=hashlib.sha256) as digest:
+            ensure_builtin_resources(self.root, self.resources)
+            self.assertEqual(digest.call_count, 2)
+        (self.root/self.name).write_bytes(b'X'*10)
+        with self.assertRaisesRegex(ValueError, '已有不同版本'):
+            ensure_builtin_resources(self.root, self.resources)
+
+    def test_install_reuses_verified_digest(self):
+        with patch('skibo.builtin_resources.hashlib.sha256', wraps=hashlib.sha256) as digest:
+            self.assertEqual(ensure_builtin_resources(self.root, self.resources)['copied'], 1)
+            self.assertEqual(digest.call_count, 1)
 
     def test_conflict_remains_unchanged(self):
         target=self.root/self.name;target.parent.mkdir();target.write_bytes(b'user version')

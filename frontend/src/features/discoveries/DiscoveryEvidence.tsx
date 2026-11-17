@@ -12,6 +12,7 @@ import {
   classificationFields,
   coordinateSource,
   discoveryStateLabel,
+  discoveryLocationReasons,
   evidenceMembers,
   evidenceStamp,
   evidenceValue,
@@ -124,6 +125,11 @@ export function DiscoveryEvidence({
             <p className="mt-3 text-xs text-muted-foreground">{siteAssociation}</p>
           )}
           <Subsection title="成员定位">
+            {!positioned && (
+              <p className="mb-3 text-xs leading-relaxed text-muted-foreground">
+                {discoveryLocationReasons(record).join('；')}
+              </p>
+            )}
             <Fields
               rows={[
                 ['发现状态', discoveryStateLabel(record)],

@@ -35,8 +35,8 @@ def runtime_fixture():
 
 
 def api_fixture():
-    return SimpleNamespace(readonly=False, _resolve_task_map=Mock(return_value=('map-id', object())),
-                           map_exploration=Mock(return_value={'ok': True, 'preference': {'choice': 'low', 'mask': True}}),
+    return SimpleNamespace(readonly=False, _resolve_task_map=Mock(side_effect=AssertionError('HUD 不解析任务地图')),
+                           map_exploration=Mock(side_effect=AssertionError('HUD 不读取或写入探索偏好')),
                            command=Mock(return_value={'ok': True}))
 
 
@@ -382,6 +382,27 @@ class HostTests(unittest.TestCase):
         self.host = HudHost(self.runtime, self.api, hud_factory=self.factory)
         self.addCleanup(self.host.close)
 
+    def block_pre_command_config(self):
+        entered, release = threading.Event(), threading.Event()
+        config = self.host.config
+        worker_reads = 0
+
+        def read():
+            nonlocal worker_reads
+            result = config()
+            if threading.current_thread().name == 'hud-start':
+                worker_reads += 1
+                # 首次读取来自取消 guard；阻塞其后启动流程自己的配置读取。
+                if worker_reads == 2:
+                    entered.set()
+                    release.wait(3)
+            return result
+
+        patcher = patch.object(self.host, 'config', side_effect=read)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return entered, release
+
     def test_mock_unknown_runtime_and_readonly_never_construct_hud(self):
         self.runtime.simulate = True
         self.host.start()
@@ -590,15 +611,8 @@ class HostTests(unittest.TestCase):
                 self.assertTrue(self.host.config()[CONFIG_KEY])
             self.assertTrue(config[CONFIG_KEY])
 
-    def test_disabling_while_preparation_is_blocked_cancels_late_start(self):
-        entered, release = threading.Event(), threading.Event()
-
-        def prepare(_mid):
-            entered.set()
-            release.wait(3)
-            return {'ok': True, 'preference': {'choice': 'high'}}
-
-        self.api.map_exploration.side_effect = prepare
+    def test_disabling_while_pre_command_config_is_blocked_cancels_late_start(self):
+        entered, release = self.block_pre_command_config()
         try:
             self.host.queue_start()
             self.assertTrue(entered.wait(1))
@@ -618,18 +632,24 @@ class HostTests(unittest.TestCase):
         self.runtime.task = None
         self.assertFalse(self.host.config()[CONFIG_KEY])
 
-    def test_unconfirmed_exploration_is_visible_and_never_auto_selected(self):
-        for preference in (None, {'choice': None, 'mask': False}):
-            self.api.map_exploration.return_value = {'ok': True, 'preference': preference}
-            result = self.host.start_patrol()
-            self.assertFalse(result['ok'])
-            self.assertIn('巡航页完成首次探索度确认', self.host.snapshot()['info']['操作提示'])
-        self.api.command.assert_not_called()
-        self.assertEqual(self.api.map_exploration.call_args.args, ('map-id',))
-        self.assertEqual(self.api.map_exploration.call_args.kwargs, {})
-        self.assertNotIn('地图探索偏好', self.runtime.task.config)
+    def test_first_start_without_exploration_calls_only_api_command(self):
+        before = deepcopy(self.runtime.task.config)
+        self.assertTrue(self.host.start_patrol()['ok'])
+        self.api.command.assert_called_once()
+        self.assertEqual(self.api.command.call_args.args, ('start',))
+        self.assertTrue(self.api.command.call_args.kwargs['allowed']())
+        self.api._resolve_task_map.assert_not_called()
+        self.api.map_exploration.assert_not_called()
+        self.assertEqual(self.runtime.task.config, before)
+        self.assertNotIn('操作提示', self.host.snapshot()['info'])
 
-    def test_confirmed_start_only_calls_api_command_and_rejections_are_visible(self):
+    def test_disabled_start_does_not_dispatch_api_command(self):
+        self.runtime.task.config[CONFIG_KEY] = False
+        self.assertFalse(self.host.start_patrol()['ok'])
+        self.api.command.assert_not_called()
+        self.api.map_exploration.assert_not_called()
+
+    def test_start_api_rejection_is_visible_and_success_clears_it(self):
         self.api.command.return_value = {'ok': False, 'error': '前置检查未通过'}
         self.assertFalse(self.host.start_patrol()['ok'])
         self.api.command.assert_called_once()
@@ -749,21 +769,15 @@ class HostTests(unittest.TestCase):
             bound.assert_not_called()
             find.assert_not_called()
 
-    def test_singleflight_start_stop_is_independent_and_cancels_blocked_prepare(self):
-        entered, release = threading.Event(), threading.Event()
+    def test_singleflight_start_stop_is_independent_and_cancels_blocked_config_read(self):
+        entered, release = self.block_pre_command_config()
         stopped, release_stop = threading.Event(), threading.Event()
-
-        def prepare(_mid):
-            entered.set()
-            release.wait(3)
-            return {'ok': True, 'preference': {'choice': 'low'}}
 
         def panic(_source):
             stopped.set()
             release_stop.wait(3)
             return True
 
-        self.api.map_exploration.side_effect = prepare
         self.runtime.panic_stop.side_effect = panic
         try:
             self.assertTrue(self.host.queue_start()['ok'])
@@ -785,7 +799,7 @@ class HostTests(unittest.TestCase):
             release_stop.set()
             for worker in self.host._workers.values():
                 worker.join(2)
-        self.api.map_exploration.assert_called_once()
+        self.api.map_exploration.assert_not_called()
         self.api.command.assert_not_called()
         self.runtime.panic_stop.assert_called_once_with('巡航 HUD')
         self.assertTrue(self.host.close())
@@ -838,15 +852,8 @@ class HostTests(unittest.TestCase):
         self.assertTrue(self.host.close(timeout=0))
         self.api.command.assert_not_called()
 
-    def test_close_while_prepare_is_blocked_revokes_late_start(self):
-        entered, release = threading.Event(), threading.Event()
-
-        def prepare(_mid):
-            entered.set()
-            release.wait(3)
-            return {'ok': True, 'preference': {'choice': 'high'}}
-
-        self.api.map_exploration.side_effect = prepare
+    def test_close_while_pre_command_config_is_blocked_revokes_late_start(self):
+        entered, release = self.block_pre_command_config()
         try:
             self.host.queue_start()
             self.assertTrue(entered.wait(1))

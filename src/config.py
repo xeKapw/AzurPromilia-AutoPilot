@@ -6,7 +6,7 @@
 
 import os
 
-version = "2.0.0"
+version = "0.1.0 alpha"
 
 # 左下角 UID 区域（相对坐标），截图进识别管线前打码
 _UID_REGION = (0.0859, 0.9778, 0.1297, 0.9981)

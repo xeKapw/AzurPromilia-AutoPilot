@@ -31,8 +31,9 @@ class TileIndex:
     """瓦片金字塔索引（纯计算 + 磁盘查询）。"""
 
     def __init__(self, root: Path | str, map_id: str, world_size, max_z: int | None = None,
-                 tile: int = TILE):
+                 tile: int = TILE, directory: Path | None = None):
         self.root = Path(root)
+        self._directory = Path(directory) if directory is not None else None
         self.map_id = str(map_id)
         ws = list(world_size or [8192, 8192])
         self.W = float(ws[0]) if len(ws) > 0 else 8192.0
@@ -56,7 +57,7 @@ class TileIndex:
 
     @property
     def dir(self) -> Path:
-        return self.root / 'cache' / 'map_tiles' / self.map_id
+        return self._directory if self._directory is not None else self.root / 'cache' / 'map_tiles' / self.map_id
 
     @property
     def max_z(self) -> int:
@@ -295,3 +296,116 @@ def build_tiles(source: Path, index: TileIndex, quality: int = 95, fmt: str = 'j
     index.meta_path().write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding='utf-8')
     index._meta = None          # 让后续 index.ext / real_max_z 读到新 meta
     return meta
+
+
+def build_display_tiles(source, index, *, check_cancel, publish, objects=None,
+                        object_root=None, stats=None):
+    """512px有界显示层：本地PNG仅解码一次；完整低层先原子发布。
+
+    下载对象最高层保留原WEBP字节；只解码小对象生成4096中间图，不解码8K PNG。
+    不写旧cache；调用者必须给独立generation directory。
+    """
+    import hashlib
+    import io
+    import shutil
+    import uuid
+    from PIL import Image
+    from skibo.map_download import validated_tile, validate_recipe
+
+    stats = stats if stats is not None else {}
+    source = Path(source)
+    index.dir.mkdir(parents=True, exist_ok=True)
+    image = None
+    top_objects = False
+    width = height = 0
+    try:
+        if objects:
+            seed = None
+            try:
+                from skibo.map_display import checked_path, file_identity
+                entry, proofs = objects
+                validate_recipe(entry, validate_url=lambda url: None, max_bytes=1024**3)
+                recipe = entry['tiles']
+                width, height = recipe['width'], recipe['height']
+                if (width, height, recipe['tile_size']) != (8192, 8192, 512):
+                    raise ValueError('显示对象需8192/512网格')
+                seed = Image.new('RGB', (4096, 4096))
+                top = index.dir / '.4.objects'
+                top.mkdir()
+                for tile in recipe['files']:
+                    check_cancel()
+                    path = checked_path(Path(object_root) / 'resource_setup/objects' / (tile['sha256'] + '.webp'), object_root)
+                    identity = file_identity(path)
+                    if identity[2] != tile['size']:
+                        raise ValueError('显示对象大小变更')
+                    raw = path.read_bytes()
+                    # 同会话下载已hash/decode核验的对象仅核stat；重启/变更必须一次复核。
+                    stats['object_decodes'] = stats.get('object_decodes', 0) + 1
+                    if tuple(proofs.get(tile['sha256'], ())) == identity:
+                        decoded = Image.open(io.BytesIO(raw))
+                        if decoded.size != (512, 512) or decoded.format != 'WEBP':
+                            decoded.close()
+                            raise ValueError('显示对象格式变更')
+                        decoded.load()
+                    else:
+                        decoded = validated_tile(raw, tile, 512)
+                    with decoded:
+                        with decoded.resize((256, 256), Image.Resampling.LANCZOS) as small:
+                            seed.paste(small, (tile['x'] * 256, tile['y'] * 256))
+                    if file_identity(path) != identity:
+                        raise ValueError('显示对象读取中变更')
+                    (top / f"{tile['x']}_{tile['y']}.webp").write_bytes(raw)
+                check_cancel()
+                image, seed = seed, None
+                top_objects = True
+            except (OSError, ValueError, KeyError, TypeError):
+                if seed is not None:
+                    seed.close()
+                shutil.rmtree(index.dir / '.4.objects', ignore_errors=True)
+                stats['object_fallbacks'] = stats.get('object_fallbacks', 0) + 1
+        check_cancel()
+        if image is None:
+            image = Image.open(source)
+            width, height = image.size
+            if not (1 <= width <= 8192 and 1 <= height <= 8192) or getattr(image, 'n_frames', 1) != 1:
+                raise ValueError('显示源尺寸或帧数超限')
+            stats['source_decodes'] = stats.get('source_decodes', 0) + 1
+            image.load()
+        check_cancel()
+        max_z = min(4, max(0, int(math.ceil(math.log2(max(width, height) / 512)))))
+        meta = dict(map_id=index.map_id, world_size=[index.W, index.H], tile=512,
+                    min_z=0, max_z=0, ext='jpg', source=str(source),
+                    source_px=[width, height], top_ext='webp' if top_objects else 'jpg',
+                    source_size=source.stat().st_size, source_mtime=round(source.stat().st_mtime, 3))
+        for z in range(max_z + 1):
+            check_cancel()
+            stage = index.dir / ('.' + str(z) + '.' + uuid.uuid4().hex)
+            if top_objects and z == 4:
+                stage = index.dir / '.4.objects'
+            else:
+                stage.mkdir()
+                n, side = 2**z, 512 * 2**z
+                level = image if image.size == (side, side) else image.resize((side, side), Image.Resampling.LANCZOS)
+                try:
+                    for y in range(n):
+                        check_cancel()
+                        for x in range(n):
+                            with level.crop((x*512, y*512, (x+1)*512, (y+1)*512)) as block:
+                                with block.convert('RGB') as rgb:
+                                    rgb.save(stage / f'{x}_{y}.jpg', 'JPEG', quality=95, subsampling=0)
+                finally:
+                    if level is not image:
+                        level.close()
+            check_cancel()
+            os.replace(stage, index.dir / str(z))
+            meta['max_z'] = z
+            # top_ext仅在真正最高层生效，否则z0会被错误当WEBP读取。
+            current = {**meta, 'top_ext': 'webp' if top_objects and z == 4 else 'jpg'}
+            temporary = index.dir / '.meta.part'
+            temporary.write_text(json.dumps(current, ensure_ascii=False), encoding='utf-8')
+            os.replace(temporary, index.meta_path())
+            publish(current)
+        return meta
+    finally:
+        if image is not None:
+            image.close()

@@ -12,8 +12,8 @@ import type {
   MapUploadFile,
   ConfigSchema,
   ConfigWriteResponse,
-  MapExplorationResponse,
-  MapExplorationWrite,
+  TakeoffMode,
+  TakeoffConfirmResponse,
   AppearanceResponse,
   AppearanceSettings,
   Route,
@@ -119,10 +119,8 @@ export const api = {
   configSchema: () => get<ConfigSchema>('/api/config/schema'),
   configSet: (key: string, value: unknown) => post<ConfigWriteResponse>('/api/config', { key, value }),
   configReset: (key?: string) => post<ConfigWriteResponse>('/api/config/reset', { key: key ?? null }),
+  takeoffConfirm: (mode: TakeoffMode) => post<TakeoffConfirmResponse>('/api/config/takeoff/confirm', { mode }),
 
-  mapExploration: (mid: string) => get<MapExplorationResponse>(`/api/maps/${encodeURIComponent(mid)}/exploration`),
-  mapExplorationSet: (mid: string, value: MapExplorationWrite) =>
-    post<MapExplorationResponse>(`/api/maps/${encodeURIComponent(mid)}/exploration`, value),
   layers: () => get<{ layers: LayerDef[]; rainbow: string[] }>('/api/layers'),
   maps: () => get<{ maps: MapSummary[] }>('/api/maps').then((r) => r.maps),
   geometry: (mid: string, revision = '') =>
@@ -130,6 +128,8 @@ export const api = {
   tiles: (mid: string, revision = '') => get<TilesMeta>(`/api/maps/${mid}/tiles?v=${encodeURIComponent(revision)}`),
   tileUrl: (mid: string, revision = '') => `/api/maps/${mid}/tiles/{z}/{x}/{y}?v=${encodeURIComponent(revision)}`,
   imageUrl: (mid: string, w = 2048, revision = '') => `/api/maps/${mid}/image?w=${w}&v=${encodeURIComponent(revision)}`,
+  imageRegionUrl: (mid: string, w: number, region: number[], revision = '') =>
+    `/api/maps/${encodeURIComponent(mid)}/image?w=${w}&x0=${region[0]}&y0=${region[1]}&x1=${region[2]}&y1=${region[3]}&v=${encodeURIComponent(revision)}`,
   mapManagement: () => get<MapManagement>('/api/maps/manage'),
   mapReload: () => post<MapImportResponse>('/api/maps/reload'),
   mapImport: (files: MapUploadFile[], preview: boolean, replace = false, revision?: string) =>

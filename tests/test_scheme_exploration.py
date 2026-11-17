@@ -135,23 +135,67 @@ class SchemeExplorationContracts(unittest.TestCase):
         self.assertEqual(reloaded[MAP_EXPLORATION_CONFIG_KEY], {'map-a': {'choice': 'low', 'mask': True}})
         self.assertIs(reloaded[MINIMAP_MASK_CONFIG_KEY], True)
 
-    def test_map_switch_restores_saved_manual_mask_without_reapplying_choice(self):
+    def test_first_start_does_not_read_or_write_exploration_or_migrate_mask(self):
+        for mask in (False, True):
+            with self.subTest(mask=mask):
+                dict.__setitem__(self.config, MINIMAP_MASK_CONFIG_KEY, mask)
+                before = copy.deepcopy(dict(self.config))
+                with patch.object(self.runtime, 'start', return_value=True) as start, \
+                        patch.object(self.api, '_exploration_preference') as preference, \
+                        patch.object(self.config, 'save') as save:
+                    self.assertEqual(self.api.command('start'), {'ok': True, 'action': 'start'})
+                    start.assert_called_once_with()
+                    preference.assert_not_called()
+                    save.assert_not_called()
+                self.assertEqual(dict(self.config), before)
+                self.assertFalse((self.root / 'task.json').exists())
+
+    def test_map_switch_defaults_to_unmasked_and_restores_each_saved_mask(self):
         self.assertTrue(self.api.map_exploration('map-a', choice='low')['ok'])
+        self.assertTrue(self.api.config_set('地图', '乙地图')['ok'])
+        self.assertIs(self.config[MINIMAP_MASK_CONFIG_KEY], False)
+        self.assertIsNone(self.api.map_exploration('map-b')['preference'])
+        self.assertTrue(self.api.config_set(MINIMAP_MASK_CONFIG_KEY, True)['ok'])
+        self.assertTrue(self.api.config_set('地图', '甲地图')['ok'])
+        self.assertIs(self.config[MINIMAP_MASK_CONFIG_KEY], True)
+        # 修改甲图掩膜不重套旧答案，也不影响乙图只有掩膜的记录。
         self.assertTrue(self.api.config_set(MINIMAP_MASK_CONFIG_KEY, False)['ok'])
         self.assertEqual(self.api.map_exploration('map-a')['preference'], {'choice': 'low', 'mask': False})
         self.assertTrue(self.api.config_set('地图', '乙地图')['ok'])
-        self.assertTrue(self.api.map_exploration('map-b', choice='low')['ok'])
-        self.assertTrue(self.api.config_set('地图', '甲地图')['ok'])
-        self.assertIs(self.config[MINIMAP_MASK_CONFIG_KEY], False)
-        # 地图显示名改变，仍使用稳定ID偏好。
+        self.assertIs(self.config[MINIMAP_MASK_CONFIG_KEY], True)
+        self.assertEqual(self.api.map_exploration('map-b')['preference'], {'choice': None, 'mask': True})
+        # 改名后按同一稳定 ID 返回甲图，恢复手动保存的关闭状态。
         self.api._viewer.maps['map-a'].name = '甲地图新名'
         self.api._viewer._map_names['map-a'] = ('甲地图', '甲地图新名')
         self.assertTrue(self.api.config_set('地图', 'map-a')['ok'])
         self.assertEqual(self.config['地图'], '甲地图新名')
         self.assertIs(self.config[MINIMAP_MASK_CONFIG_KEY], False)
 
+    def test_legacy_scalar_is_preserved_on_same_map_then_saved_atomically_on_leaving(self):
+        path = self.root / 'task.json'
+        self.config[MINIMAP_MASK_CONFIG_KEY] = True
+        self.assertTrue(self.api.config_set('地图', 'map-a')['ok'])
+        self.assertIs(self.config[MINIMAP_MASK_CONFIG_KEY], True)
+        self.assertEqual(self.config[MAP_EXPLORATION_CONFIG_KEY], {})
+        before = copy.deepcopy(dict(self.config))
+        saved = path.read_bytes()
+        with patch.object(self.config, 'save', side_effect=OSError('模拟保存失败')) as save:
+            self.assertFalse(self.api.config_set('地图', '乙地图')['ok'])
+            save.assert_called_once_with()
+        self.assertEqual(dict(self.config), before)
+        self.assertEqual(path.read_bytes(), saved)
+        with patch.object(self.config, 'save', wraps=self.config.save) as save:
+            self.assertTrue(self.api.config_set('地图', '乙地图')['ok'])
+            save.assert_called_once_with()
+        reloaded = Config(str(path), self.defaults)
+        self.assertEqual(reloaded['地图'], '乙地图')
+        self.assertIs(reloaded[MINIMAP_MASK_CONFIG_KEY], False)
+        self.assertEqual(reloaded[MAP_EXPLORATION_CONFIG_KEY], {'map-a': {'choice': None, 'mask': True}})
+        self.assertTrue(self.api.config_set('地图', '甲地图')['ok'])
+        self.assertIs(self.config[MINIMAP_MASK_CONFIG_KEY], True)
+
     def test_manual_mask_before_answer_is_not_a_confirmed_exploration_choice(self):
-        self.assertTrue(self.api.map_exploration('map-a', mask=False)['ok'])
+        self.assertTrue(self.api.config_set(MINIMAP_MASK_CONFIG_KEY, False)['ok'])
         self.assertEqual(self.api.map_exploration('map-a')['preference'], {'choice': None, 'mask': False})
         result = self.api.map_exploration('map-a', choice='low')
         self.assertEqual(result['preference'], {'choice': 'low', 'mask': True})
@@ -167,25 +211,65 @@ class SchemeExplorationContracts(unittest.TestCase):
         self.assertEqual(dict(self.config), before)
         self.assertFalse((self.root / 'task.json').exists())
 
-    def test_readonly_uses_session_override_without_creating_files(self):
-        self.api.readonly = True
-        before = copy.deepcopy(dict(self.config))
-        self.assertTrue(self.api.map_exploration('map-a', choice='low')['readonly'])
+    def test_mask_reset_updates_only_current_map_and_preserves_existing_choice(self):
+        self.assertTrue(self.api.config_set(MINIMAP_MASK_CONFIG_KEY, True)['ok'])
         self.assertTrue(self.api.config_set('地图', '乙地图')['ok'])
-        self.assertTrue(self.api.map_exploration('map-b', choice='high')['ok'])
+        self.assertTrue(self.api.map_exploration('map-b', choice='low')['ok'])
+        with patch.object(self.config, 'save', wraps=self.config.save) as save:
+            self.assertTrue(self.api.config_reset(MINIMAP_MASK_CONFIG_KEY)['ok'])
+            save.assert_called_once_with()
+        reloaded = Config(str(self.root / 'task.json'), self.defaults)
+        self.assertIs(reloaded[MINIMAP_MASK_CONFIG_KEY], False)
+        self.assertEqual(reloaded[MAP_EXPLORATION_CONFIG_KEY], {
+            'map-a': {'choice': None, 'mask': True}, 'map-b': {'choice': 'low', 'mask': False},
+        })
+        self.assertTrue(self.api.config_set('地图', '甲地图')['ok'])
+        self.assertIs(self.config[MINIMAP_MASK_CONFIG_KEY], True)
+        self.assertTrue(self.api.config_set('地图', '乙地图')['ok'])
+        self.assertIs(self.config[MINIMAP_MASK_CONFIG_KEY], False)
+
+    def test_readonly_map_switch_and_mask_reset_use_only_session_override(self):
+        self.api.readonly = True
+        dict.__setitem__(self.config, MINIMAP_MASK_CONFIG_KEY, True)
+        before = copy.deepcopy(dict(self.config))
+        self.assertTrue(self.api.config_set('地图', '乙地图')['readonly'])
+        self.assertIs(self.current()[MINIMAP_MASK_CONFIG_KEY], False)
+        self.assertIsNone(self.api.map_exploration('map-b')['preference'])
+        self.assertTrue(self.api.config_set(MINIMAP_MASK_CONFIG_KEY, True)['readonly'])
+        self.assertTrue(self.api.config_reset(MINIMAP_MASK_CONFIG_KEY)['ok'])
+        self.assertIs(self.current()[MINIMAP_MASK_CONFIG_KEY], False)
+        self.assertEqual(self.api.map_exploration('map-b')['preference'], {'choice': None, 'mask': False})
         self.assertTrue(self.api.config_set('地图', '甲地图')['ok'])
         self.assertIs(self.current()[MINIMAP_MASK_CONFIG_KEY], True)
+        self.assertEqual(self.api.map_exploration('map-a')['preference'], {'choice': None, 'mask': True})
         self.assertEqual(dict(self.config), before)
         self.assertEqual(list(self.root.iterdir()), [])
 
     def test_active_or_wrong_task_map_rejects_writes(self):
+        dict.__setitem__(self.config, MINIMAP_MASK_CONFIG_KEY, True)
         before = copy.deepcopy(dict(self.config))
         self.assertFalse(self.api.map_exploration('map-b', choice='high')['ok'])
-        for active in ('enabled', 'running', 'paused'):
-            with patch.object(self.runtime, 'snapshot', return_value={active: True}):
+        for active in ('enabled', 'running', 'paused', 'preparing'):
+            with self.subTest(active=active), \
+                    patch.object(self.runtime, 'snapshot', return_value={active: True}), \
+                    patch.object(self.config, 'save') as save:
                 self.assertFalse(self.api.map_exploration('map-a', choice='high')['ok'])
-                self.assertFalse(self.api.config_set(MINIMAP_MASK_CONFIG_KEY, True)['ok'])
+                self.assertFalse(self.api.config_set(MINIMAP_MASK_CONFIG_KEY, False)['ok'])
+                self.assertFalse(self.api.config_reset(MINIMAP_MASK_CONFIG_KEY)['ok'])
+                self.assertFalse(self.api.config_set('地图', '乙地图')['ok'])
+                save.assert_not_called()
         self.assertEqual(dict(self.config), before)
+
+    def test_config_write_rechecks_task_state_inside_lock(self):
+        dict.__setitem__(self.config, MINIMAP_MASK_CONFIG_KEY, True)
+        before = copy.deepcopy(dict(self.config))
+        for key, value in (('地图', '乙地图'), (MINIMAP_MASK_CONFIG_KEY, False)):
+            with self.subTest(key=key), \
+                    patch.object(self.runtime, 'snapshot', side_effect=[{}, {'preparing': True}]), \
+                    patch.object(self.config, 'save') as save:
+                self.assertFalse(self.api.config_set(key, value)['ok'])
+                save.assert_not_called()
+            self.assertEqual(dict(self.config), before)
 
     def test_invalid_choice_mask_and_direct_dictionary_write_are_rejected(self):
         for choice in ('', 'cancel', 'HIGH', 1, True, {}):

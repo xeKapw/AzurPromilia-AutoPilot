@@ -39,7 +39,7 @@ class FrontendUiContracts(unittest.TestCase):
         client=self.client(True)
         maps=client.get('/api/maps').json()['maps']
         self.assertEqual({item['id'] for item in maps},{'island','forest'})
-        self.assertEqual(len(self.values(client)),80)  # 原69项＋10个独立模块选择＋起飞确认标记。
+        self.assertEqual(len(self.values(client)),81)  # 原69项＋11个独立模块选择＋起飞确认标记。
         tap_scale=self.values(client)['B转身点按时长倍率']
         self.assertEqual((tap_scale['type'],tap_scale['default'],tap_scale['value']),('float',1.0,1.0))
         self.assertEqual((tap_scale['min'],tap_scale['max'],tap_scale['step']),(0.6,1.6,0.05))
@@ -152,6 +152,30 @@ class FrontendUiContracts(unittest.TestCase):
         self.assertFalse(disk_changes({},paths,False,rid)[1])
 
 
+    def test_writable_display_generations_allow_only_new_bounded_objects(self):
+        base={'configs/SpecialKiboScanTask.json':(1,1,'fixture'),
+              'special_kibo_outputs/patrol_routes.json':(1,1,'fixture')}
+        prefix='resource_setup/display_generations/'+'a'*24+'/'
+        generation=prefix+'b'*32+'/'
+        files={**base,'resource_setup/':None,'resource_setup/display_generations/':None,
+               prefix:None,prefix+'active.json':(1,1,'fixture'),generation:None,
+               generation+'meta.json':(1,1,'fixture'),generation+'0/':None,
+               generation+'0/0_0.jpg':(1,1,'fixture'),generation+'4/':None,
+               generation+'4/15_15.webp':(1,1,'fixture')}
+        self.assertTrue(disk_changes({},files,False,None)[1])
+        self.assertFalse(disk_changes({},files,True,None)[1])
+        for name in ('resource_setup/foreign.json','cache/map_tiles/a/0/0_0.jpg',
+                     prefix+'../active.json',prefix+'arbitrary.txt',generation+'5/0_0.jpg',
+                     generation+'4/16_0.jpg',generation+'0/1_0.jpg',generation+'4/0_0.png',
+                     generation+'4/00_00.jpg',generation+'4/0_0.jpg/../configs/x.json',
+                     generation.replace('/','\\')+'meta.json'):
+            with self.subTest(name=name):
+                self.assertFalse(disk_changes({}, {**base,name:(1,1,'fixture')},False,None)[1])
+        original=generation+'4/15_15.webp'
+        self.assertFalse(disk_changes({original:(1,1,'old')},files,False,None)[1])
+        self.assertFalse(disk_changes({original:(1,1,'old')},base,False,None)[1])
+        self.assertFalse(disk_changes({'assets/map/original.png':(1,1,'old')},files,False,None)[1])
+
     def test_missing_cli_produces_failed_report_not_empty_success(self):
         output=self.root/'runner/out/case'
         with patch.object(runner,'ROOT',self.root/'runner'), patch.object(runner,'cli_command',side_effect=RuntimeError('无缓存CLI')), \
@@ -208,7 +232,11 @@ class FrontendUiContracts(unittest.TestCase):
         from PIL import Image
         folder=self.root/'pixels';folder.mkdir(exist_ok=True)
         off=Image.new('RGB',(200,200),(20,40,60))
-        off.putpixel((30,30),(40,100,130))
+        coverage_off=off.copy()
+        shade=tuple(round(.75*background+.25*color) for background,color in zip((20,40,60),(46,230,255)))
+        for dx,dy in ((0,0),(-2,0),(2,0),(0,-2),(0,2)):
+            off.putpixel((30+dx,30+dy),shade)
+        coverage_on=off.copy()
         landmarks=[]
         for x,core,rim in [(80,(61,143,224),(120,200,255)),(140,(224,90,90),(255,89,100))]:
             off.putpixel((x,80),core);off.putpixel((x+5,80),(255,255,255));off.putpixel((x+7,80),rim)
@@ -219,9 +247,14 @@ class FrontendUiContracts(unittest.TestCase):
         if scale!=1:
             off=off.resize((200*scale,200*scale),Image.Resampling.NEAREST)
             on=on.resize((200*scale,200*scale),Image.Resampling.NEAREST)
+            coverage_off=coverage_off.resize((200*scale,200*scale),Image.Resampling.NEAREST)
+            coverage_on=coverage_on.resize((200*scale,200*scale),Image.Resampling.NEAREST)
         off.save(folder/'off.png');on.save(folder/'on.png')
+        coverage_off.save(folder/'coverage-off.png');coverage_on.save(folder/'coverage-on.png')
         return {'offImage':str(folder/'off.png'),'onImage':str(folder/'on.png'),'viewport':[200,200],
-            'samples':samples,'covered':[30,30],'bare':[10,10],'landmarks':landmarks,'canvasRatio':scale}
+            'samples':samples,'covered':[30,30],'bare':[10,10],'landmarks':landmarks,'canvasRatio':scale,
+            'coverageOffImage':str(folder/'coverage-off.png'),'coverageOnImage':str(folder/'coverage-on.png'),
+            'coverageColor':[46,230,255],'coverageAlpha':.25}
 
     def test_visible_guide_pixels_and_concentric_symbols_at_two_dprs(self):
         for scale in (1,2):
@@ -236,9 +269,25 @@ class FrontendUiContracts(unittest.TestCase):
         with Image.open(evidence['offImage']) as image:image.save(evidence['onImage'])
         self.assertFalse(verify_guide_images(evidence,self.root)['ok'])
         evidence=self.guide_evidence()
-        with Image.open(evidence['offImage']) as raw:
-            image=raw.convert('RGB');image.putpixel((30,30),(20,40,60));image.save(evidence['offImage'])
+        with Image.open(evidence['coverageOffImage']) as raw:
+            raw.save(evidence['coverageOnImage'])
         self.assertFalse(verify_guide_images(evidence,self.root)['coverage_visible'])
+
+    def test_coverage_same_point_contract_is_theme_independent_and_rejects_global_changes(self):
+        from PIL import Image
+        evidence=self.guide_evidence()
+        for background in ((236,239,241),(20,40,60)):
+            before=Image.new('RGB',(200,200),background)
+            after=before.copy()
+            shade=tuple(round(.75*a+.25*b) for a,b in zip(background,(46,230,255)))
+            for dx,dy in ((0,0),(-2,0),(2,0),(0,-2),(0,2)):
+                after.putpixel((30+dx,30+dy),shade)
+            before.save(evidence['coverageOffImage']);after.save(evidence['coverageOnImage'])
+            self.assertTrue(verify_guide_images(evidence,self.root)['coverage_visible'])
+            after.putpixel((10,10),(0,0,0));after.save(evidence['coverageOnImage'])
+            self.assertFalse(verify_guide_images(evidence,self.root)['coverage_visible'])
+        evidence.pop('coverageOffImage')
+        self.assertFalse(verify_guide_images(evidence,self.root)['ok'])
 
     def test_screenshot_path_outside_artifact_root_is_rejected(self):
         evidence=self.guide_evidence()
@@ -463,9 +512,10 @@ class FrontendUiContracts(unittest.TestCase):
     def test_settings_flow_covers_current_groups_and_session_unlock(self):
         source=browser_source()
         required=inspect.getsource(validate_browser_result)
-        for name in ('使用真实80字段元数据','46项设置外配置仍保留在API schema中',
-                     '普通与实验设置分组无重复遗漏','21项普通设置均可访问',
-                     '实验入口默认隐藏','13项实验与兼容设置解锁后可访问','实验入口可重新关闭'):
+        for name in ('使用含尺度备用的真实81字段元数据','45项设置外配置仍保留在API schema中',
+                     '普通与实验设置分组无重复遗漏','22项普通设置均可访问',
+                     '实验入口默认隐藏','14项实验与兼容设置解锁后可访问','实验入口可重新关闭',
+                     '巡航页没有掩膜开关','普通定位设置直接提供一个默认关闭的掩膜开关'):
             self.assertIn(name,source)
             self.assertIn(name,required)
         self.assertNotIn('使用真实58字段元数据',required)

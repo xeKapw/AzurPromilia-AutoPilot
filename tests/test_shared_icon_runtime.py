@@ -100,7 +100,8 @@ class SharedIconRuntimeTests(unittest.TestCase):
                 source='minimap_sift', uncertainty_units=3., absolute_verified=False, north_up=True))
         self.assertEqual(record['fixed_site_binding'], binding)
         self.assertEqual(record['fixed_site_binding_source'], retained)
-        self.assertEqual(self.journal.report['fixed_site_binding']['diagnostics']['status'], 'bearing_candidates')
+        self.assertEqual(self.journal.report['fixed_site_binding']['diagnostics']['status'], 'catalog_associated')
+        self.assertEqual(record['fixed_site_binding']['reason'], 'two_unique_near_center_frames')
 
     def test_old_fix_does_not_attach_to_new_record_image(self):
         self.source()

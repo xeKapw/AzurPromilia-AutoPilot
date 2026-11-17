@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from dataclasses import dataclass
 import re
 import sys
 import threading
@@ -17,7 +18,16 @@ from .aa_brain import AABrain
 from .recorder import AARecorder
 from . import (SCHEME_AA, SCHEME_CONFIG_KEY, BACKGROUND_CONFIG_KEY, TWO_STAGE_CONFIG_KEY,
                RECOVERY_CONFIG_KEY)
-from .runner import AutopilotPatrolRunner, PHASES
+from .runner import AutopilotPatrolRunner, PHASES, _DiscoveryFixResult
+
+
+@dataclass(frozen=True)
+class _AAReconfirmFix:
+    fix: object
+    cursor: int
+    started: float
+    deadline: float
+    released_since: float
 
 
 class _AAPipeline:
@@ -142,6 +152,13 @@ class AAPatrolRunner(AutopilotPatrolRunner):
         if self._continuous_turn:
             self.brain = AABrain(self.waypoints, self.bcfg, self.gcfg, start_cursor=self.cursor,
                                 departure=departure, now=self.clock.perf_counter())
+            self.auto_report['aa_navigation'] = dict(version='bounded-reconfirm-feedback-v3',
+                pivot_distance_m=AABrain.PIVOT_DISTANCE_M, pivot_max_s=self.bcfg.pivot_max_s,
+                reconfirm_max_s=AABrain.RECONFIRM_MAX_S, recovery_max_s=AABrain.RECOVERY_MAX_S,
+                retry_limit_per_cursor=1, camera_evidence='independent_sift_and_arrow',
+                reconfirm_prior='frozen_stop_origin_local_only', reconfirm_frame_max_age_s=.3,
+                reconfirm_fix_admission='released_epoch_not_kf_speed',
+                reconfirm_diagnostics='separate_timeout_drift_and_evidence_gates')
         if self._shadow_enabled:
             from .aa_shadow import AAShadowWorker
             self._shadow = AAShadowWorker(getattr(self.localizer, 'corridor', None),
@@ -188,8 +205,69 @@ class AAPatrolRunner(AutopilotPatrolRunner):
                         result['screen'] == 'world' and result['flight'] == 'airborne')
         return result
 
+    def _aa_reconfirm(self):
+        brain = getattr(self, 'brain', None)
+        if self._continuous_turn and isinstance(brain, AABrain):
+            return brain._reconfirm
+        return None
+
+    def _fix_prior(self, stamp):
+        recovery = self._aa_reconfirm()
+        if recovery is None:
+            return super()._fix_prior(stamp)
+        # 冻结的是停键前最后位置与原搜索半径，不沿仍带移动速度的KF外推找错地。
+        radius = min(60.*self.units, max(10.*self.units,
+                     3.*recovery['origin_sigma']+6.*self.units))
+        return recovery['origin'], radius
+
+    def _submit_fix(self, frame, stamp, prior, radius, now):
+        recovery = self._aa_reconfirm()
+        if recovery is None:
+            return super()._submit_fix(frame, stamp, prior, radius, now)
+        ready = self.pipeline.fix.take()
+        if ready is not None:
+            self._on_fix(ready)
+        since = recovery['released_since']
+        if (self.brain.phase == 'failed' or since is None
+                or self.act.holding or self.est.heading.holding
+                or not since <= stamp <= now or now-stamp > .3
+                or now >= min(recovery['deadline'], self.brain._recovery_deadline)):
+            return False
+        # 取证不以前一次KF的低速/quiet为前提；否则残余速度只能等新SIFT却永远不提交。
+        # 仍只占原fix线程/原节拍；每个新鲜原帧一次local，无全局补搜或额外重试额度。
+        prior, radius = self._fix_prior(stamp)
+        submitted = self.pipeline.fix.submit(self._aa_reconfirm_fix_job, frame, stamp, prior, radius,
+            self.brain.cursor, recovery['started'], recovery['deadline'], since)
+        if submitted:
+            self._last_fix_submit = now
+        return submitted
+
+    def _aa_reconfirm_fix_job(self, frame, stamp, prior, radius, cursor, started, deadline, since):
+        return _AAReconfirmFix(self._fix_job(frame, stamp, prior, radius),
+                               cursor, started, deadline, since)
+
     def _on_fix(self, fix):
+        if isinstance(fix, _AAReconfirmFix):
+            recovery = self._aa_reconfirm()
+            now = self.clock.perf_counter()
+            raw = fix.fix
+            valid = (recovery is not None and self.brain.phase != 'failed'
+                and self.brain.cursor == fix.cursor and recovery['started'] == fix.started
+                and recovery['released_since'] == fix.released_since
+                and now < min(fix.deadline, self.brain._recovery_deadline)
+                and fix.released_since <= raw.captured_at <= now and now-raw.captured_at <= .6
+                and not self.act.holding and not self.est.heading.holding)
+            self._event(dict(event='aa_pivot_reconfirm_fix', at=now, cursor=fix.cursor,
+                captured_at=raw.captured_at, accepted=raw.accepted, keypoints=raw.keypoints,
+                reason=(raw.reason or ('accepted' if raw.accepted else 'rejected'))
+                       if valid else 'stale_reconfirm_context',
+                prior_policy='frozen_stop_origin_local_only'))
+            if not valid:
+                return False  # 迟到/暂停/旧松键代次结果不得买回预算或进入导航融合。
+            fix = raw
         result = super()._on_fix(fix)
+        if isinstance(fix, _DiscoveryFixResult):
+            return result  # 发现旁路不得进入导航影子、融合定位或终点证据。
         if self._shadow is not None:
             from .localizer import Fix
             raw = fix if isinstance(fix, Fix) else getattr(fix, 'fix', None)
@@ -279,6 +357,7 @@ class AAPatrolRunner(AutopilotPatrolRunner):
     def _guard_check(self, now):
         super()._guard_check(now)
         if (self._continuous_turn and isinstance(self.brain, AABrain) and self.brain.phase in ('align', 'pivot')
+                and self.brain._reconfirm is None
                 and self.act.holding and self.guard.fresh_positive()):
             # 使用同一段连续W的原箭头/SIFT证据，保持既有校正资格与冷却不变。
             self.est.sync_camera_course(self.clock.perf_counter())

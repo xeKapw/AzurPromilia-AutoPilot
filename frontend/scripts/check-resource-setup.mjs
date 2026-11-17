@@ -9,6 +9,7 @@ const output = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
 }).outputText
 let selection = null
+let buildKind = 'frozen'
 const calls = []
 const map = (id, label) => ({ id, label, kind: 'map', required: true, available: true, installed: false,
   size: 1000000, version: 'fixture', source_url: 'https://ap-map.csxylic.com/', license_note: '' })
@@ -25,7 +26,8 @@ const modules = {
   '@/components/ui/checkbox': { Checkbox: 'checkbox' },
   '@/lib/queries': {
     useResourceSetup: () => ({ data, error: null, isFetching: false, refetch: () => calls.push('refresh') }),
-    useHealth: () => ({ data: { build: { kind: 'frozen' } } }),
+    useHealth: () => ({ data: { build: { kind: buildKind } } }),
+    useAppRestart: () => ({ isPending: false, error: null, mutate: () => calls.push('restart') }),
     useResourceSetupStart: () => ({ isPending: false, error: null, mutate: (ids) => calls.push(ids) }),
     useResourceSetupCancel: () => ({ isPending: false, error: null, mutate: () => calls.push('cancel') }),
   },
@@ -92,6 +94,43 @@ data = { ...data, status: 'idle' }
 assert.ok(button(render(), '继续下载'))
 data = { ...data, status: 'completed' }
 assert.match(text(render()), /退出并重新打开软件后使用，不会自动开始巡航/)
+assert.equal(button(render(), '重启软件').props.variant, 'destructive')
+button(render(), '重启软件').props.onClick()
+assert.equal(calls.pop(), 'restart')
+buildKind = 'source'
+assert.equal(button(render(), '重启软件'), undefined)
+buildKind = 'frozen'
 data = { ...data, status: 'idle', checks: [...data.checks, { key: 'templates', available: false }] }
 assert.match(text(render()), /随包文件缺失.*重新解压完整安装包/)
-console.log('地图下载界面通过：仅两图、单图默认选择、写锁/readonly/取消、四阶段进度、重启及随包资源提示。')
+console.log('地图下载界面通过：仅两图、单图默认选择、写锁/readonly/取消、四阶段进度、红色destructive重启及随包资源提示。')
+
+// 实际外观页：仅调整选项顺序，挂载不得覆盖任何已保存的主题/色板。
+const appearanceSource = await readFile(new URL('../src/features/settings/AppearancePage.tsx', import.meta.url), 'utf8')
+const appearanceExports = {}
+let appearance = { theme: 'light', palette: 'sprout', reduced_motion: false }
+const appearanceWrites = []
+const appearanceModules = {
+  'react/jsx-runtime': modules['react/jsx-runtime'],
+  '@/components/ui/segmented': { Segmented: 'segmented' },
+  '@/components/ui/switch': { Switch: 'switch' },
+  '@/lib/queries': {
+    useAppearance: () => ({ data: { settings: appearance }, error: null }),
+    useAppearanceSet: () => ({ mutate: (value) => appearanceWrites.push(value), isPending: false }),
+  },
+}
+vm.runInNewContext(ts.transpileModule(appearanceSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+}).outputText, { exports: appearanceExports, require: (name) => appearanceModules[name] })
+for (const theme of ['light', 'dark', 'auto']) {
+  appearance = { ...appearance, theme, palette: 'neutral' }
+  const page = appearanceExports.AppearancePage()
+  const themeControl = nodes(page).find((node) => node.props?.['aria-label'] === '主题')
+  assert.deepEqual(Array.from(themeControl.props.options, (item) => item.value), ['light', 'dark', 'auto'])
+  assert.equal(themeControl.props.value, theme)
+  assert.equal(nodes(page).find((node) => node.props?.['aria-label'] === '强调色').props.value, 'neutral')
+}
+assert.equal(appearanceWrites.length, 0)
+const uiSource = await readFile(new URL('../src/stores/ui.ts', import.meta.url), 'utf8')
+assert.match(uiSource, /theme: 'light'/)
+assert.match(uiSource, /palette: 'sprout'/)
+console.log('外观默认light+sprout、浅/深/auto顺序、三种已保存主题及neutral偏好挂载零写通过。')

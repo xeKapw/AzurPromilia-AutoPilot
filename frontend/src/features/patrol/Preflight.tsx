@@ -268,7 +268,7 @@ export function ModeSection({
             />
             {perceptionMode === PERCEPTION_EXISTING && <p className="text-xs text-muted-foreground">标准识别无需选择模型。</p>}
             {perceptionMode === PERCEPTION_SHADOW && <p className="text-xs text-warning">同帧对照仅记录差异，发现结果仍使用标准识别。</p>}
-            {perceptionMode === PERCEPTION_EGG_TRIAL && <p className="text-xs text-warning">蛋模型试用仅替换小地图蛋识别，仍须通过多帧与坐标检查；效果待验证。</p>}
+            {perceptionMode === PERCEPTION_EGG_TRIAL && <p className="text-xs text-warning">蛋模型试用只增强蛋识别；AA 连续识别按同一原帧融合规则，不重复计票。模型失败会明确降级规则识别，仍须通过多帧与坐标检查；效果待验证。</p>}
             <p className="text-xs text-muted-foreground">本地模型与文件状态在设置的实验性选项中管理。</p>
           </fieldset>
         </Section>
