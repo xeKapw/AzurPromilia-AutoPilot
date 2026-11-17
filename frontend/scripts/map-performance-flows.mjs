@@ -1,3 +1,4 @@
+import { waitMapDisplay } from './map-display-helpers.mjs'
 /* global window, document, MutationObserver */
 /** G14真实Edge持续负载；合成器跟踪不读取MockRuntime的伪造帧率。 */
 export default async function mapPerformance(page, options) {
@@ -34,7 +35,7 @@ export default async function mapPerformance(page, options) {
     await map.waitFor()
     await page.getByRole('combobox', { name: '地图', exact: true }).click()
     await page.getByRole('option', { name: '验收甲地图', exact: true }).click()
-    await page.locator('img.leaflet-image-layer[src*="/maps/island/image"]').waitFor()
+    await waitMapDisplay(page, 'island')
     const geometry = (await api('/api/maps/island/geometry')).map
     const discoveries = (await api('/api/maps/island/sightings')).data
     const eggs = (await api('/api/maps/island/eggs')).data

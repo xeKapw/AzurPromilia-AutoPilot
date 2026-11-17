@@ -90,9 +90,109 @@ const reasons: Record<string, string> = {
   missing_source_player_pose: '缺少来源位姿',
   coordinate_observation_mismatch: '坐标与来源投影不一致',
   run_review_unconfirmed: '会话复核未确认此记录',
+  awaiting_same_frame_fix: '等待同一原帧的定位结果',
+  missing_or_stale_source: '原帧来源缺失或已过期',
+  bearing_only: '只有方向，缺少可靠距离',
+  world_marker_no_range: '仅世界浮标，缺少可靠距离',
+  multiple_catalog_candidates: '存在多个目录候选，无法唯一关联',
+  multiple_tracks: '存在多个目标候选，无法唯一关联',
+  needs_two_source_frames: '等待另一独立原帧确认',
+  conflicting_source_frames: '不同原帧的候选冲突',
+  candidate_pool_overflow: '候选过多，无法可靠关联',
+  no_catalog_candidate: '没有匹配的目录候选',
+  query_mask_too_small: '遮罩后有效图像不足，无法定位',
+  structural_mask_rejected: '结构遮罩不足以支持定位',
+  mask_rejected: '定位遮罩未通过检查',
+  query_mask_invalid: '定位遮罩无效',
+  query_mask_shape_mismatch: '定位遮罩尺寸不匹配',
+  mask_invalid: '定位遮罩无效',
+  empty_base_mask: '定位遮罩没有有效区域',
+  invalid_pose: '玩家位姿缺失或无效',
+  pose_frame_mismatch: '玩家位姿与观测不属于同一原帧',
+  unsupported_pose_source: '玩家位姿来源不受信任',
+  invalid_pose_verification: '玩家位姿验证证据无效',
+  discontinuous_pose: '玩家位姿不连续，无法可靠关联',
+  absolute_position_uncalibrated: '玩家绝对位置尚未标定',
+  edge_clamped: '图标贴近小地图边缘，只有方向',
+  legacy_mixed_sources: '旧版混合来源不能用于精确定位',
+  two_unique_near_center_frames: '两原帧唯一候选通过目录关联；非目标实测',
+  unique_same_frame_bearing_catalog: '方位目录推测：已知目录中唯一匹配；非实测',
+  multiple_bearing_catalog_candidates: '方位对应多个已知站点，暂不选择其中一个',
 }
 export const gateReason = (value: string | null | undefined) =>
   value ? (Object.hasOwn(reasons, value) ? reasons[value] : `未识别原因（${value}）`) : '未提供'
+/** 只读取成员自身的明确证据；不以观测数、目录候选或导航位姿补出精确点。 */
+export function discoveryLocationReasons(record: Discovery): string[] {
+  if (isCatalogAssociated(record)) return [record.position_provenance?.method === 'same_frame_bearing_catalog'
+    ? '方位目录推测：已知目录中唯一匹配；非实测，也不代表物种确认'
+    : '目录关联推测，坐标来自固定站点目录；非实测']
+  if (record.discovery_state !== 'pending' && record.position_allowed === true
+    && Array.isArray(record.position) && record.position.length === 2 && record.position.every(Number.isFinite)) return []
+  const labels = new Set<string>()
+  const add = (value: unknown) => {
+    if (typeof value === 'string' && value !== 'within_trusted_radius'
+      && value !== 'two_unique_near_center_frames' && Object.hasOwn(reasons, value)) labels.add(reasons[value])
+  }
+  const object = (value: unknown): Record<string, unknown> =>
+    value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+  const gate = (value: unknown) => {
+    const evidence = object(value)
+    if (evidence.eligible !== true) add(evidence.reason)
+  }
+  const binding = (value: unknown) => {
+    const evidence = object(value)
+    // 只看到原始关联成功不等于服务端采用，不能在这里声称已定位。
+    if (evidence.status === 'catalog_associated' || evidence.status === 'associated') return
+    add(evidence.reason)
+    add(evidence.status)
+    const diagnostic = object(evidence.diagnostics)
+    add(diagnostic.reason)
+    add(diagnostic.status)
+    if (evidence.status === 'bearing_candidates') add('bearing_only')
+  }
+  add(record.projection_reason)
+  gate(record.position_gate)
+  gate(record.latest_observation_gate)
+  const raw = object(record.raw_record)
+  const currentDiagnostic = (value: unknown, source: Record<string, unknown>) => {
+    const diagnostic = object(value)
+    return typeof source.frame_id === 'string' && source.frame_id.length > 0
+      && typeof source.capture_timestamp === 'number' && Number.isFinite(source.capture_timestamp)
+      && diagnostic.frame_id === source.frame_id && diagnostic.captured_at === source.capture_timestamp
+      ? diagnostic : null
+  }
+  const diagnostic = currentDiagnostic(raw.fixed_site_binding_diagnostics, raw)
+    ?? currentDiagnostic(record.fixed_site_binding_diagnostics, record)
+  if (diagnostic) binding(diagnostic)
+  else {
+    binding(record.fixed_site_binding)
+    binding(raw.fixed_site_binding)
+  }
+  add(raw.projection_reason)
+  add(raw.coordinate_status)
+  gate(raw.position_gate)
+  gate(raw.latest_observation_gate)
+  binding(raw.fixed_site_association)
+  if (raw.source === 'world_marker') add('world_marker_no_range')
+  if (raw.player_pose_verified === false) add('pose_unverified')
+  if (record.discovery_state === 'pending') labels.add('类别尚待确认；观测记录不等于已确认目标')
+  return labels.size ? [...labels] : ['未提供可核对的定位原因（旧版或缺少字段）；不推断为已定位']
+}
+
+/** 批次仅按ref/map核对到的成员聚合；同一成员同类原因去重，不借代表记录补缺。 */
+export function discoveryLocationSummary(item: Discovery, records: Discovery[]) {
+  if (isCatalogAssociated(item)) return '目录关联推测，坐标来自固定站点目录；非实测'
+  if (item.discovery_state !== 'pending' && item.position_allowed === true
+    && Array.isArray(item.position) && item.position.length === 2 && item.position.every(Number.isFinite)) return null
+  if (!item.members?.length) return discoveryLocationReasons(item).join('；')
+  const counts = new Map<string, number>()
+  for (const member of evidenceMembers(item, records)) {
+    const labels = member.record ? discoveryLocationReasons(member.record) : ['成员证据缺失或重复，无法核对定位原因']
+    for (const label of labels) counts.set(label, (counts.get(label) ?? 0) + 1)
+  }
+  return [...counts].map(([label, count]) => `${label}（${count}条来源）`).join('；')
+}
+
 export const evidenceStamp = (value: number | null | undefined) =>
   typeof value === 'number' && Number.isFinite(value) && !Number.isNaN(new Date(value * 1000).getTime())
     ? new Date(value * 1000).toLocaleString('zh-CN', { hour12: false })

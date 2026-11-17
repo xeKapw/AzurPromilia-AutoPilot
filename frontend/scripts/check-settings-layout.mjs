@@ -23,13 +23,14 @@ async function load(file, modules = {}) {
 
 const visibility = await load('../src/lib/config-visibility.ts')
 const patrol = await load('../src/lib/patrol-state.ts')
+const scaleRetryKey = 'AA尺度定位备用'
 const expectedGroups = {
   flight: ['起飞方式', '飞行速度(单位)', '停键点按S刹车', '刹车点按时长(秒)'],
   camera: ['镜头转向灵敏度(像素/度)', '镜头转向反向', '镜头灵敏度在线标定', '镜头转向死区(度)', '镜头单次转向上限(像素)', '终点允许小地图确认', '镜头弧线过点', 'B实测航迹镜头纠正'],
-  localization: ['大地图校准间隔(秒)', '_特殊巡航校准间隔秒'],
+  localization: [patrol.MINIMAP_MASK_KEY, '大地图校准间隔(秒)', '_特殊巡航校准间隔秒'],
   calibration: ['米↔单位换算', '_速度增益(实测)', '速度采样间隔(秒)', '饱食度采样间隔(秒)', 'TP落地朝向覆盖', '固定镜头标识', '巡航测试按键时长(秒)'],
   safety: ['截图后端', '游戏内巡航HUD', '急停热键', '_全图巡航时长上限(秒)', '失败截图调试'],
-  experimental: ['发现识别模型', '后台运行（实验）', '小地图可信分数', '小地图警戒分数', '小地图watch融合权重', '小地图低分连击上限', '盲推额度倍率', '小地图朝向算法'],
+  experimental: ['发现识别模型', '后台运行（实验）', '小地图可信分数', '小地图警戒分数', '小地图watch融合权重', '小地图低分连击上限', '盲推额度倍率', '小地图朝向算法', scaleRetryKey],
 }
 const expectedTitles = ['飞行与动作', '转向与过点', '定位与恢复', '速度与校准', '安全与诊断', '实验性选项']
 const hiddenKeys = [
@@ -59,7 +60,6 @@ const hiddenKeys = [
   '镜头导航方案',
   '发现识别方式',
   '地图探索偏好',
-  '小地图图标遮挡掩膜',
   'B转身点按时长倍率',
   '启用旧版方案C', 'A大角快速转向', 'A跟随宽容恢复', 'B大角两阶段转向', 'B预测偏航恢复',
   'AA报告发布', 'AA持键续期', 'AA转身控制', 'AA发现领取',
@@ -117,10 +117,10 @@ const makeItem = (key) => ({
   key,
   label: key,
   desc: `${key}的原始说明`,
-  type: key === 'TP落地朝向覆盖' ? 'json' : 'str',
-  value: values[key] ?? `${key}的原值`,
-  default: `${key}的默认值`,
-  options: [],
+  type: key === patrol.MINIMAP_MASK_KEY ? 'bool' : key === scaleRetryKey ? 'drop_down' : key === 'TP落地朝向覆盖' ? 'json' : 'str',
+  value: key === patrol.MINIMAP_MASK_KEY ? false : key === scaleRetryKey ? 'off' : values[key] ?? `${key}的原值`,
+  default: key === patrol.MINIMAP_MASK_KEY ? false : key === scaleRetryKey ? 'off' : `${key}的默认值`,
+  options: key === scaleRetryKey ? ['off', 'guarded'] : [],
   min: null,
   max: null,
   step: 0,
@@ -143,14 +143,14 @@ const original = structuredClone(schema)
 const itemsByKey = new Map(schema.categories.flatMap((category) => category.items).map((item) => [item.key, item]))
 const projected = visibility.visibleConfigCategories(schema.categories, undefined, true)
 const projectedKeys = projected.flatMap((category) => category.items.map((item) => item.key))
-assert.equal(knownKeys.length, 34)
-assert.equal(new Set(knownKeys).size, 34)
-assert.equal(hiddenKeys.length, 46)
-assert.equal(itemsByKey.size, 80)
+assert.equal(knownKeys.length, 36)
+assert.equal(new Set(knownKeys).size, 36)
+assert.equal(hiddenKeys.length, 45)
+assert.equal(itemsByKey.size, 81)
 assert.deepEqual(structuredClone(projected.map((category) => category.key)), Object.keys(expectedGroups))
 assert.deepEqual(structuredClone(projected.map((category) => category.title)), expectedTitles)
 assert.deepEqual(structuredClone(projectedKeys), knownKeys)
-assert.equal(new Set(projectedKeys).size, 34)
+assert.equal(new Set(projectedKeys).size, 36)
 assert.deepEqual(
   Object.fromEntries(visibility.settingsGroups.map((group) => [group.key, structuredClone(group.keys).filter((key) => visibility.isConfigVisible(key) && !visibility.isExperimentalConfig(key))])),
   Object.fromEntries(Object.entries(expectedGroups).filter(([key]) => key !== 'experimental')),
@@ -185,20 +185,21 @@ assert.equal(fallback.key, 'experimental')
 assert.equal(fallback.title, '实验性选项')
 assert.deepEqual(new Set(fallback.items.map((item) => item.key)), new Set([...expectedGroups.experimental, ...futureKeys]))
 assert.ok(fallback.items.filter((item) => futureKeys.includes(item.key)).every((item) => !visibility.isAdvancedConfig(item.key)))
-assert.equal(futureProjection.flatMap((category) => category.items).length, 39)
+assert.equal(futureProjection.flatMap((category) => category.items).length, 41)
 assert.deepEqual(futureSchema, futureOriginal)
 const duplicates = visibility.visibleConfigCategories([
   ...schema.categories,
   { key: 'repeat', title: '重复来源', items: knownKeys.map(makeItem) },
 ], undefined, true)
-assert.equal(duplicates.flatMap((category) => category.items).length, 34)
+assert.equal(duplicates.flatMap((category) => category.items).length, 36)
 for (const key of [...knownKeys, ...hiddenKeys, ...futureKeys]) {
   assert.equal(visibility.isAdvancedConfig(key), expectedAdvanced.includes(key), key)
-  assert.equal(visibility.isExperimentalConfig(key), expectedGroups.experimental.includes(key), key)
+  // scale-05 未列入显式实验键：当前作为未知字段回退到实验区。
+  assert.equal(visibility.isExperimentalConfig(key), key !== scaleRetryKey && expectedGroups.experimental.includes(key), key)
 }
 assert.equal(knownKeys.filter(visibility.isAdvancedConfig).length, 17)
-assert.equal(knownKeys.filter((key) => !visibility.isAdvancedConfig(key)).length, 17)
-console.log('设置映射通过：42项通用展示、38项精确隐藏（含10项模块选择）、完整80项schema冻结不变、未知项可达')
+assert.equal(knownKeys.filter((key) => !visibility.isAdvancedConfig(key)).length, 19)
+console.log('设置映射通过：36项可编辑字段、45项精确隐藏、完整81项schema冻结不变、未知项可达')
 
 const jsx = (type, props, key) => ({ type, props, key })
 const nodes = (tree) => {
@@ -310,7 +311,7 @@ for (const [group, expected] of Object.entries(expectedGroups)) {
     assert.doesNotMatch(text(selectedControl), /模型已就绪|识别已验证/)
     assert.equal(find(custom.type({ ...custom.props, locked: true }), (node) => node.type === 'select').props.disabled, true)
     assert.match(text(tree), /试验功能与开发参数/)
-    assert.ok(allRows.every((node) => visibility.isExperimentalConfig(node.props.item.key)))
+    assert.ok(allRows.every((node) => node.props.item.key === scaleRetryKey || visibility.isExperimentalConfig(node.props.item.key)))
   }
   if (group === 'safety') {
     assert.equal(actual[0], '截图后端', '截图后端在安全与诊断首项直接可见')
@@ -318,11 +319,15 @@ for (const [group, expected] of Object.entries(expectedGroups)) {
     const common = find(tree, (node) => node.type === 'fieldset')
     assert.ok(rows(common).some((node) => node.props.item.key === '截图后端'))
   }
-  if (group === 'localization')
+  if (group === 'localization') {
     assert.match(text(tree), /小地图持续定位，证据不足时用大地图复核；地图和航线在巡航页选择/)
+    const mask = allRows.find((node) => node.props.item.key === patrol.MINIMAP_MASK_KEY)
+    assert.deepEqual([mask.props.item.type, mask.props.item.value, mask.props.item.default], ['bool', false, false])
+    assert.ok(details.every((section) => !nodes(section).includes(mask)), '掩膜开关不藏在高级折叠中')
+  }
 }
-assert.equal(visitedKeys.length, 34)
-assert.equal(new Set(visitedKeys).size, 34)
+assert.equal(visitedKeys.length, 36)
+assert.equal(new Set(visitedKeys).size, 36)
 assert.equal(writes.length, 0, '切换分类和挂载均不重置参数')
 
 // 模式变化只更新提示，各分类和参数保持可查找，亦不回写原schema。
@@ -422,6 +427,7 @@ const moduleDefaults = [
   ['localization_shadow', 'AA定位影子', 'off', 'candidate'], ['icon_mask_shadow', 'AA图标掩膜影子', 'off', 'candidate'],
   ['recovery_shadow', 'AA跳变隔离影子', 'off', 'candidate'], ['shell_shadow', 'AA蛋壳复核影子', 'off', 'candidate'],
   ['icon_tracking', 'AA图标时序识别', 'legacy', 'tracked'], ['site_binding', 'AA固定站点绑定', 'legacy', 'catalog'],
+  ['scale_retry', scaleRetryKey, 'off', 'guarded'],
 ]
 const variant = (value, extra = {}) => ({
   value, label: value, version: `${value}-v1`, status: 'candidate', available: true,
@@ -432,9 +438,10 @@ const fixedUrl = 'https://example.invalid/source/reference'
 const catalog = {
   version: 'synthetic-catalog-v1', score_scale: { min: -2, max: 2, description: '合成评分说明' },
   modules: moduleDefaults.map(([id, key, defaultValue, alternative], index) => ({
-    id, key, label: `合成${id}`, default: defaultValue, mode: defaultValue === 'off' ? 'shadow' : 'live',
+    id, key, label: `合成${id}`, default: defaultValue, mode: defaultValue === 'off' && id !== 'scale_retry' ? 'shadow' : 'live',
     reason: '合成优化理由', selected: '目录中的旧选择不能使用',
-    variants: defaultValue === 'legacy'
+    variants: id === 'scale_retry' ? [variant('off', { status: 'baseline' }), variant(alternative)]
+      : defaultValue === 'legacy'
       ? [variant('legacy', { status: 'baseline', expected_score: 0 }), variant(alternative),
           variant('unsupported', { available: false, status: 'unsupported' }),
           variant('missing', { runtime_available: false, unavailable_reason: '缺少本地模板' })]
@@ -470,14 +477,15 @@ selected = 'experimental'
 tree = SettingsPage()
 const cardsSlot = find(tree, (node) => node.type === 'optimization-modules')
 assert.equal(cardsSlot.props.catalog, catalog)
-assert.equal(cardsSlot.props.items.length, 80)
+assert.equal(cardsSlot.props.items.length, 81)
 assert.equal(cardsSlot.props.locked, false)
 assert.ok(!nodes(tree).filter((node) => node.type === 'fieldset').some((node) => nodes(node).includes(cardsSlot)))
-assert.ok(rows(tree).every((node) => !moduleDefaults.some(([, key]) => key === node.props.item.key)))
+assert.deepEqual(rows(tree).filter((node) => moduleDefaults.some(([, key]) => key === node.props.item.key))
+  .map((node) => node.props.item.key), [scaleRetryKey], '尺度模块保留既有实验回退行，其他模块不重复')
 const modulesOnly = visibility.visibleConfigCategories([{ key: 'modules', items: cardsSlot.props.items.filter((item) =>
   moduleDefaults.some(([, key]) => key === item.key)) }], catalog, true)
 assert.deepEqual(structuredClone(modulesOnly.map((entry) => entry.key)), ['experimental'])
-assert.equal(modulesOnly[0].items.length, 0)
+assert.deepEqual(structuredClone(modulesOnly[0].items.map((entry) => entry.key)), [scaleRetryKey])
 
 let cardState
 const cardReact = {
@@ -532,9 +540,9 @@ assert.match(text(renderedModules), /收益评分 -2\.\.\+2，已测分数附测
 assert.match(text(renderedModules), /分数是手工估计，不是自动评分/)
 assert.match(text(renderedModules), /仅 AA 生效.*当前未选 AA/)
 assert.match(text(renderedModules), /影子模块只记录对照数据，不改变巡航行为/)
-assert.equal(elements(renderedModules).length, 10)
-assert.match(text(renderedModules), /共 6 项生效模块、4 项影子模块/)
-assert.equal(catalog.modules.filter((module) => module.mode === 'live').length, 6)
+assert.equal(elements(renderedModules).length, 11)
+assert.match(text(renderedModules), /共 7 项生效模块、4 项影子模块/)
+assert.equal(catalog.modules.filter((module) => module.mode === 'live').length, 7)
 assert.equal(catalog.modules.filter((module) => module.mode === 'shadow').length, 4)
 for (const [index, element] of elements(renderedModules).entries()) {
   const renderCard = cardInstance()
@@ -624,7 +632,7 @@ for (const id of ['icon_tracking', 'site_binding']) {
   const renderNewCard = cardInstance()
   const element = () => ({ ...cardElement(index), props: { ...cardElement(index).props, existingRecognition: false } })
   let newCard = renderNewCard(element())
-  assert.match(text(newCard), /这两个模块目前只支持.*开始巡航前请切换识别方式/)
+  assert.match(text(newCard), /同一原帧融合.*同帧对照不改正式发现.*降级/s)
   assert.equal(dropdown(newCard).props.disabled, false, '不适用组合仍可保存选择')
   assert.equal(dropdown(newCard).props.value, 'legacy', `${id}不自动启用`)
   const before = moduleRequests.length
@@ -660,4 +668,4 @@ assert.equal(elements(reduced)[0].props.module.id, 'site_binding')
 assert.match(text(reduced), /共 1 项生效模块、1 项影子模块/)
 assert.deepEqual(schema, original)
 assert.deepEqual(moduleOriginal.categories, structuredClone(moduleSchema.categories), '局部恢复与失败回滚后完整配置保持原样')
-console.log('AA模块卡通过：完整80项保留、10卡实际值、6live/4shadow、两新增默认legacy与显式保存/回退、分数/来源/队列回滚、运行只锁写')
+console.log('AA模块卡通过：完整81项保留、11卡实际值、7live/4shadow、两新增默认legacy与显式保存/回退、分数/来源/队列回滚、运行只锁写')

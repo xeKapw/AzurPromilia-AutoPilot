@@ -17,7 +17,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, StrictBool, StrictStr, model_validator
@@ -47,6 +47,10 @@ class ConfigSetBody(BaseModel):
 
 class ConfigResetBody(BaseModel):
     key: str | None = None
+
+
+class TakeoffConfirmBody(BaseModel):
+    mode: StrictStr
 
 
 class MapExplorationBody(BaseModel):
@@ -127,7 +131,6 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
     api.resource_install_enabled = allow_resource_install
     api.frontend_dir = Path(static_dir).resolve() if static_dir is not None else None
     hub = EventHub(runtime)
-    tile_indexes: dict[str, tuple[int, Any]] = {}
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -137,9 +140,10 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
             yield
         finally:
             api.close_resource_setup()
+            api.close_map_display()
             hub.stop()
 
-    app = FastAPI(title='Autopilot-AzurPromilia API', version='2.0.0', lifespan=lifespan)
+    app = FastAPI(title='Autopilot-AzurPromilia API', version='0.1.0 alpha', lifespan=lifespan)
     app.state.api = api
     app.state.hub = hub
 
@@ -222,6 +226,10 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
     def config_reset(body: ConfigResetBody):
         return _ok(api.config_reset(body.key))
 
+    @app.post('/api/config/takeoff/confirm')
+    def takeoff_confirm(body: TakeoffConfirmBody):
+        return _ok(api.confirm_takeoff(body.mode))
+
     # ── 地图与记录 ──────────────────────────────────────────
 
     @app.get('/api/layers')
@@ -275,36 +283,31 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
                 res['map'].pop(k, None)
         return _ok(res)
 
-    def tile_index(mid: str):
-        cached = tile_indexes.get(mid)
-        if cached is None or cached[0] != api.map_revision:
-            tile_indexes[mid] = (api.map_revision, api._tile_index(mid))
-        return tile_indexes[mid][1]
-
     @app.get('/api/maps/{mid}/tiles')
     def tiles_meta(mid: str):
-        index = tile_index(mid)
-        if index is None or not index.available():
-            return {'ok': True, 'available': False, 'mid': mid, 'revision': str(api.map_revision)}
-        m = index.meta()
-        return {'ok': True, 'available': True, 'mid': mid, 'revision': str(api.map_revision), 'tile': index.tile,
-                'min_z': int(m.get('min_z', 0)), 'max_z': index.real_max_z,
-                'ext': index.ext, 'world_size': [index.W, index.H]}
+        return api.map_tiles_meta(mid)
 
     @app.get('/api/maps/{mid}/tiles/{z}/{x}/{y}')
-    def tile(mid: str, z: int, x: int, y: int):
-        index = tile_index(mid)
-        if index is None:
-            raise HTTPException(404, 'no tile index')
-        path = index.path(z, x, y)
-        if not path.is_file():
-            raise HTTPException(404, 'tile not found')
+    def tile(mid: str, z: int, x: int, y: int, v: str = ''):
+        path = api.map_tile_path(mid, z, x, y, v)
+        if path is None:
+            raise HTTPException(404, 'tile not ready or source changed')
         media = {'.png': 'image/png', '.webp': 'image/webp'}.get(path.suffix.lower(), 'image/jpeg')
-        return FileResponse(path, media_type=media, headers={'Cache-Control': 'public, max-age=86400'})
+        cache = 'public, max-age=86400' if v else 'no-cache'
+        return FileResponse(path, media_type=media, headers={'Cache-Control': cache})
 
     @app.get('/api/maps/{mid}/image')
-    def map_image(mid: str, w: int = 2048):
-        data, ctype = api.map_image(mid, w)
+    def map_image(mid: str, w: int = 2048,
+                  x0: float | None = Query(None, ge=0, le=1, allow_inf_nan=False),
+                  y0: float | None = Query(None, ge=0, le=1, allow_inf_nan=False),
+                  x1: float | None = Query(None, ge=0, le=1, allow_inf_nan=False),
+                  y1: float | None = Query(None, ge=0, le=1, allow_inf_nan=False)):
+        region = None
+        if any(v is not None for v in (x0, y0, x1, y1)):
+            if any(v is None for v in (x0, y0, x1, y1)) or x0 >= x1 or y0 >= y1:
+                raise HTTPException(422, 'invalid image region')
+            region = (x0, y0, x1, y1)
+        data, ctype = api.map_image(mid, w, region=region)
         if not data:
             raise HTTPException(404, 'map image unavailable')
         return Response(data, media_type=ctype, headers={'Cache-Control': 'public, max-age=600'})

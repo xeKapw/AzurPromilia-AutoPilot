@@ -288,7 +288,7 @@ def trial_discoveries(root, cache, mid, names):
             if tracks or report.get('map_id') in names:
                 result['runs'].append({'run_id': run_id, 'map_id': mid,
                     'mode': trial.get('mode') if trial.get('mode') in ('shadow', 'eggtrial') else 'unknown',
-                    'status': trial.get('status') if trial.get('status') in ('closed', 'active', 'unavailable') else 'unknown',
+                    'status': trial.get('status') if trial.get('status') in ('closed', 'active', 'unavailable', 'degraded') else 'unknown',
                     **_model_metadata(trial),
                     'tracks': list(tracks.values()), 'truncated': truncated})
             budget -= len(tracks)

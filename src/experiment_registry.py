@@ -5,7 +5,7 @@ from copy import deepcopy
 import hashlib
 import json
 
-VERSION = 'optimization-registry-v8'
+VERSION = 'optimization-registry-v9'
 ICON_TRACKING_KEY = 'AA图标时序识别'
 SITE_BINDING_KEY = 'AA固定站点绑定'
 REPORT_KEY = 'AA报告发布'
@@ -13,6 +13,7 @@ HOLD_KEY = 'AA持键续期'
 TURN_KEY = 'AA转身控制'
 INTAKE_KEY = 'AA发现领取'
 LOCALIZER_KEY = 'AA定位影子'
+SCALE_RETRY_KEY = 'AA尺度定位备用'
 MASK_KEY = 'AA图标掩膜影子'
 RECOVERY_KEY = 'AA跳变隔离影子'
 SHELL_KEY = 'AA蛋壳复核影子'
@@ -94,6 +95,13 @@ MODULES = (
          history=[dict(version='fixed-site-binding-v1', outcome='202实测绑定未开启；即使开启，短轨隔离仍可能让每轨只得一张内区定位证据'),
                   dict(version='fixed-site-egg-pool-v1', outcome='2e6e两次pending曾失败；15b822后续202成功绑定300036且用户确认落图，不能把该成功归作v2调度实机验证'),
                   dict(version='fixed-site-egg-pool-v2', outcome='最新2d967实机5次绑定，但单次落库又被单帧门排除；registry v8补严格双源确认复用，不虚增观测次数，待新实机')]),
+    dict(id='scale_retry', key=SCALE_RETRY_KEY, label='尺度定位备用', default='off', mode='live',
+         reason='原定位拒绝后，使用此前原接受帧的短期尺度档案复核，不扩大盲飞。',
+         variants=[_off(), _variant('guarded', '有界尺度备用', 'sift-profile-fixed-retry-v1',
+             expected=1, measured=1, benefit='同run预热40帧后，28帧探索对照13→20个几何接受，原53接受不变',
+             cost='仅实验显式启用；须积累尺度档案；7次备用P95约21.18ms，纯水/掩膜不足仍拒绝',
+             evidence='out/water-scale-cached-quiet-20261117/result.json；探索窗口，不是独立世界位置真值',
+             scope='单CPU离线同68帧；新增7候选、非7次正确定位或实机收益；默认关闭')], history=[]),
     dict(id='localization_shadow', key=LOCALIZER_KEY, label='定位复核影子', default='off', mode='shadow',
          reason='同帧比较定位候选，只记录结果，不更新导航位置。',
          variants=[_off(), _variant('layered', '整环梯度复核', 'aa-layered-v1', expected=0, measured=-2,

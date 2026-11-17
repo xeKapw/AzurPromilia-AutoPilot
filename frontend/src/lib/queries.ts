@@ -12,10 +12,10 @@ import type {
   ConfigItem,
   ConfigSchema,
   ConfigWriteResponse,
+  TakeoffMode,
   EngineCommand,
   MapUploadFile,
   MapImportResponse,
-  MapExplorationWrite,
   Route,
   MapSummary,
 } from './types'
@@ -75,6 +75,8 @@ export function useTiles(mid: string) {
     queryKey: ['tiles', mid, revision],
     queryFn: () => readReadyMap(context, () => api.tiles(mid, revision)),
     staleTime: Infinity,
+    // 几何revision不随后台显示层变化；准备时独立轮询，完成后停止。
+    refetchInterval: (query) => query.state.data?.state === 'preparing' ? 500 : false,
     enabled: context.ready,
   })
 }
@@ -213,7 +215,11 @@ export function useConfigSchema() {
   const queue = configQueue(useQueryClient())
   return useQuery({
     queryKey: ['config'],
-    queryFn: async () => queue.receive(await api.configSchema()),
+    queryFn: async ({ signal }) => {
+      const schema = await api.configSchema()
+      signal.throwIfAborted()
+      return queue.receive(schema)
+    },
     refetchInterval: (q) => (q.state.data?.ready ? false : 1_000),
   })
 }
@@ -251,23 +257,26 @@ function applyConfigContext(result: ConfigWriteResponse) {
   }
 }
 
-export const readMapExploration = (mid: string) => api.mapExploration(mid)
-
-export function useMapExplorationSet() {
+/** 首次起飞一次原子确认，不乐观投影 confirmed，也不在两次写之间启动 refetch。 */
+export function useTakeoffConfirm() {
   const qc = useQueryClient()
   return useMutation({
-    mutationKey: ['config-write', 'map-exploration'],
-    mutationFn: async ({ mid, ...value }: MapExplorationWrite & { mid: string }) => {
-      if (isTaskActive(useEngine.getState().snapshot)) throw new Error('请停止任务后修改探索度')
-      if (useUi.getState().mapId !== mid) throw new Error('地图已切换，请重新确认')
+    mutationKey: ['config-write', 'takeoff-confirm'],
+    mutationFn: async ({ mode }: { mode: TakeoffMode }) => {
+      if (isTaskActive(useEngine.getState().snapshot)) throw new Error('请停止任务后确认起飞方式')
       if (qc.isMutating({ mutationKey: ['config-write'] }) > 1) throw new Error('正在保存其他配置，请稍后重试')
-      await qc.cancelQueries({ queryKey: ['config'] }, { revert: false })
-      return api.mapExplorationSet(mid, value)
+      await qc.cancelQueries({ queryKey: ['config'] })
+      const result = await api.takeoffConfirm(mode)
+      const items = result.schema?.categories?.flatMap((category) => category.items) ?? []
+      if (!result.ok || result.mode !== mode || result.confirmed !== true || !result.schema?.ready ||
+          items.find((item) => item.key === '起飞方式')?.value !== mode ||
+          items.find((item) => item.key === '_起飞方式已确认')?.value !== true)
+        throw new Error(result.error ?? '后端未确认起飞方式与确认标记')
+      // 迟到的读取即使忽略 abort，也不能在 queryFn 结束时让 queue.receive 回灌旧配置。
+      await qc.cancelQueries({ queryKey: ['config'] })
+      return result
     },
-    onSuccess: (result) => {
-      if (!result.ok || !result.schema?.ready) throw new Error(result.error ?? '后端未确认地图探索偏好')
-      qc.setQueryData(['config'], configQueue(qc).receive(result.schema))
-    },
+    onSuccess: (result) => qc.setQueryData(['config'], configQueue(qc).receive(result.schema)),
   })
 }
 
@@ -276,7 +285,7 @@ export function useConfigSet() {
   return useMutation({
     mutationKey: ['config-write'],
     mutationFn: ({ key, value }: { key: string; value: ConfigValue }) => {
-      void qc.cancelQueries({ queryKey: ['config'] }, { revert: false })
+      void qc.cancelQueries({ queryKey: ['config'] })
       return configQueue(qc).enqueue({ kind: 'set', key, value })
     },
     onSuccess: (result, change) => {
@@ -292,7 +301,7 @@ export function useConfigReset() {
   return useMutation({
     mutationKey: ['config-write'],
     mutationFn: (key?: string) => {
-      void qc.cancelQueries({ queryKey: ['config'] }, { revert: false })
+      void qc.cancelQueries({ queryKey: ['config'] })
       return configQueue(qc).enqueue({ kind: 'reset', key })
     },
     onSuccess: (result, key) => {
@@ -307,20 +316,22 @@ export const useEngineCommand = () => useMutation({ mutationFn: (command: Engine
 
 export function useSightings(mid: string) {
   const context = useMapReadiness(mid)
+  const active = useEngine((state) => isTaskActive(state.snapshot))
   return useQuery({
     queryKey: ['sightings', mid],
     queryFn: () => readReadyMap(context, () => api.sightings(mid)),
     enabled: context.ready,
-    refetchInterval: context.ready ? 10_000 : false,
+    refetchInterval: context.ready ? (active ? 1_000 : 10_000) : false,
   })
 }
 export function useEggs(mid: string) {
   const context = useMapReadiness(mid)
+  const active = useEngine((state) => isTaskActive(state.snapshot))
   return useQuery({
     queryKey: ['eggs', mid],
     queryFn: () => readReadyMap(context, () => api.eggs(mid)),
     enabled: context.ready,
-    refetchInterval: context.ready ? 10_000 : false,
+    refetchInterval: context.ready ? (active ? 1_000 : 10_000) : false,
   })
 }
 export function useTrialDiscoveries(mid: string, expanded: boolean) {

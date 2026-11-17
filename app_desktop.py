@@ -21,7 +21,8 @@ import threading
 import time
 from pathlib import Path
 
-from skibo.desktop import (WEBVIEW2_DOWNLOAD, data_root, is_admin, notify_error, resource_root, webview2_version)
+from skibo.desktop import (WEBVIEW2_DOWNLOAD, DesktopInstance, StartupFeedback, StartupTrace,
+                           data_root, is_admin, notify_error, resource_root, webview2_version)
 
 ROOT = resource_root()
 DIST = ROOT / 'frontend' / 'dist'
@@ -85,10 +86,12 @@ def _start_server(app, port: int):
     thread = threading.Thread(target=server.run, name='kibo-api', daemon=True)
     thread.start()
     deadline = time.monotonic() + 15
-    while not server.started and time.monotonic() < deadline:
+    while not server.started and thread.is_alive() and time.monotonic() < deadline:
         time.sleep(0.05)
     if not server.started:
-        raise RuntimeError('后端启动超时')
+        server.should_exit = True
+        thread.join(3)
+        raise RuntimeError('后端启动失败或超时')
     server._kibo_thread = thread
     return server
 
@@ -101,6 +104,10 @@ def _restart_shutdown(window, runtime, server, *, grace_seconds=0.5, deadline_se
     进程自然退出；无窗口的 serve-only/浏览器工作台则在此显式停机。
     超过时限仍未退出时以 os._exit(0) 兜底，避免新旧实例同时驻留。
     """
+    watchdog = threading.Timer(grace_seconds + deadline_seconds, lambda: os._exit(0))
+    watchdog.daemon = True
+    if grace_seconds + deadline_seconds > 0:
+        watchdog.start()
     try:
         time.sleep(grace_seconds)  # 让 /api/app/restart 的响应先送达界面。
         if window is not None:
@@ -131,14 +138,94 @@ def request_app_restart(window_ref, runtime, server):
     与验收专用的 force_mock_test_close 同样直接销毁窗口，但本钩子只来自用户的
     显式重启操作；在后台线程执行受控关闭，保证重启响应先送达前端。
     """
+    requested = threading.Event()
+    lock = threading.Lock()
+
     def hook():
-        threading.Thread(target=_restart_shutdown, args=(window_ref.get('window'), runtime, server),
-                         name='kibo-app-restart', daemon=True).start()
+        with lock:
+            if requested.is_set():
+                return
+            guard = window_ref.get('close_guard')
+            if guard is not None:
+                with guard._lock:
+                    guard.allowed = True
+            try:
+                threading.Thread(target=_restart_shutdown, args=(window_ref.get('window'), runtime, server),
+                                 name='kibo-app-restart', daemon=True).start()
+            except Exception:
+                if guard is not None:
+                    with guard._lock:
+                        guard.allowed = False
+                raise
+            requested.set()
     return hook
 
 
-def main():
-    args = _parse_args()
+def _cleanup_startup(startup):
+    if startup.cleaned:
+        return
+    startup.cleaned = True
+    startup.feedback.close()
+    if startup.hud is not None:
+        try:
+            startup.hud.close()
+        except Exception as exc:
+            startup.trace.event('hud_shutdown', 'failed', error=exc)
+    if startup.server is not None:
+        startup.server.should_exit = True
+    if startup.runtime is not None:
+        try:
+            startup.runtime.shutdown()
+        except Exception as exc:
+            startup.trace.event('runtime_shutdown', 'failed', error=exc)
+    if startup.server is not None:
+        thread = getattr(startup.server, '_kibo_thread', None)
+        if thread is not None:
+            thread.join(3)
+
+
+def _startup_lifetime(run):
+    from functools import wraps
+    from types import SimpleNamespace
+
+    @wraps(run)
+    def launch():
+        args = _parse_args()
+        passive = args.preflight or getattr(args, 'prepare_local_resources', False)
+        root = data_root(args.data_root)
+        trace = StartupTrace(root, enabled=not passive and root.is_dir())
+        feedback = StartupFeedback(enabled=bool(getattr(sys, 'frozen', False) and not passive
+                                   and not args.serve_only and not args.browser), trace=trace)
+        startup = SimpleNamespace(trace=trace, feedback=feedback, runtime=None, server=None,
+                                  hud=None, cleaned=False)
+        instance = None
+        try:
+            feedback.start()
+            if getattr(sys, 'frozen', False) and sys.platform == 'win32' and not passive:
+                with trace.phase('instance_wait'):
+                    feedback.update('APAP 正在等待已有实例退出，请勿重复打开…')
+                    instance = DesktopInstance(root)
+                    if not instance.acquire():
+                        trace.event('instance_wait', 'already_running')
+                        return 0
+            return run(args, startup)
+        except Exception as exc:
+            trace.event('startup', 'failed', error=exc)
+            feedback.close()
+            notify_error('启动失败（' + type(exc).__name__ + '），请查看本次启动阶段日志。',
+                         show_dialog=not args.serve_only and not passive)
+            return 1
+        finally:
+            _cleanup_startup(startup)
+            if instance is not None:
+                instance.close()
+            trace.close()
+    return launch
+
+
+@_startup_lifetime
+def main(args, startup):
+    trace, feedback = startup.trace, startup.feedback
     # 无控制台 EXE 的标准流为 None；uvicorn 日志格式器仍需要 isatty 接口。
     if sys.stdout is None:
         sys.stdout = open(os.devnull, 'w', encoding='utf-8')
@@ -179,9 +266,11 @@ def main():
         notify_error(text, show_dialog=target is None)
         return 0 if report['ok'] else 1
     if getattr(sys, 'frozen', False) and not args.preflight:
-        from skibo.builtin_resources import ensure_builtin_resources
+        feedback.update('APAP 正在校验随包资源，首次启动可能较慢…')
         try:
-            ensure_builtin_resources(root, ROOT)
+            with trace.phase('builtin_resources'):
+                from skibo.builtin_resources import ensure_builtin_resources
+                ensure_builtin_resources(root, ROOT)
         except (ValueError, OSError) as exc:
             notify_error(f'随包资源检查或部署失败，尚未启动引擎：{exc}', show_dialog=not args.serve_only)
             return 1
@@ -238,8 +327,10 @@ def main():
         from skibo.desktop_network import configure_loopback_proxy_bypass
         configure_loopback_proxy_bypass()
         from skibo.desktop_clr import prepare_desktop_clr
+        feedback.update('APAP 正在准备原生桌面组件…')
         try:
-            desktop_runtime = prepare_desktop_clr()
+            with trace.phase('desktop_clr'):
+                desktop_runtime = prepare_desktop_clr()
             print(f'原生桌面组件已就绪：{desktop_runtime["backend"]}。正在启动独立窗口。', flush=True)
         except Exception as exc:
             notify_error(f'桌面窗口初始化失败，尚未启动引擎：{exc}')
@@ -247,11 +338,19 @@ def main():
     port = args.port or (8765 if (args.dev or args.serve_only) else _free_port())
     token = args.token or os.environ.get('KIBO_TOKEN') or secrets.token_urlsafe(24)
 
+    feedback.update('APAP 正在初始化桌面服务…')
+    started = time.perf_counter()
+    trace.event('runtime_construct', 'begin')
     runtime, readonly = _make_runtime(args.real, root)
-    from skibo.server.app import create_app
-    app = create_app(runtime, root, token=token, readonly=readonly,
-                     static_dir=None if args.dev else DIST, allow_resource_install=True)
-    server = _start_server(app, port)
+    startup.runtime = runtime
+    trace.event('runtime_construct', 'ready', duration=time.perf_counter()-started)
+    with trace.phase('api_construct'):
+        from skibo.server.app import create_app
+        app = create_app(runtime, root, token=token, readonly=readonly,
+                         static_dir=None if args.dev else DIST, allow_resource_install=True)
+    with trace.phase('server_start'):
+        server = _start_server(app, port)
+        startup.server = server
     # 重启钩子：仅由用户在界面显式点击“重启软件”触发；窗口稍后创建，用引用占位延迟绑定。
     window_ref = {'window': None}
     app.state.api.on_restart = request_app_restart(window_ref, runtime, server)
@@ -261,48 +360,66 @@ def main():
             # Uvicorn先完成dictConfig，之后再安装本次会话的文件处理器。
             _handler, session_log = configure_session_log(root)
         except OSError as exc:
-            server.should_exit = True
-            getattr(server, '_kibo_thread').join(3)
+            trace.event('session_logging', 'failed', error=exc)
             notify_error(f'无法创建会话日志，真实引擎尚未启动：{exc}', show_dialog=not args.serve_only)
             return 1
         print(f'本次会话日志：{session_log}', flush=True)
-    runtime.boot_async()
+    with trace.phase('runtime_boot_dispatch'):
+        runtime.boot_async()
 
     base = VITE_URL if args.dev else f'http://127.0.0.1:{port}'
     url = f'{base}/?t={token}'
     print('=' * 64)
     print(f"  Autopilot-AzurPromilia 桌面端（{'真引擎' if args.real else '契约替身 · 不发游戏输入'}）")
     print(f'  后端：http://127.0.0.1:{port}/docs')
-    print(f'  界面：{url}')
+    print(f'  界面：{base}/（会话令牌不写入日志）')
     print('=' * 64, flush=True)
 
     smoke = {'ok': False, 'mode': 'mock', 'reason': '窗口尚未完成载入'}
     hud_host = None
     try:
-        from skibo.hud_host import HudHost
-        hud_host = HudHost(runtime, app.state.api).start()
+        with trace.phase('hud_host'):
+            from skibo.hud_host import HudHost
+            hud_host = HudHost(runtime, app.state.api).start()
+            startup.hud = hud_host
         if args.serve_only or use_browser:
+            feedback.close()
+            trace.event('service_ready', 'ready')
             if use_browser:
                 import webbrowser
                 try:
                     opened = webbrowser.open(url, new=2)
                 except Exception as exc:
                     opened = False
-                    print(f'浏览器自动打开失败：{exc}', file=sys.stderr, flush=True)
+                    trace.event('browser_open', 'failed', error=exc)
                 if not opened:
-                    print('请手动打开上方“界面”网址。', flush=True)
+                    print('浏览器未打开；请使用原生桌面入口，或通过开发时显式设置的令牌访问。', flush=True)
                 print('浏览器工作台不会自动开始巡航。保持本控制台打开；Ctrl+C停止后端。', flush=True)
             while True:
                 time.sleep(1)
         else:
-            import webview
-            window = webview.create_window(TITLE, url, width=1440, height=900, min_size=(1100, 700),
-                                           background_color='#0b0f14', frameless=True, easy_drag=False, shadow=True)
+            feedback.update('APAP 正在打开桌面窗口…')
+            with trace.phase('webview_create'):
+                import webview
+                window = webview.create_window(TITLE, url, width=1440, height=900, min_size=(1100, 700),
+                                               background_color='#0b0f14', frameless=True, easy_drag=False, shadow=True)
             window_ref['window'] = window
+
+            def window_shown():
+                trace.event('window_shown', 'ready')
+                feedback.close()
+
+            def window_loaded():
+                trace.event('window_loaded', 'ready')
+                feedback.close()
+
+            window.events.shown += window_shown
+            window.events.loaded += window_loaded
             from skibo.desktop_chrome import DesktopChrome
             app.state.api.desktop_chrome = DesktopChrome(window)
             from skibo.desktop_close import DesktopCloseGuard
             close_guard = DesktopCloseGuard(window, runtime)
+            window_ref['close_guard'] = close_guard
             window.events.closing += close_guard
             if args.smoke_test:
                 def verify_window():
@@ -400,21 +517,14 @@ def main():
 
                 threading.Thread(target=timeout, daemon=True).start()
             icon = ROOT / 'assets/brand/apap.ico'
+            trace.event('webview_loop', 'begin')
             webview.start(gui='edgechromium', debug=args.debug, private_mode=True,
                           icon=str(icon) if icon.is_file() else None)
+            trace.event('webview_loop', 'end')
     except KeyboardInterrupt:
         pass
     finally:
-        if hud_host is not None:
-            try:
-                if hud_host.close() is False:
-                    print('巡航 HUD 尚有线程未退出，继续停止引擎', file=sys.stderr)
-            except Exception as exc:
-                print(f'巡航 HUD 关闭失败：{exc}', file=sys.stderr)
-        try:
-            runtime.shutdown()
-        except Exception:
-            pass
+        _cleanup_startup(startup)
         if args.smoke_test and args.smoke_case == 'close-guard':
             stopped = not any(runtime.snapshot().get(key) for key in ('running', 'enabled', 'paused'))
             confirmed = close_guard.confirmed if 'close_guard' in locals() else 0
@@ -423,10 +533,6 @@ def main():
             smoke.update(engine_stopped=stopped, close_confirmed=confirmed,
                          engine_stopped_before_close=stopped_before_close, forced_cleanup=forced_cleanup)
             smoke['ok'] = bool(smoke['ok'] and stopped and stopped_before_close and confirmed == 1 and not forced_cleanup)
-        server.should_exit = True
-        server_thread = getattr(server, '_kibo_thread', None)
-        if server_thread is not None:
-            server_thread.join(3)
         if args.smoke_result:
             from src.core.file_util import atomic_write_json
             atomic_write_json(args.smoke_result.resolve(), smoke)

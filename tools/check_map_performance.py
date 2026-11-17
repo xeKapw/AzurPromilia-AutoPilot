@@ -55,7 +55,9 @@ def run_case(command,output,media,ratio,seconds,probe):
             cli_run(command,['-s='+session,'snapshot','--filename='+str(case/'initial.md')],case/'snapshot.log')
             options={'base':f'http://127.0.0.1:{port}','seconds':seconds,'ratio':ratio,'probe':probe,
                      'media':str(media/label).replace('\\','/')}
-            source=(ROOT/'frontend/scripts/map-performance-flows.mjs').read_text(encoding='utf-8').replace('export default ','',1)
+            shared=(ROOT/'frontend/scripts/map-display-helpers.mjs').read_text(encoding='utf-8').replace('export ', '')
+            flow=(ROOT/'frontend/scripts/map-performance-flows.mjs').read_text(encoding='utf-8').replace('export default ','',1)
+            source=shared+'\n'+'\n'.join(line for line in flow.splitlines() if not line.startswith('import '))
             script=case/'flow.js';script.write_text('async(page)=>{'+source+'\nreturn await mapPerformance(page,'+json.dumps(options)+');}',encoding='utf-8')
             raw=cli_run(command,['-s='+session,'run-code','--filename='+str(script)],case/'browser.log',timeout=max(180,seconds+150))
             report.update(parse_result(raw))

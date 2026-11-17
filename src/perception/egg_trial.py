@@ -1,7 +1,7 @@
 """蛋模型试用的纯帧处理与单槽后台准入；不截图、不控制、不写发现或文件。
 
 captured_at 使用来源的 perf_counter 秒，observation_time 必须由主线程一次映射。
-initialize 显式决定可用性；运行时错误锁存，不会改用旧蛋检测器。
+initialize 显式决定模型可用性；运行时错误锁存，由session明确降级规则识别。
 """
 from __future__ import annotations
 
@@ -283,6 +283,29 @@ def _comparison(old, rows, gate, *, complete):
 
 def _bearing(center):
     return math.degrees(math.atan2(center[0]-CENTER[0], -(center[1]-CENTER[1]))) % 360
+
+
+def fusion_eggs(result):
+    """共享跟踪只收有蛋壳 witness 的蛋类；不借 softmax 将 other_icon 当特殊。"""
+    if result.status != 'complete':
+        return ()
+    confirmed = list(result.confirmed)
+    output = []
+    for row in result.candidates:
+        if (row.get('accepted') is not True or row.get('model_positive') is not True
+                or row.get('nms_kept') is not True or row.get('label') != 'egg'
+                or (row.get('structure') or {}).get('conflict') is not None):
+            continue
+        known = next((egg for egg in confirmed if math.dist(egg.center, row['center']) <= 3.), None)
+        if (row.get('structure') or {}).get('shell') is not True and known is None:
+            continue
+        output.append(known or EggObservation(tuple(row['center']), bool(row.get('edge_clamped')),
+            float(row['score']), dict(source=dict(frame_id=result.job.frame_id,
+            captured_at=result.job.captured_at), structure=deepcopy(row['structure']))))
+    for egg in confirmed:
+        if not any(math.dist(egg.center, old.center) <= 6. for old in output):
+            output.append(egg)
+    return tuple(output)
 
 
 class EggTrialProcessor:

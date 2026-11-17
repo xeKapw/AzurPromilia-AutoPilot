@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import cv2
 import numpy as np
@@ -29,7 +29,7 @@ OUTER_R = 80.0          # 有效半径 84.8 内留余量
 TAPER = 8.0
 KEY_AGE = (0.30, 1.20)  # 关键帧年龄窗口（秒）
 TARGET_AGE = 0.55
-MIN_INTERVAL = 0.20     # 两次输出的最小间隔（相邻输出共享关键帧，近似独立）
+MIN_INTERVAL = 0.20     # 两次输出的最小间隔（可能共享关键帧/区间，不能视作独立证据）
 PSR_MIN = 7.0
 PEAK_MIN = 0.06
 ZERO_EXCLUDE_PX = 1.6
@@ -49,6 +49,17 @@ class OdometryReading:
     zero_excluded: bool
     accepted: bool
     reason: str = ""
+    # 以下仅为来源/质量诊断，不扩大原 PSR/peak 接受门，不声称是独立观测。
+    source_start: float | None = None
+    source_end: float | None = None
+    key_id: int | None = None
+    frame_id: int | None = None
+    key_uses: int = 0
+    overlap_seconds: float = 0.0
+    texture_rms: tuple[float, float] | None = None
+    texture_fraction: tuple[float, float] | None = None
+    prediction_residual_px: float | None = None
+    search_limited: bool = False
 
     @property
     def speed(self) -> float:
@@ -59,7 +70,14 @@ class OdometryReading:
                     shift_px=[round(v, 2) for v in self.shift_px],
                     velocity=[round(v, 2) for v in self.velocity], sigma=round(self.sigma, 2),
                     peak=round(self.peak, 3), psr=round(self.psr, 2), zero_excluded=self.zero_excluded,
-                    accepted=self.accepted, reason=self.reason)
+                    accepted=self.accepted, reason=self.reason,
+                    source_start=self.source_start, source_end=self.source_end,
+                    key_id=self.key_id, frame_id=self.frame_id, key_uses=self.key_uses,
+                    overlap_seconds=round(self.overlap_seconds, 3),
+                    texture_rms=None if self.texture_rms is None else [round(v, 3) for v in self.texture_rms],
+                    texture_fraction=None if self.texture_fraction is None else [round(v, 3) for v in self.texture_fraction],
+                    prediction_residual_px=self.prediction_residual_px, search_limited=self.search_limited,
+                    quality_mode="diagnostics_only", independent_camera_evidence=False)
 
 
 def _window() -> np.ndarray:
@@ -90,6 +108,10 @@ class MinimapOdometry:
         self._window = _window()
         self._history: deque = deque(maxlen=48)
         self._last_output_at = -math.inf
+        self._last_interval = None
+        self._frame_id = 0  # reset 后也不复用来源身份
+        self._last_input_at = -math.inf
+        self._texture_mask = self._window > 0.5
         n = FFT_SIDE
         ys, xs = np.mgrid[:n, :n]
         self._dx = (xs - n // 2).astype(np.float32)
@@ -99,16 +121,22 @@ class MinimapOdometry:
     def reset(self):
         self._history.clear()
         self._last_output_at = -math.inf
+        self._last_interval = None
+        self._last_input_at = -math.inf
 
-    def _spectrum(self, frame) -> np.ndarray | None:
+    def _spectrum(self, frame):
         roi = crop_minimap(frame, HALF)
         if roi is None:
             return None
         gray = cv2.cvtColor(roi.image, cv2.COLOR_BGR2GRAY).astype(np.float32)
         # 带通：去掉亮度/光照的低频，保留地形纹理
         gray = cv2.GaussianBlur(gray, (0, 0), 0.8) - cv2.GaussianBlur(gray, (0, 0), 6.0)
-        gray = gray[:FFT_SIDE, :FFT_SIDE] * self._window
-        return np.fft.rfft2(gray)
+        gray = gray[:FFT_SIDE, :FFT_SIDE]
+        terrain = gray[self._texture_mask]
+        # 有效环带通能量与覆盖率；不能由相关峰高反推水域/真实纹理质量。
+        rms = float(np.sqrt(np.mean(terrain ** 2)))
+        fraction = float(np.mean(np.abs(terrain) >= 2.0))
+        return np.fft.rfft2(gray * self._window), rms, fraction
 
     def update(self, frame, captured_at: float, *, predicted_velocity=None,
                moving_expected: bool = False, predicted_sigma: float | None = None) -> OdometryReading | None:
@@ -116,26 +144,43 @@ class MinimapOdometry:
 
         ``predicted_velocity``：估计器给出的世界速度（单位/秒），用于约束搜索区域。
         """
-        spec = self._spectrum(frame)
-        if spec is None:
+        if (isinstance(captured_at, bool) or not isinstance(captured_at, (int, float))
+                or not math.isfinite(captured_at) or captured_at <= self._last_input_at):
             return None
+        sample = self._spectrum(frame)
+        if sample is None:
+            return None
+        spec, rms, fraction = sample
         t = float(captured_at)
+        self._last_input_at = t
+        self._frame_id += 1
         key = None
         if t - self._last_output_at >= self.min_interval:
-            best = None
-            for stamp, s in self._history:
-                age = t - stamp
-                if self.key_age[0] <= age <= self.key_age[1]:
-                    score = abs(age - self.target_age)
-                    if best is None or score < best[0]:
-                        best = (score, stamp, s)
-            if best is not None:
-                key = best[1:]
-        self._history.append((t, spec))
+            best = math.inf
+            for previous in self._history:
+                age = t - previous['t']
+                score = abs(age - self.target_age)
+                if self.key_age[0] <= age <= self.key_age[1] and score < best:
+                    best, key = score, previous
+        self._history.append(dict(t=t, spec=spec, rms=rms, fraction=fraction, id=self._frame_id, uses=0))
         if key is None:
             return None
         self._last_output_at = t
-        return self._correlate(key[0], key[1], t, spec, predicted_velocity, moving_expected, predicted_sigma)
+        key['uses'] += 1
+        overlap = (0.0 if self._last_interval is None else
+                   max(0.0, min(t, self._last_interval[1]) - max(key['t'], self._last_interval[0])))
+        self._last_interval = (key['t'], t)
+        reading = self._correlate(key['t'], key['spec'], t, spec,
+                                  predicted_velocity, moving_expected, predicted_sigma)
+        residual = None
+        if predicted_velocity is not None:
+            expected = (-predicted_velocity[0] * self.px_per_unit * reading.dt,
+                        predicted_velocity[1] * self.px_per_unit * reading.dt)
+            residual = math.dist(reading.shift_px, expected)
+        return replace(reading, source_start=key['t'], source_end=t, key_id=key['id'],
+                       frame_id=self._frame_id, key_uses=key['uses'], overlap_seconds=overlap,
+                       texture_rms=(key['rms'], rms), texture_fraction=(key['fraction'], fraction),
+                       prediction_residual_px=residual, search_limited=predicted_velocity is not None)
 
     def _correlate(self, t0, s0, t1, s1, predicted_velocity, moving_expected, predicted_sigma):
         dt = t1 - t0

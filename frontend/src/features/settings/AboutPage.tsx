@@ -85,7 +85,7 @@ export function AboutPage() {
           >
             {PRODUCT_VERSION}
           </button>
-          <span className="ml-2 text-xs text-muted-foreground">开发版</span>
+          <span className="ml-2 text-xs text-muted-foreground">早期测试版</span>
         </dd>
         <dt className="text-muted-foreground">GitHub 仓库</dt>
         <dd data-product-repository={PRODUCT_REPOSITORY}>

@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT))
 from src.autopilot.geometry import MinimapRoi, crop_minimap, ring_mask  # noqa: E402
 from src.autopilot.icon_mask import (  # noqa: E402
     WHITE_ICON_MAX_SATURATION, WHITE_ICON_MIN_VALUE, build_icon_query_mask,
+    recover_blue_terrain_query_mask,
 )
 from src.autopilot.localizer import (  # noqa: E402
     QUERY_HALF, QUERY_R_IN, QUERY_R_OUT, CorridorImage, SiftCorridorLocalizer, create_localizer,
@@ -164,6 +165,158 @@ class IconMaskTests(unittest.TestCase):
             with self.subTest(image=roi.shape, mask=mask.shape, dtype=mask.dtype):
                 with self.assertRaises(ValueError):
                     build_icon_query_mask(roi, mask)
+
+
+def blue_terrain_scene():
+    image = background()
+    image[10:100, 1:154] = color(110, 220, 220)
+    # 内环的白图标与文字孔、外环UI，以及独立蓝图标，均不能因恢复地形被开放。
+    image[45:52, 65:72] = 240
+    image[57:64, 107:114] = 80
+    image[20:27, 80:87] = 240
+    image[125:132, 80:87] = color(110, 220, 220)
+    return image
+
+
+class BlueTerrainRecoveryTests(unittest.TestCase):
+    def test_recovery_is_only_eroded_same_frame_core_in_fixed_inner_ring(self):
+        image, ring = blue_terrain_scene(), fixed_ring()
+        coarse = build_icon_query_mask(image, ring)
+        self.assertLess(np.count_nonzero(coarse), .5 * np.count_nonzero(ring))
+        originals = [a.copy() for a in (image, ring, coarse)]
+        for a in (image, ring, coarse):
+            a.setflags(write=False)
+        result, diag = recover_blue_terrain_query_mask(image, ring, coarse)
+        self.assertTrue(diag['applied'])
+        self.assertGreaterEqual(np.count_nonzero(result), .5 * np.count_nonzero(ring))
+        self.assertEqual(result[50, 50], 255)
+        self.assertEqual(result[48, 68], 0)  # 白图标。
+        self.assertEqual(result[48, 74], 0)  # 原9px保护带。
+        self.assertEqual(result[60, 110], 0)  # 非蓝文字孔。
+        self.assertEqual(result[60, 104], 0)  # 孔周围4px内核边界。
+        self.assertEqual(result[23, 83], 0)  # 外环UI。
+        self.assertEqual(result[128, 83], 0)  # 独立蓝图标。
+        yy, xx = np.ogrid[:SIDE, :SIDE]
+        outer = (xx - CENTER[0]) ** 2 + (yy - CENTER[1]) ** 2 > 60 ** 2
+        np.testing.assert_array_equal(result[outer], coarse[outer])
+        np.testing.assert_array_equal(result[ring == 0], 0)
+        self.assertTrue(np.all(result[coarse != 0] == 255))
+        for a, before in zip((image, ring, coarse), originals):
+            np.testing.assert_array_equal(a, before)
+
+    def test_small_colored_icons_and_uniform_cover_never_trigger_recovery(self):
+        ring = fixed_ring()
+        images = [icon_scene()[0]]
+        for hsv in ((110, 220, 220), (25, 220, 240), (3, 220, 220)):
+            image = background()
+            image[:] = color(*hsv)
+            images.append(image)
+        for image in images:
+            coarse = build_icon_query_mask(image, ring)
+            result, diag = recover_blue_terrain_query_mask(image, ring, coarse)
+            np.testing.assert_array_equal(result, coarse)
+            self.assertFalse(diag['applied'])
+
+    def test_structure_remains_protected_and_budget_rejection_cannot_retry_unmasked(self):
+        image, ring = blue_terrain_scene(), fixed_ring()
+        coarse = build_icon_query_mask(image, ring)
+        structure = ring.copy()
+        structure[44:57, 44:57] = 0
+        with mock.patch('src.autopilot.aa_icon_mask.build_structural_mask',
+                        return_value=(structure, {'reject_query': False, 'limited': []})):
+            result, _ = recover_blue_terrain_query_mask(image, ring, coarse)
+        self.assertEqual(result[50, 50], 0)
+        for diagnostic in ({'reject_query': True, 'limited': []},
+                           {'reject_query': False, 'limited': ['candidate_budget']},
+                           {'reject_query': False, 'limited': ['local_pixel_budget']}):
+            with self.subTest(diagnostic=diagnostic), \
+                    mock.patch('src.autopilot.aa_icon_mask.build_structural_mask',
+                               return_value=(ring, diagnostic)):
+                loc = localizer(icon_mask_enabled=True)
+                fix = loc.locate(frame_with_roi(image), 2.)
+            self.assertEqual(fix.reason, 'query_mask_too_small')
+            self.assertTrue(loc.last_query_mask['recovery']['reject_query'])
+            self.assertEqual(loc._sift.calls, [])
+
+    def test_localizer_uses_recovered_mask_once_and_does_not_cache_it(self):
+        loc = localizer(icon_mask_enabled=True)
+        image = blue_terrain_scene()
+        loc.locate(frame_with_roi(image), 2.)
+        self.assertTrue(loc.last_query_mask['recovery']['applied'])
+        self.assertEqual(len(loc._sift.calls), 1)
+        self.assertIsNot(loc._sift.calls[0][1], loc._mask)
+        loc.locate(frame_with_roi(background()), 3.)
+        self.assertNotIn('recovery', loc.last_query_mask)
+        np.testing.assert_array_equal(loc._sift.calls[-1][1], loc._mask)
+
+    def test_recovery_still_requires_half_ring_and_normal_feature_gate(self):
+        image = blue_terrain_scene()
+        image[100:] = color(3, 220, 220)
+        loc = localizer(icon_mask_enabled=True)
+        fix = loc.locate(frame_with_roi(image), 2.)
+        self.assertTrue(loc.last_query_mask['recovery']['applied'])
+        self.assertEqual(fix.reason, 'query_mask_too_small')
+        self.assertEqual(loc._sift.calls, [])
+        loc = localizer(icon_mask_enabled=True)
+        loc._sift = MaskConsumer(())
+        fix = loc.locate(frame_with_roi(blue_terrain_scene()), 2.)
+        self.assertEqual(fix.reason, 'few_query_keypoints')
+        self.assertEqual(len(loc._sift.calls), 1)
+        loc._gather.assert_not_called()
+        loc._matcher.knnMatch.assert_not_called()
+
+    def test_other_colors_inside_terrain_keep_original_dilation(self):
+        for hsv in ((25, 220, 240), (3, 220, 220), (175, 220, 220)):
+            with self.subTest(hsv=hsv):
+                image, ring = blue_terrain_scene(), fixed_ring()
+                image[45:52, 65:72] = color(*hsv)
+                coarse = build_icon_query_mask(image, ring)
+                result, diagnostic = recover_blue_terrain_query_mask(image, ring, coarse)
+                self.assertTrue(diagnostic['applied'])
+                self.assertEqual(result[48, 68], 0)
+                self.assertEqual(result[48, 74], 0)
+
+    def test_minimum_bounded_extension_only_when_sixty_pixel_core_is_insufficient(self):
+        image, ring = blue_terrain_scene(), fixed_ring()
+        core60, _ = recover_blue_terrain_query_mask(image, ring, np.zeros_like(ring))
+        yy, xx = np.ogrid[:SIDE, :SIDE]
+        squared = (xx-CENTER[0])**2+(yy-CENTER[1])**2
+        coarse = core60.copy()
+        outer = np.flatnonzero((ring > 0) & (squared > 68**2))
+        coarse.flat[outer[:9300-int(np.count_nonzero(coarse))]] = 255
+        result, diagnostic = recover_blue_terrain_query_mask(image, ring, coarse)
+        self.assertEqual(diagnostic['recovery_radius_px'], 61)
+        self.assertLessEqual(diagnostic['additional_core_pixels'], 512)
+        self.assertGreaterEqual(np.count_nonzero(result), .5*np.count_nonzero(ring))
+        np.testing.assert_array_equal(result[squared > 68**2], coarse[squared > 68**2])
+        # 原60px已足门时逐像素保持旧结果，不因可恢复更多纹理而继续扩大。
+        stable, stable_diagnostic = recover_blue_terrain_query_mask(image, ring, result)
+        np.testing.assert_array_equal(stable, result)
+        self.assertEqual(stable_diagnostic['reason'], 'coarse_sufficient')
+        too_little, diagnostic = recover_blue_terrain_query_mask(image, ring, np.zeros_like(ring))
+        np.testing.assert_array_equal(too_little, core60)
+        self.assertEqual(diagnostic['additional_core_pixels'], 0)
+
+    def test_invalid_recovery_geometry_and_types_are_rejected(self):
+        image, ring = blue_terrain_scene(), fixed_ring()
+        coarse = build_icon_query_mask(image, ring)
+        invalid = ((None, ring, coarse), (image.astype(np.float32), ring, coarse),
+                   (image[:-1], ring, coarse), (image, ring[:1], coarse),
+                   (image, ring.astype(np.float32), coarse), (image, ring, coarse.astype(bool)),
+                   (image, ring, np.full_like(coarse, 1)),
+                   (image, ring, np.full_like(coarse, 255)))
+        for frame, base, mask in invalid:
+            with self.assertRaises(ValueError):
+                recover_blue_terrain_query_mask(frame, base, mask)
+
+    def test_explicit_mask_still_rejects_without_recovery(self):
+        loc = localizer(icon_mask_enabled=True)
+        mask = np.zeros_like(loc._mask)
+        with mock.patch('src.autopilot.localizer.recover_blue_terrain_query_mask') as recovery:
+            fix = loc._locate_roi(MinimapRoi(blue_terrain_scene(), CENTER, 1.), 2., 0., query_mask=mask)
+        self.assertEqual(fix.reason, 'query_mask_too_small')
+        recovery.assert_not_called()
+        self.assertEqual(loc._sift.calls, [])
 
 
 class SiftIconMaskTests(unittest.TestCase):

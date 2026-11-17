@@ -1,3 +1,4 @@
+import { waitMapDisplay } from './map-display-helpers.mjs'
 /* global window, document */
 /** G35默认摘要隐私/路径确认/故障与任务schema独立；合成数据、Mock、隔离浏览器。 */
 export default async function environmentFlows(page, options, { check, until, nav }) {
@@ -162,7 +163,7 @@ export default async function environmentFlows(page, options, { check, until, na
   await nav('巡航')
   // schema故障场景重载了整个文档；先等待有效地图/底图完成首次挂载，再建立切页实例基线。
   await page.locator('.leaflet-container').waitFor()
-  await page.locator('img.leaflet-image-layer').waitFor()
+  await waitMapDisplay(page)
   await page.evaluate(() => {
     window.__g11Map = document.querySelector('.leaflet-container')
   })

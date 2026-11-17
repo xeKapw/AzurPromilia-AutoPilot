@@ -1,3 +1,4 @@
+import { mapDisplayRect } from './map-display-helpers.mjs'
 /* global window, document */
 /** 30/100点真实DOM长列表回归；只有合成文档、临时后端与MockRuntime。 */
 export default async function routeWorkbench(page, options, { check, until, nav, selectMap, api, answer }) {
@@ -137,7 +138,7 @@ export default async function routeWorkbench(page, options, { check, until, nav,
       throw new Error('选点布局实际值：' + JSON.stringify({ nearby, dockId, id }))
     check(true, `${count}点选择后属性就地展开且底部操作对象一致`)
     const before = await list.evaluate((element) => element.scrollTop)
-    const imageBefore = await page.locator('img.leaflet-image-layer').boundingBox()
+    const imageBefore = await mapDisplayRect(page, 'island')
     const altitude = properties.getByRole('spinbutton', { name: '升降秒数', exact: true })
     await altitude.fill('2.5')
     await settle()
@@ -147,7 +148,7 @@ export default async function routeWorkbench(page, options, { check, until, nav,
         Math.abs((await list.evaluate((element) => element.scrollTop)) - before) < 1,
       `${count}点修改升降不丢焦点或跳列表`,
     )
-    const imageAfter = await page.locator('img.leaflet-image-layer').boundingBox()
+    const imageAfter = await mapDisplayRect(page, 'island')
     check(
       Math.abs(imageBefore.x - imageAfter.x) < 1 &&
         Math.abs(imageBefore.y - imageAfter.y) < 1 &&

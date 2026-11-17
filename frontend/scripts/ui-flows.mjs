@@ -1,4 +1,5 @@
 /* global window, document */
+import { waitMapDisplay } from './map-display-helpers.mjs'
 import mapAids from './map-aids-flows.mjs'
 import discoveryEvidence from './discovery-evidence-flows.mjs'
 import mapStartup from './map-startup-flows.mjs'
@@ -15,6 +16,7 @@ export default async function run(page, options) {
   const expectedStartupErrors = []
   const consoleErrors = []
   const reads = new Map()
+  const explorationRequests = []
   let step = '启动'
   let savedRouteId = null
   let guideEvidence = null
@@ -37,6 +39,7 @@ export default async function run(page, options) {
   })
   page.on('request', (request) => {
     const url = new URL(request.url())
+    if (/^\/api\/maps\/[^/]+\/exploration$/.test(url.pathname)) explorationRequests.push(`${request.method()} ${url.pathname}`)
     if (request.method() === 'GET' && url.pathname.endsWith('/viewer')) {
       const key = url.pathname + url.search
       reads.set(key, (reads.get(key) ?? 0) + 1)
@@ -114,6 +117,16 @@ export default async function run(page, options) {
         }
       }
     })
+    if (options.guideSmoke) {
+      step = '坐标覆盖局部专项（不替代完整UI验收）'
+      await page.goto(options.base + '/?t=' + encodeURIComponent(options.token))
+      await page.getByRole('button', { name: '运行界面演示', exact: true }).waitFor()
+      await selectMap('验收甲地图')
+      await waitMapDisplay(page, 'island')
+      guideEvidence = await mapAids(page, options, { check, until, nav, selectMap, answer })
+      return { ok: pageErrors.length === 0 && consoleErrors.length === 0, scope: 'guide-smoke-only',
+        checks, guideEvidence, pageErrors, consoleErrors }
+    }
     step = '首屏地图查询门控'
     startupEvidence = await mapStartup(page, options, {
       check,
@@ -132,13 +145,7 @@ export default async function run(page, options) {
       async () => !(await page.getByRole('button', { name: '运行界面演示', exact: true }).isDisabled()),
       '替身启动门控未通过',
     )
-    await until(
-      async () =>
-        (await page.locator('.leaflet-container img.leaflet-image-layer').getAttribute('src'))?.includes(
-          '/maps/island/image',
-        ),
-      '执行地图底图尚未载入',
-    )
+    await waitMapDisplay(page, 'island')
     await page.evaluate(() => {
       window.__g11Map = document.querySelector('.leaflet-container')
     })
@@ -166,13 +173,15 @@ export default async function run(page, options) {
     editingEvidence = await routeEditing(page, options, { check, until, nav, api, answer })
     step = '运行环境身份与隐私'
     environmentEvidence = await environmentFlows(page, options, { check, until, nav })
-    step = '六页与80项schema的设置分组'
+    step = '六页与81项schema的设置分组'
     const schema = await api('/api/config/schema')
     const schemaItems = schema.categories.flatMap((cat) => cat.items)
-    check(schema.ready && schemaItems.length === 80, '使用真实80字段元数据')
+    const maskKey = '小地图图标遮挡掩膜'
+    const scaleRetryKey = 'AA尺度定位备用'
+    check(schema.ready && schemaItems.length === 81 && schemaItems.some((item) => item.key === scaleRetryKey), '使用含尺度备用的真实81字段元数据')
     const hiddenKeys = new Set([
       '冲刺加速', '冲刺时长(秒)', '冲刺冷却(秒)',
-      '发现识别方式', '地图探索偏好', '小地图图标遮挡掩膜', 'B转身点按时长倍率',
+      '发现识别方式', '地图探索偏好', 'B转身点按时长倍率',
       '启用旧版方案C', 'A大角快速转向', 'A跟随宽容恢复', 'B大角两阶段转向', 'B预测偏航恢复',
       'AA报告发布', 'AA持键续期', 'AA转身控制', 'AA发现领取',
       'AA定位影子', 'AA图标掩膜影子', 'AA跳变隔离影子', 'AA蛋壳复核影子',
@@ -202,7 +211,7 @@ export default async function run(page, options) {
       '镜头导航方案',
       '_起飞方式已确认',
     ])
-    check(schemaItems.filter((item) => hiddenKeys.has(item.key)).length === 46, '46项设置外配置仍保留在API schema中')
+    check(schemaItems.filter((item) => hiddenKeys.has(item.key)).length === 45, '45项设置外配置仍保留在API schema中')
     const settingsGroups = [
       {
         title: '飞行与动作',
@@ -225,6 +234,7 @@ export default async function run(page, options) {
           'B实测航迹镜头纠正',
         ],
       },
+      { title: '定位与恢复', keys: [maskKey] },
       {
         title: '速度与校准',
         keys: [
@@ -241,12 +251,12 @@ export default async function run(page, options) {
       '发现识别模型', '后台运行（实验）', '小地图可信分数', '小地图警戒分数',
       '小地图watch融合权重', '小地图低分连击上限', '盲推额度倍率', '小地图朝向算法',
       '镜头转向死区(度)', '大地图校准间隔(秒)', '_特殊巡航校准间隔秒',
-      '_速度增益(实测)', '巡航测试按键时长(秒)',
+      '_速度增益(实测)', '巡航测试按键时长(秒)', scaleRetryKey,
     ]
     const ordinaryKeys = settingsGroups.flatMap((group) => group.keys)
     const visibleKeys = [...ordinaryKeys, ...experimentalKeys]
     check(
-      ordinaryKeys.length === 21 && new Set(visibleKeys).size === 34 &&
+      ordinaryKeys.length === 22 && visibleKeys.length === 36 && new Set(visibleKeys).size === visibleKeys.length &&
         schemaItems.filter((item) => !hiddenKeys.has(item.key)).every((item) => visibleKeys.includes(item.key)),
       '普通与实验设置分组无重复遗漏',
     )
@@ -255,6 +265,14 @@ export default async function run(page, options) {
     for (const group of settingsGroups) {
       await page.getByRole('button', { name: group.title, exact: true }).click()
       await page.getByRole('heading', { name: group.title, level: 2, exact: true }).waitFor()
+      if (group.title === '定位与恢复') {
+        const mask = page.getByRole('switch', { name: maskKey, exact: true })
+        await mask.waitFor()
+        check(
+          (await mask.count()) === 1 && await mask.isEnabled() && (await mask.getAttribute('aria-checked')) === 'false',
+          '普通定位设置直接提供一个默认关闭的掩膜开关',
+        )
+      }
       const advanced = page.locator('summary').filter({ hasText: '高级参数' })
       if (await advanced.count()) {
         check(!(await advanced.evaluate((element) => element.parentElement.open)), '高级参数默认折叠：' + group.title)
@@ -289,7 +307,7 @@ export default async function run(page, options) {
           '设置页无重复入口：' + group.title + '/' + item.key,
         )
     }
-    check(fields === 21, '21项普通设置均可访问')
+    check(fields === 22, '22项普通设置均可访问')
     check((await page.getByRole('button', { name: '实验性选项', exact: true }).count()) === 0, '实验入口默认隐藏')
     await page.getByRole('button', { name: '关于与诊断', exact: true }).click()
     const version = page.getByRole('button', { name: /^版本 / })
@@ -303,13 +321,16 @@ export default async function run(page, options) {
         '巡航测试按键时长(秒)': '校准动作时长（秒）',
       }[key] ?? schemaItems.find((item) => item.key === key).label
       if (key === '发现识别模型') await page.locator('[data-config-key="发现识别模型"]').waitFor()
-      else await page.getByText(label, { exact: true }).waitFor()
+      else await page.locator('section[aria-labelledby="settings-experimental"] > fieldset')
+        .getByText(label, { exact: true }).waitFor()
     }
-    check(true, '13项实验与兼容设置解锁后可访问')
+    await page.locator(`article[data-config-key="${scaleRetryKey}"]`).waitFor()
+    check(true, '14项实验与兼容设置解锁后可访问')
     await page.getByRole('button', { name: '关于与诊断', exact: true }).click()
     await page.getByRole('button', { name: '关闭实验入口', exact: true }).click()
     check((await page.getByRole('button', { name: '实验性选项', exact: true }).count()) === 0, '实验入口可重新关闭')
     for (const name of ['发现', '航线', '记录', '外观', '巡航']) await nav(name)
+    check((await page.getByRole('switch', { name: maskKey, exact: true }).count()) === 0, '巡航页没有掩膜开关')
     check(
       await page.evaluate(() => document.querySelector('.leaflet-container') === window.__g11Map),
       '六页切换保持同图地图实例',
@@ -435,17 +456,11 @@ export default async function run(page, options) {
       )
     }
     await nav('巡航')
-    // 预设探索度偏好并刷新（让前端config读到新值），避免启动时弹出探索度对话框。
-    await page.request.post(options.base + '/api/maps/island/exploration', {
-      headers: { 'X-Kibo-Token': options.token },
-      data: { choice: 'low' },
-    })
-    await page.reload({ waitUntil: 'domcontentloaded' })
-    await page.locator('.leaflet-container').waitFor()
     await page.getByRole('button', { name: '运行界面演示', exact: true }).waitFor()
     await page.getByRole('button', { name: '运行界面演示', exact: true }).click()
     await page.getByRole('button', { name: '全局停止', exact: true }).waitFor()
     await page.locator('[data-runtime-status]').waitFor()
+    check(await page.getByRole('alertdialog').count() === 0, '巡航演示不弹探索度对话框')
     check(
       await page.getByRole('status', { name: '界面演示运行中（未连接游戏）', exact: true }).isVisible(),
       '导航状态灯明确演示而非真实巡航',
@@ -561,6 +576,7 @@ export default async function run(page, options) {
         (await page.locator('button[data-discovery-key]').count()) > 0,
       '过期发现保留为历史，不删除证据',
     )
+    check(explorationRequests.length === 0, `UI 流程没有探索度请求：${explorationRequests.join(', ')}`)
     check(pageErrors.length === 0 && consoleErrors.length === 0, '没有未预期页面/控制台错误')
     await page.setViewportSize({ width: 1100, height: 700 })
     await page.screenshot({ path: options.media + '-minimum-window.png' })

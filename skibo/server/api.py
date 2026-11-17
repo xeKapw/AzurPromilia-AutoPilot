@@ -92,7 +92,10 @@ class Api:
         self._img_cache_dir = self.root / 'cache' / 'webui'
         self.map_revision = time.time_ns()
         self._image_cache = OrderedDict()
+        # PNG 裁剪仍需解码源图；所有显示请求共用单路，避免拖动/多窗口并行解码。
+        self._map_image_lock = threading.Lock()
         self._tile_indexes = {}
+        self._map_display = None
         self.desktop_chrome = None
         from skibo.desktop import resource_root
         from skibo.runtime_identity import RuntimeIdentity
@@ -116,7 +119,7 @@ class Api:
                 from skibo.resource_setup import ResourceSetup
                 self._resource_setup = ResourceSetup(self.root, resource_root(),
                     readonly=self.readonly and not getattr(self, 'resource_install_enabled', False),
-                    is_busy=self._resource_busy)
+                    is_busy=self._resource_busy, on_map_installed=self._register_display_download)
             return self._resource_setup
 
     def resource_setup_status(self):
@@ -285,9 +288,6 @@ class Api:
         if config.get(SCHEME_CONFIG_KEY, SCHEME_DEFAULT) != SCHEME_AA:
             return None
         selected = experiment_registry.selection(config)
-        if (config.get(PERCEPTION_MODE_KEY, PERCEPTION_EXISTING) != PERCEPTION_EXISTING
-                and any(selected[key] != 'legacy' for key in ('icon_tracking', 'site_binding'))):
-            raise ValueError('连续识别与固定站点绑定本批仅支持现有识别，请切回现有识别或回退这两个模块')
         catalog = experiment_registry.catalog()
         resource_identity = None
         if selected['shell_shadow'] != 'off':
@@ -428,10 +428,6 @@ class Api:
         elif scheme == SCHEME_AA and any(config.get(k, False) is not False
                 for k in ('B大角两阶段转向', 'B预测偏航恢复')):
             combination_reason = '推荐导航不能混用两阶段转向或预测恢复。'
-        elif aa and perception != PERCEPTION_EXISTING and any(
-                config.get(k, experiment_registry.DEFAULTS[k]) != 'legacy'
-                for k in (experiment_registry.ICON_TRACKING_KEY, experiment_registry.SITE_BINDING_KEY)):
-            combination_reason = '推荐导航的连续识别／站点绑定新变体仅支持现有识别。'
 
         def projection(applies, consumer, scope, reason='', *, compatibility=False):
             status = 'compatibility' if compatibility else 'applicable' if applies else 'inapplicable'
@@ -475,8 +471,8 @@ class Api:
                 scope += ' · 同帧对照／蛋模型试用'
                 reason = '现有识别没有模型结果领取；两种模型方式分别使用所选领取实现。'
             elif key in (experiment_registry.ICON_TRACKING_KEY, experiment_registry.SITE_BINDING_KEY):
-                applies = aa and (value == 'legacy' or perception == PERCEPTION_EXISTING)
-                scope += ' · 新变体仅现有识别，legacy 保留原链'
+                applies = aa
+                scope += ' · 规则与蛋模型同帧融合；对照不改正式发现，legacy 保留原链'
             elif module['mode'] == 'shadow':
                 applies = aa and value != 'off'
                 scope += ' · 仅影子记录，不参与控制或正式发现'
@@ -622,7 +618,13 @@ class Api:
                     if '巡航航线' in task.default_config and mid != previous_mid:
                         patch['巡航航线'] = list(self._route_selections.get(mid, []))
                     preference = self._exploration_preference(current, mid)
-                    if preference is not None:
+                    if mid != previous_mid:
+                        # 旧版可能只保存了当前执行图的布尔值；随切图一次性归属，不在启动时写入。
+                        if (previous_mid and current.get(MINIMAP_MASK_CONFIG_KEY) is True
+                                and self._exploration_preference(current, previous_mid) is None):
+                            patch.update(self._exploration_patch(current, previous_mid, mask=True))
+                        patch[MINIMAP_MASK_CONFIG_KEY] = preference['mask'] if preference is not None else False
+                    elif preference is not None:
                         patch[MINIMAP_MASK_CONFIG_KEY] = preference['mask']
                 elif key == MINIMAP_MASK_CONFIG_KEY:
                     mid, _ = self._resolve_task_map(current.get('地图'))
@@ -676,6 +678,29 @@ class Api:
                 if key in ('地图', MINIMAP_MASK_CONFIG_KEY, LEGACY_SCHEME_CONFIG_KEY):
                     result['schema'] = self.config_schema()
                 return result
+            except Exception as exc:
+                return {'ok': False, 'error': str(exc)}
+
+    def confirm_takeoff(self, mode: str) -> dict:
+        """一次确认同时保存方式和标记；Config.update 原子落盘，失败整体回滚。"""
+        with self._lock:
+            try:
+                if not isinstance(mode, str) or mode not in ('双击空格', '长按空格'):
+                    raise ValueError('起飞方式必须选择双击空格或长按空格')
+                if error := self._config_write_error():
+                    raise ValueError(error)
+                task = self._task()
+                if task is None:
+                    raise ValueError('任务元数据未就绪')
+                if any(key not in task.default_config for key in ('起飞方式', '_起飞方式已确认')):
+                    raise ValueError('任务配置缺少起飞确认项')
+                patch = {'起飞方式': mode, '_起飞方式已确认': True}
+                if self.readonly:
+                    self._override.update(patch)
+                else:
+                    task.config.update(patch)
+                return {'ok': True, 'readonly': self.readonly, 'mode': mode, 'confirmed': True,
+                        'schema': self.config_schema()}
             except Exception as exc:
                 return {'ok': False, 'error': str(exc)}
 
@@ -792,12 +817,31 @@ class Api:
 
     # ── ViewerData（记录链）────────────────────────────────
 
+    def _live_discovery_snapshot(self):
+        """只读当前运行的不可变引用；不等待识别锁，也不从元数据替身取旧run。"""
+        task = getattr(self.runtime, 'task', None)
+        if task is None or not getattr(task, 'enabled', False):
+            return None
+        journal = getattr(task, '_discoveries', None)
+        snapshot = getattr(journal, 'live_snapshot', None)
+        output = getattr(task, '_first_out', None)
+        if (snapshot is None or output is None or getattr(task, '_first_report', {}).get('finalized')
+                or snapshot.run_id != Path(output).name
+                or snapshot.map_id != str(journal.map_id)
+                or snapshot.route_id != (str(task._patrol_active_route_id)
+                    if getattr(task, '_patrol_active_route_id', None) is not None else None)):
+            return None
+        if getattr(self.runtime, 'task', None) is not task or getattr(task, '_discoveries', None) is not journal:
+            return None
+        return snapshot
+
     def _vd(self):
         with self._lock:
             if self._viewer is None:
                 from viewer.data import ViewerData
                 # Web 读取不能隐式落盘；基线在显式保存 / 重置时创建。
-                self._viewer = ViewerData(self.root, create_baseline=False)
+                self._viewer = ViewerData(self.root, create_baseline=False,
+                                          live_snapshot_provider=self._live_discovery_snapshot)
             return self._viewer
 
     def maps(self) -> dict:
@@ -841,6 +885,8 @@ class Api:
         self.map_revision += 1
         self._image_cache.clear()
         self._tile_indexes.clear()
+        if self._map_display is not None:
+            self._map_display.cancel()
         return {**self.maps(), 'readonly': self.readonly, 'map_revision': str(self.map_revision),
                 'issues': self._vd().map_issues()}
 
@@ -864,38 +910,97 @@ class Api:
             except (ValueError, OSError) as exc:
                 return {'ok': False, 'error': str(exc)}
 
-    def map_image(self, mid: str, width: int = 2000) -> tuple[bytes, str]:
-        """按源文件版本缓存到内存；GET与只读会话都不创建缓存文件。"""
-        width = max(400, min(int(width or 2000), 4096))
-        try:
-            target = next((m for m in self._vd().map_payload().get('maps', []) if m.get('id') == mid), None)
-            path = Path(target['image_path']) if target and target.get('image_path') else None
-            if path is None:
-                return b'', 'image/jpeg'
-            stat = path.stat()
-            key = (mid, str(path), stat.st_mtime_ns, stat.st_size, width, self.map_revision)
-            with self._lock:
-                if key in self._image_cache:
-                    self._image_cache.move_to_end(key)
-                    return self._image_cache[key], 'image/jpeg'
-            from PIL import Image
-            with Image.open(path) as image:
-                height = max(1, round(image.height * width / image.width))
-                if height > 4096:
-                    width, height = max(1, round(width * 4096 / height)), 4096
-                image = image.convert('RGB').resize((width, height), Image.Resampling.LANCZOS)
-                buffer = io.BytesIO()
-                image.save(buffer, 'JPEG', quality=82, optimize=True)
-                data = buffer.getvalue()
-            with self._lock:
-                self._image_cache[key] = data
-                while len(self._image_cache) > 4:
-                    self._image_cache.popitem(last=False)
-            return data, 'image/jpeg'
-        except (OSError, ValueError, KeyError):
-            return b'', 'image/jpeg'
+    def map_image(self, mid: str, width: int = 2000, *,
+                  region: tuple[float, float, float, float] | None = None) -> tuple[bytes, str]:
+        """显示专用：归一化左上原点裁剪，最多2048px；只缓存4份编码结果，不写盘。
 
-    # ── 底图瓦片金字塔（与 Qt 画布共用 src/map/map_tiles.py）────────
+        原图PNG仍需单份完整解码；单路锁避免并行峰值。先裁剪/缩小再转RGB，
+        不保留解码大图，也不制造第二份8192全图。已有整图调用保持兼容。
+        """
+        width = max(1, min(int(width or 2000), 2048 if region is not None else 4096))
+        if region is not None and (len(region) != 4 or not all(math.isfinite(v) for v in region)
+                                   or not (0 <= region[0] < region[2] <= 1
+                                           and 0 <= region[1] < region[3] <= 1)):
+            return b'', 'image/jpeg'
+        if region is not None:
+            # 准备期间返回未就绪，不把大图解码转嫁给导航GET线程。
+            with self._map_image_lock:
+                service = self._display_service()
+                return service.image_region(self._display_job(mid), width, region), 'image/jpeg'
+        from PIL import Image
+        with self._map_image_lock:
+            try:
+                vd = self._vd()
+                target = next((m for m in vd.map_payload().get('maps', []) if m.get('id') == mid), None)
+                path = Path(target['image_path']) if target and target.get('image_path') else None
+                # 放大时必须从已校验原图取细节，而不是 *_display.png 的缩略副本。
+                if region is not None:
+                    world = vd.maps.get(mid)
+                    original = world.base_image_path if world is not None else None
+                    if original is not None:
+                        path = original
+                if path is None:
+                    return b'', 'image/jpeg'
+                stat = path.stat()
+                key = (mid, str(path), stat.st_mtime_ns, stat.st_size, width, region, self.map_revision)
+                with self._lock:
+                    if key in self._image_cache:
+                        self._image_cache.move_to_end(key)
+                        return self._image_cache[key], 'image/jpeg'
+                with Image.open(path) as image:
+                    x0, y0, x1, y1 = region or (0, 0, 1, 1)
+                    box = (x0 * image.width, y0 * image.height, x1 * image.width, y1 * image.height)
+                    sw, sh = box[2] - box[0], box[3] - box[1]
+                    # 不上采样；高清请求超过原图分辨率时由浏览器自然放大。
+                    scale = min(1., width / sw, (2048 if region is not None else 4096) / sh)
+                    size = (max(1, round(sw * scale)), max(1, round(sh * scale)))
+                    with image.resize(size, Image.Resampling.LANCZOS, box=box) as resized:
+                        with resized.convert('RGB') as rgb:
+                            buffer = io.BytesIO()
+                            rgb.save(buffer, 'JPEG', quality=95 if region is not None else 82,
+                                     subsampling=0, optimize=True)
+                            data = buffer.getvalue()
+                with self._lock:
+                    self._image_cache[key] = data
+                    while len(self._image_cache) > 4:
+                        self._image_cache.popitem(last=False)
+                return data, 'image/jpeg'
+            except (OSError, ValueError, KeyError, Image.DecompressionBombError):
+                return b'', 'image/jpeg'
+
+    def _display_service(self):
+        with self._lock:
+            if self._map_display is None:
+                from skibo.desktop import resource_root
+                from skibo.map_display import MapDisplay, checked_path
+                output = None if self.readonly else checked_path(self.root / 'resource_setup/display_generations', self.root)
+                self._map_display = MapDisplay(self.root,
+                    catalog=resource_root() / 'resources/setup-catalog.json', output=output,
+                    is_busy=self._resource_busy)
+            return self._map_display
+
+    def _register_display_download(self, source, entry, proofs):
+        self._display_service().register_download(source, entry, proofs)
+
+    def _display_job(self, mid):
+        world = self._vd().maps.get(mid)
+        if world is None or world.base_image_path is None:
+            return None
+        return self._display_service().request(mid, world.base_image_path,
+                                               world.world_size or [8192, 8192])
+
+    def map_tiles_meta(self, mid):
+        service = self._display_service()
+        return {**service.status(self._display_job(mid)), 'mid': mid, 'revision': str(self.map_revision)}
+
+    def map_tile_path(self, mid, z, x, y, revision=''):
+        return self._display_service().path(self._display_job(mid), z, x, y, revision)
+
+    def close_map_display(self):
+        service = self._map_display
+        return service.close() if service is not None else True
+
+    # ── 旧底图瓦片索引兼容读取 ─────────
 
     def _tile_index(self, mid: str):
         key = (mid, self.map_revision)
@@ -1179,7 +1284,7 @@ class Api:
 
     def appearance(self) -> dict:
         with self._lock:
-            base = {'theme': 'dark', 'palette': 'sprout', 'corner': 'rounded',
+            base = {'theme': 'light', 'palette': 'sprout', 'corner': 'rounded',
                     'reduced_motion': False, 'accent': 'purple'}
             if self._appearance_override is not None:
                 return {'ok': True, 'readonly': self.readonly, 'settings': dict(self._appearance_override)}
@@ -1305,11 +1410,7 @@ class Api:
                     if task is None:
                         return {'ok': False, 'error': '任务元数据未就绪'}
                     current = self._current_config(task, task.default_config)
-                    mid, _ = self._resolve_task_map(current.get('地图'))
-                    preference = self._exploration_preference(current, mid)
-                    if preference is None or preference.get('choice') not in ('high', 'low'):
-                        return {'ok': False, 'error': '请先在巡航页确认当前地图的解谜和调查探索度',
-                                'requires_exploration': True, 'map_id': mid}
+                    self._resolve_task_map(current.get('地图'))
                     if not getattr(self.runtime, 'simulate', False):
                         failed = [row['text'] for row in self.gates()['rows'] if not row['ok']]
                         if failed:

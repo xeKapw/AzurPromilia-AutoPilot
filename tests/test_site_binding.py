@@ -101,14 +101,16 @@ class SiteBindingTests(unittest.TestCase):
             self.assertIsNone(result['position'])
             self.assertEqual(result['total_candidates'], 2)
 
-    def test_far_and_edge_only_return_bearing_candidates(self):
+    def test_far_and_edge_unique_catalog_match_is_not_measured_range(self):
         for distance in (46., 49.):
             binder = self.binder(catalog(('egg:1', (100., 0.))))
             for index in range(2):
                 label, values = observation(index, distance=distance)
                 result = binder.observe(label, **values)
-                self.assertEqual(result['status'], 'bearing_candidates')
-                self.assertIsNone(result['position'])
+                self.assertEqual(result['status'], 'catalog_associated')
+                self.assertEqual(result['method'], 'same_frame_bearing_catalog')
+                self.assertFalse(result['measurement'])
+                self.assertEqual(result['position'], [100., 0.])
                 self.assertIsNone(result['projection']['position'])
                 self.assertIsNone(result['projection']['apparent_distance_m'])
 

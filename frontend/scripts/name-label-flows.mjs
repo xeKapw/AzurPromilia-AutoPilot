@@ -1,3 +1,4 @@
+import { waitMapDisplay, mapDisplayRect } from './map-display-helpers.mjs'
 /* global window, document */
 /** G16真实DOM矩形/键盘/交互；只用临时合成5000点，不引入生产调试全局。 */
 export default async function nameLabels(page, options, { check, until, nav, selectMap, api }) {
@@ -59,12 +60,12 @@ export default async function nameLabels(page, options, { check, until, nav, sel
     })
     return value
   }
-  const zoomNames = async () => {
+  const zoomNames = async (mid = 'forest') => {
     await page.getByRole('button', { name: '适应全图', exact: true }).click()
     await page.waitForTimeout(650)
     // 从实际底图投影判断倍率，不能把固定点击次数当作相同视口。
     for (let i = 0; i < 8; i++) {
-      const image = await page.locator('img.leaflet-image-layer').boundingBox()
+      const image = await mapDisplayRect(page, mid)
       if (image.width >= 512 * 8 - 1) break
       await page.getByRole('button', { name: '放大', exact: true }).click()
       await page.waitForTimeout(350)
@@ -73,10 +74,7 @@ export default async function nameLabels(page, options, { check, until, nav, sel
   }
   await nav('巡航')
   await selectMap('验收乙地图')
-  await until(
-    async () => (await page.locator('img.leaflet-image-layer').getAttribute('src')).includes('/maps/forest/image'),
-    '压力底图未加载',
-  )
+  await waitMapDisplay(page, 'forest')
   const before = (await api('/api/maps/forest/geometry')).map
   check(before.spawns.length === 5000, '高密度名称验收确有5000个目录点')
   await toggle(true)
@@ -89,8 +87,8 @@ export default async function nameLabels(page, options, { check, until, nav, sel
       [...document.querySelectorAll('.map-spawn-name')].map((element) => [element.dataset.pointId, element]),
     )
   })
-  const evidence = await page.evaluate((geometry) => {
-    const image = document.querySelector('img.leaflet-image-layer').getBoundingClientRect()
+  const imageRect = await mapDisplayRect(page, 'forest')
+  const evidence = await page.evaluate(({ geometry, image }) => {
     const map = document.querySelector('.leaflet-container').getBoundingClientRect()
     const labels = [...document.querySelectorAll('.map-spawn-name')]
     const named = new Set(labels.map((element) => element.dataset.pointId))
@@ -118,7 +116,7 @@ export default async function nameLabels(page, options, { check, until, nav, sel
       )
       .slice(0, 5)
     return { points, visibleCount: visible.length, viewport: [window.innerWidth, window.innerHeight] }
-  }, before)
+  }, { geometry: before, image: imageRect })
   check(evidence.visibleCount >= 50 && evidence.points.length >= 3, '密集视口存在至少三个未显示名称的目录点')
   evidence.image = options.media + '-names-dense.png'
   await page.screenshot({ path: evidence.image })
@@ -192,7 +190,7 @@ export default async function nameLabels(page, options, { check, until, nav, sel
   await until(async () => (await names.count()) === 0, '低缩放仍有名称')
   check(true, '低缩放保留原名称显示门槛')
   await selectMap('验收甲地图')
-  await zoomNames()
+  await zoomNames('island')
   await until(async () => (await names.count()) === 1, '稀疏地图的名称不应被隐藏')
   check(true, '稀疏地图有空间时显示全部名称')
   await selectMap('验收乙地图')

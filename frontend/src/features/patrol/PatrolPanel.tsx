@@ -5,7 +5,6 @@ import { useEffect, useRef, useState } from 'react'
 import { Panel } from '@/components/shell/Panel'
 import { Button } from '@/components/ui/button'
 import { Segmented } from '@/components/ui/segmented'
-import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
 import { mapController } from '@/features/map/controller'
 import {
@@ -14,12 +13,11 @@ import {
   useMapPending,
   useConfigSchema,
   useConfigSet,
+  useTakeoffConfirm,
   useEngineCommand,
   useGates,
   useHealth,
   useMaps,
-  readMapExploration,
-  useMapExplorationSet,
   usePerceptionModels,
   useRoutes,
 } from '@/lib/queries'
@@ -29,8 +27,6 @@ import {
   isTaskActive,
   patrolStartState,
   PATROL_CALIBRATION_KEY,
-  MAP_EXPLORATION_KEY,
-  MINIMAP_MASK_KEY,
   TAKEOFF_MODE_KEY,
   TAKEOFF_CONFIRMED_KEY,
   runtimePresentation,
@@ -38,7 +34,6 @@ import {
   type PatrolStartContext,
   type PatrolStartWrite,
 } from '@/lib/patrol-state'
-import type { MapExplorationPreference } from '@/lib/types'
 import { LiveStatus } from './LiveStatus'
 import { LastResult } from './LastResult'
 import { MissingResourcesNotice } from '@/features/setup/MissingResourcesNotice'
@@ -111,7 +106,6 @@ export function PatrolPanel() {
             {active ? <LiveStatus /> : <GateSummary />}
             <ModeSection locked={active || preparing} conversion={conversion} onConversionChange={setConversion} />
             <RouteList locked={active || preparing || conversion?.converting === true} />
-            <MaskOptions locked={active || preparing || conversion?.converting === true} />
           </>
         )}
       </div>
@@ -143,76 +137,6 @@ function FocusRoutes() {
         <Crosshair />
       </Button>
     </Tip>
-  )
-}
-
-function MaskOptions({ locked }: { locked: boolean }) {
-  const item = useConfigItem(MINIMAP_MASK_KEY)
-  const { mapId } = useUi()
-  const schema = useConfigSchema()
-  const pending = useConfigPending()
-  const mapPending = useMapPending()
-  const save = useMapExplorationSet()
-  const inFlight = useRef(false)
-  const [sessionOnly, setSessionOnly] = useState(false)
-  const disabled = locked || pending || mapPending || schema.data?.map_id !== mapId || !item
-  const change = async (mask: boolean) => {
-    if (disabled || inFlight.current) return
-    inFlight.current = true
-    try {
-      const result = await save.mutateAsync({ mid: mapId, mask })
-      setSessionOnly(result.readonly === true)
-    } catch {
-      // mutation.error 显示失败；控件仍显示服务器最后确认的值。
-    } finally {
-      inFlight.current = false
-    }
-  }
-  return (
-    <details className="mt-4 border-t border-border/60 pt-3">
-      <summary className="cursor-pointer rounded-lg py-2 text-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring">不常用选项</summary>
-      <fieldset disabled={disabled} className="space-y-2 py-2">
-        <label className="flex items-center justify-between gap-3 text-sm">
-          小地图图标遮挡掩膜
-          <Switch aria-label="小地图图标遮挡掩膜" checked={item?.value === true} onCheckedChange={(mask) => void change(mask)} />
-        </label>
-        <p className="text-xs leading-relaxed text-muted-foreground">过滤小地图上高亮图标的干扰。探索度高通常关闭，低通常开启；手动调整会记住当前地图的选择。</p>
-        {sessionOnly && <p role="status" className="text-xs text-muted-foreground">只读模式：仅对当前会话生效，未写盘。</p>}
-        {save.error && <p role="alert" className="text-xs text-destructive">保存失败：{save.error.message}</p>}
-      </fieldset>
-    </details>
-  )
-}
-
-type ExplorationChoice = 'high' | 'low' | null
-interface ExplorationPrompt {
-  name: string
-  resolve: (choice: ExplorationChoice) => void
-}
-
-function ExplorationDialog({ prompt, onChoose }: { prompt: ExplorationPrompt | null; onChoose: (choice: ExplorationChoice) => void }) {
-  const cancel = useRef<HTMLButtonElement | null>(null)
-  return (
-    <AlertDialog.Root open={prompt !== null} onOpenChange={(open) => { if (!open) onChoose(null) }}>
-      {prompt && <AlertDialog.Portal>
-        <AlertDialog.Overlay className="fixed inset-0 z-[2200] bg-foreground/25 dark:bg-background/75" />
-        <AlertDialog.Content
-          data-themed-dialog
-          className="fixed top-1/2 left-1/2 z-[2201] w-[min(420px,calc(100vw-48px))] -translate-x-1/2 -translate-y-1/2 rounded-2xl border bg-card p-6 text-card-foreground shadow-2xl outline-none"
-          onOpenAutoFocus={(event) => { event.preventDefault(); cancel.current?.focus() }}
-          onKeyDown={(event) => event.stopPropagation()}
-        >
-          <AlertDialog.Title className="text-base font-semibold">{prompt.name.endsWith('地图') ? prompt.name : `${prompt.name}地图`}的解谜和调查探索度如何？</AlertDialog.Title>
-          <AlertDialog.Description className="mt-3 text-xs leading-relaxed text-muted-foreground">这决定是否启用小地图图标遮挡掩膜。高：关闭掩膜；低：开启掩膜。每张地图只询问一次，之后可在巡航页“不常用选项”调整。</AlertDialog.Description>
-          <div className="mt-6 flex justify-end gap-2">
-            {/* data-dialog-confirm/cancel 供验收脚本的选择应答观察器使用：true→高，false→取消 */}
-            <AlertDialog.Cancel asChild><Button ref={cancel} variant="outline" data-dialog-cancel onClick={() => onChoose(null)}>取消</Button></AlertDialog.Cancel>
-            <AlertDialog.Action asChild><Button variant="secondary" data-dialog-confirm onClick={() => onChoose('high')}>高</Button></AlertDialog.Action>
-            <AlertDialog.Action asChild><Button onClick={() => onChoose('low')}>低</Button></AlertDialog.Action>
-          </div>
-        </AlertDialog.Content>
-      </AlertDialog.Portal>}
-    </AlertDialog.Root>
   )
 }
 
@@ -274,7 +198,7 @@ function ActionBar({
   const qc = useQueryClient()
   const cmd = useEngineCommand()
   const set = useConfigSet()
-  const explorationSet = useMapExplorationSet()
+  const confirmTakeoff = useTakeoffConfirm()
   const health = useHealth()
   const selection = useSelectedRoutes()
   const schema = useConfigSchema()
@@ -287,14 +211,6 @@ function ActionBar({
   const inFlight = useRef(false)
   const mounted = useRef(true)
   const [startError, setStartError] = useState('')
-  const [prompt, setPrompt] = useState<ExplorationPrompt | null>(null)
-  const promptRef = useRef<ExplorationPrompt | null>(null)
-  const chooseExploration = (choice: ExplorationChoice) => {
-    const current = promptRef.current
-    promptRef.current = null
-    if (mounted.current) setPrompt(null)
-    current?.resolve(choice)
-  }
   const [takeoff, setTakeoff] = useState<TakeoffPrompt | null>(null)
   const takeoffRef = useRef<TakeoffPrompt | null>(null)
   const chooseTakeoff = (choice: TakeoffChoice) => {
@@ -326,8 +242,6 @@ function ActionBar({
     mounted.current = true
     return () => {
       mounted.current = false
-      promptRef.current?.resolve(null)
-      promptRef.current = null
       takeoffRef.current?.resolve(null)
       takeoffRef.current = null
     }
@@ -404,7 +318,7 @@ function ActionBar({
         current.conversionProblem
       ) {
         changed = true
-        chooseExploration(null)
+        chooseTakeoff(null)
       }
     }
     const unsubscribe = [
@@ -414,7 +328,7 @@ function ActionBar({
             event.mutation.options.mutationKey?.[0] === 'config-write' &&
             event.mutation.state.variables !== ownOperation) {
           changed = true
-          chooseExploration(null)
+          chooseTakeoff(null)
         }
       }),
     ]
@@ -422,42 +336,8 @@ function ActionBar({
       observe()
       if (!mounted.current || changed) throw new Error('启动条件已变化，请重新检查后开始')
     }
-    let phase = '探索度读取失败'
+    let phase = '校准策略设置失败'
     try {
-      const exploration = await readMapExploration(initialContext.mapId)
-      ensureCurrent()
-      if (!exploration.ok || exploration.map_id !== initialContext.mapId) throw new Error('后端未确认当前地图探索偏好')
-      const saved = initialValue(MAP_EXPLORATION_KEY) as Record<string, MapExplorationPreference> | undefined
-      if (JSON.stringify(exploration.preference) !== JSON.stringify(saved?.[initialContext.mapId] ?? null)) {
-        void qc.invalidateQueries({ queryKey: ['config'] })
-        throw new Error('地图探索偏好已变化，请刷新后重新开始')
-      }
-      if (exploration.preference?.choice !== 'high' && exploration.preference?.choice !== 'low') {
-        phase = '启动已取消'
-        const choice = await new Promise<ExplorationChoice>((resolve) => {
-          const next = { name: initialContext.maps.data?.find((map) => map.id === initialContext.mapId)?.name ?? initialContext.mapId, resolve }
-          promptRef.current = next
-          setPrompt(next)
-        })
-        ensureCurrent()
-        if (choice === null) return
-        phase = '探索度保存失败'
-        const preference = { choice, mask: choice === 'low' }
-        allowWrite(MAP_EXPLORATION_KEY, { ...saved, [initialContext.mapId]: preference })
-        allowWrite(MINIMAP_MASK_KEY, preference.mask)
-        const operation = { mid: initialContext.mapId, choice }
-        ownOperation = operation
-        const result = await explorationSet.mutateAsync(operation)
-        ownOperation = null
-        ensureCurrent()
-        if (!result.ok || result.map_id !== initialContext.mapId ||
-            result.preference?.choice !== choice || result.preference.mask !== preference.mask)
-          throw new Error('后端未确认探索度与掩膜，未启动')
-        if (mounted.current) setSessionOnly(result.readonly === true)
-      } else if (initialValue(MINIMAP_MASK_KEY) !== exploration.preference.mask) {
-        throw new Error('掩膜与地图偏好不一致，请重新选择执行地图后开始')
-      }
-      phase = '校准策略设置失败'
       if (initial.calibration?.value !== initial.requiredCalibration) {
         ensureCurrent()
         allowWrite(PATROL_CALIBRATION_KEY, initial.requiredCalibration)
@@ -487,16 +367,12 @@ function ActionBar({
         phase = '起飞方式保存失败'
         allowWrite(TAKEOFF_MODE_KEY, chosen)
         allowWrite(TAKEOFF_CONFIRMED_KEY, true)
-        const modeWrite = { key: TAKEOFF_MODE_KEY, value: chosen }
-        ownOperation = modeWrite
-        const savedMode = await set.mutateAsync(modeWrite)
+        const operation = { mode: chosen }
+        ownOperation = operation
+        const result = await confirmTakeoff.mutateAsync(operation)
         ownOperation = null
-        if (!savedMode.ok) throw new Error(savedMode.error ?? '后端未确认起飞方式')
-        const confirmWrite = { key: TAKEOFF_CONFIRMED_KEY, value: true }
-        ownOperation = confirmWrite
-        const savedConfirm = await set.mutateAsync(confirmWrite)
-        ownOperation = null
-        if (!savedConfirm.ok) throw new Error(savedConfirm.error ?? '后端未确认起飞方式')
+        ensureCurrent()
+        if (mounted.current) setSessionOnly((value) => value || result.readonly === true)
       }
       ensureCurrent()
       const currentContext = readCurrent()
@@ -514,7 +390,7 @@ function ActionBar({
     } finally {
       unsubscribe.forEach((stop) => stop())
       inFlight.current = false
-      chooseExploration(null)
+      chooseTakeoff(null)
       if (mounted.current) onPreparingChange(false)
     }
   }
@@ -549,9 +425,6 @@ function ActionBar({
   const problem = preparing ? '正在准备巡航，请稍候' : state.problem
   return (
     <div className="flex flex-col gap-2">
-      <ExplorationDialog prompt={prompt} onChoose={(choice) => {
-        if (prompt && promptRef.current === prompt) chooseExploration(choice)
-      }} />
       <TakeoffDialog prompt={takeoff} onChoose={(choice) => {
         if (takeoff && takeoffRef.current === takeoff) chooseTakeoff(choice)
       }} />

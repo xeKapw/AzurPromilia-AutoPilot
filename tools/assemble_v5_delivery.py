@@ -18,13 +18,12 @@ def sha256_file(path: Path) -> str:
 _verify = json.loads((ROOT / 'out' / 'v5-user-download' / 'result.json').read_text(encoding='utf-8'))
 assert _verify.get('ok') is True, 'v5实机下载验证未通过，禁止组装交付'
 READ_VERIFY = {
-    'tiles': f"{sum(p['tiles_completed'] for p in _verify['progress']['packages'].values())}/"
-             f"{sum(p['tiles_total'] for p in _verify['progress']['packages'].values())}",
-    'network_bytes': _verify['progress'].get('network_bytes'),
     'maps_sha256': {m['map']: m['sha256'] for m in _verify['maps']},
+    'map_bytes': {m['map']: m['bytes'] for m in _verify['maps']},
     'routes': _verify['routes'],
     'navigation_decode': _verify.get('navigation_decode'),
     'preflight_ok': _verify.get('preflight_ok'),
+    'checks': [c['name'] for c in _verify.get('checks', []) if c.get('passed')],
     'source': 'out/v5-user-download/result.json',
 }
 

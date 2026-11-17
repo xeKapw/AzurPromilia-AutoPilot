@@ -9,11 +9,12 @@ HUD（守卫缓存），定位线程做走廊定位。阻塞动作（开大地�
 from __future__ import annotations
 
 import math
+from pathlib import Path
 import re
 import threading
 import time
 from collections import deque
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 from src.map.geometry import Point
 from src.map.wasd_navigation import NavigationError
@@ -86,6 +87,14 @@ class _EndpointFixResult:
     retry_reserved: bool
     local_reason: str
     reason: str
+
+
+@dataclass(frozen=True)
+class _DiscoveryFixResult:
+    """发现旁路重用定位工作器，结果不注入导航估计。"""
+
+    fix: Fix
+    source: dict
 
 
 class AutopilotPatrolRunner:
@@ -224,6 +233,9 @@ class AutopilotPatrolRunner:
             try:
                 corridor = CorridorImage.from_matcher(matcher, self._base_image(task, matcher))
                 options = {"icon_mask_enabled": self.icon_mask_enabled} if self.backend == "sift" else {}
+                selected = getattr(self, 'experiment_selection', {})
+                if self.backend == 'sift' and selected.get('scale_retry') == 'guarded':
+                    options['scale_retry_mode'] = 'guarded'
                 localizer = create_localizer(self.backend, corridor, **options)
             except LocalizerUnavailable as exc:
                 raise NavigationError(str(exc)) from None
@@ -275,10 +287,12 @@ class AutopilotPatrolRunner:
         self._endpoint_stamps = set()
         self._endpoint_suspended = False
         self._raw_fixes = deque(maxlen=32)
-        # 仅目录落图使用；共享已复制原帧引用，最多三份，不在主线程等待识别。
-        self._discovery_frame_lock = threading.Lock()
-        self._discovery_frames = deque(maxlen=3)
-        self._discovery_ready = deque(maxlen=3)
+        self._last_discovery_capture_stamp = -math.inf
+        self._last_discovery_sample_stamp = -math.inf
+        self._discovery_fix_lock = threading.Lock()
+        self._discovery_fix_pending = None
+        self._discovery_fix_stamps = deque(maxlen=16)
+        self._world_range_probe = None
         self._frame_stamp = 0.0
         self._last_frame_at = self._started_at
         self._resumed_at = self._started_at
@@ -497,10 +511,13 @@ class AutopilotPatrolRunner:
             return None
 
     def _resume(self, *, grace=STARTUP_GRACE):
-        with self._discovery_frame_lock:
-            self._discovery_frames.clear()
-            self._discovery_ready.clear()
-            self._last_discovery_pair_stamp = -math.inf
+        self._last_discovery_capture_stamp = -math.inf
+        self._last_discovery_sample_stamp = -math.inf
+        lock = getattr(self, '_discovery_fix_lock', None)
+        if lock is not None:
+            with lock:
+                self._discovery_fix_pending = None
+                self._discovery_fix_stamps.clear()
         self._invalidate_endpoint()
         self._endpoint_suspended = False
         now = self.clock.perf_counter()
@@ -509,6 +526,12 @@ class AutopilotPatrolRunner:
             trial.reset(getattr(self.task, '_patrol_active_route_id', None), after=now, reason='navigation_resume')
         self.guard.reset()
         self.odometry.reset()
+        reset_scale = getattr(self.localizer, 'reset_scale_profile', None)
+        if callable(reset_scale):
+            reset_scale()
+        break_continuity = getattr(self.est, 'break_odometry_continuity', None)
+        if callable(break_continuity):
+            break_continuity('navigation_resume')
         self._guard_seen = False
         self._guard_ok_at = -math.inf
         self._resumed_at = now
@@ -718,7 +741,8 @@ class AutopilotPatrolRunner:
             stats["vo_reads"] += 1
             if odo.accepted:
                 stats["vo_accepted"] += 1
-                self.est.observe_odometry(odo)
+            if self.est.observe_odometry(odo):
+                stats["vo_fused"] = stats.get("vo_fused", 0) + 1
         self._timing("perceive", self.clock.perf_counter() - started)
         source_context = None
         journal = getattr(self.task, '_discoveries', None)
@@ -735,18 +759,54 @@ class AutopilotPatrolRunner:
                                   route_id=getattr(self.task, '_patrol_active_route_id', None), epoch=trial.epoch)
         shared = frame.copy()
         st = self.est.state(stamp)
+        now = self.clock.perf_counter()
+        binding = journal is not None and getattr(journal, 'site_binding_enabled', False)
+        navigation_due = now-self._last_fix_submit >= self.FIX_INTERVAL and self.pipeline.fix.idle
+        sample = binding and (navigation_due
+            or stamp-getattr(self, '_last_discovery_sample_stamp', -math.inf) >= .25)
+        if sample:
+            self._last_discovery_sample_stamp = stamp
+        if source_context is not None and binding:
+            source_context = dict(source_context, discovery_sample=sample)
         if source_context is None:
             self.pipeline.slow.submit(self._slow_job, shared, stamp, st.position, st.position_sigma)
         else:
             self.pipeline.slow.submit(self._slow_job, shared, stamp, st.position, st.position_sigma, source_context)
-        now = self.clock.perf_counter()
-        if now - self._last_fix_submit >= self.FIX_INTERVAL and self.pipeline.fix.idle:
+        # 沿v4/v5的导航节拍：发现只消费原定位，不强迫额外导航fix或占用其工作槽。
+        if navigation_due:
             prior, radius = self._fix_prior(stamp)
-            if (source_context is not None and journal is not None
-                    and getattr(journal, 'site_binding_enabled', False)):
-                with self._discovery_frame_lock:
-                    self._discovery_frames.append((stamp, shared, dict(source_context)))
-            self._submit_fix(shared, stamp, prior, radius, now)
+            if self._submit_fix(shared, stamp, prior, radius, now) and binding:
+                self._remember_discovery_fix(stamp)
+
+    def _remember_discovery_fix(self, stamp):
+        lock = getattr(self, '_discovery_fix_lock', None)
+        if lock is not None:
+            with lock:
+                self._discovery_fix_stamps.append(stamp)
+
+    def _queue_discovery_fix(self, frame, stamp, pose, source):
+        """慢线程只保留一个原帧引用；主线程有容量才提交，不抢占导航定位。"""
+        lock = getattr(self, '_discovery_fix_lock', None)
+        if (lock is None or source is None or not source.get('frame_id') or pose is None
+                or source.get('captured_at') != stamp):
+            return
+        if not 0 <= self.clock.perf_counter()-stamp <= .45:
+            return
+        with lock:
+            if stamp in self._discovery_fix_stamps:
+                return
+            self._discovery_fix_pending = (frame, stamp, tuple(pose), dict(source))
+
+    def _submit_pending_discovery_fix(self, now):
+        """兼容旧调用；发现补定位不能占导航定位线程，保留无坐标观测。"""
+        lock = getattr(self, '_discovery_fix_lock', None)
+        if lock is not None:
+            with lock:
+                self._discovery_fix_pending = None
+        return False
+
+    def _discovery_fix_job(self, frame, stamp, prior, radius, source):
+        return _DiscoveryFixResult(self._fix_job(frame, stamp, prior, radius), source)
 
     def _submit_fix(self, frame, stamp, prior, radius, now):
         # worker 的 idle 仍可能带着上一帧结果；先消费，避免新任务覆盖旧候选或挤掉一次投票。
@@ -863,6 +923,8 @@ class AutopilotPatrolRunner:
     def _endpoint_fix_job(self, frame, stamp, prior, radius, token, retry, cancelled):
         """同一 worker、同一采集帧至多补搜一次；不放宽 SIFT 门，也不合成定位分数。"""
         local = self._fix_job(frame, stamp, prior, radius)
+        if local.backend == 'sift_scale_guarded':
+            local = replace(local, accepted=False, reason='scale_retry_not_endpoint_evidence')
         fix, attempted = local, False
         if local.accepted:
             reason = "local_accepted"
@@ -882,6 +944,29 @@ class AutopilotPatrolRunner:
                 reason = "stale_token"
         local_reason = local.reason or ("accepted" if local.accepted else "rejected")
         return _EndpointFixResult(token, stamp, fix, attempted, retry, local_reason, reason)
+
+    def _optional_world_range(self, frame, source, journal, *, submit):
+        """可选增强不读新截图、不参与导航成功条件；失败保留小地图链。"""
+        if getattr(getattr(self, 'brain', None), '_reconfirm', None) is not None:
+            return
+        try:
+            probe = getattr(self, '_world_range_probe', None)
+            if probe is not None:
+                journal.accept_world_range(probe.take())
+            if submit and source is not None:
+                if probe is None:
+                    # 独立OCR实例惰性在可选worker加载，不竞争导航OCR的RLock。
+                    from src.perception.world_range import WorldRangeProbe
+                    from src.perception.range_ocr import IndependentRangeOCR
+                    root = getattr(self.task, 'storage_root', None)
+                    if root is None:
+                        return
+                    ocr = IndependentRangeOCR(model_dir=Path(root)/'local-ocr', assets_dir=Path(root)/'assets')
+                    probe = self._world_range_probe = WorldRangeProbe(ocr, clock=self.clock)
+                probe.submit(frame, source)
+        except Exception as exc:
+            journal.report['world_range_enhancement'] = dict(status='degraded',
+                reason=type(exc).__name__, optional=True, fallback='minimap_unchanged')
 
     def _slow_job(self, frame, stamp, pose, pose_error, source_context=None):
         """慢线程：界面/飞行判定写守卫缓存，然后识别奇波图标与 HUD（OCR 只在本线程用）。"""
@@ -907,32 +992,31 @@ class AutopilotPatrolRunner:
                     journal = getattr(task, '_discoveries', None)
                     paired_mode = (journal is not None and getattr(journal, 'site_binding_enabled', False)
                                    and getattr(journal, 'site_binding_variant', 'catalog') == 'catalog_site')
-                    paired = None
-                    if paired_mode:
-                        with self._discovery_frame_lock:
-                            while self._discovery_ready:
-                                item = self._discovery_ready.popleft()
-                                if (0 <= self.clock.perf_counter()-item[0] <= .6
-                                        and item[0]-getattr(self, '_last_discovery_pair_stamp', -math.inf) >= .35):
-                                    paired = item
-                                    break
-                        if paired is not None:
-                            journal.register_icon_source(paired[2])
                     if journal is not None and getattr(journal, 'site_binding_enabled', False):
                         journal.drain_binding_fixes()
+                        self._optional_world_range(frame, source_context, journal, submit=False)
                     if paired_mode:
+                        # 识别与定位共享主线程选源，定位失败不阻断类别跟踪。
                         pairing = journal.report.setdefault('discovery_frame_pairing',
-                            dict(version='source-fix-first-v1', paired_frames=0, waiting_checks=0))
-                        if paired is not None:
-                            pair_stamp, pair_frame, pair_source = paired
-                            task._special_capture(pair_frame, force=True, pose=None, pose_error=None,
-                                pose_verified=False, frame_stamp=pair_stamp, source_context=pair_source)
-                            self._last_discovery_pair_stamp = pair_stamp
-                            pairing.update(paired_frames=pairing['paired_frames']+1,
-                                last_frame_id=pair_source.get('frame_id'), captured_at=pair_stamp,
-                                consumed_age_seconds=self.clock.perf_counter()-pair_stamp)
+                            dict(version='shared-source-sampling-v3', captured_frames=0,
+                                 skipped_cadence=0, skipped_stale=0))
+                        now = self.clock.perf_counter()
+                        if not 0 <= now - stamp <= .6:
+                            pairing['skipped_stale'] += 1
+                        elif ((source_context is not None
+                               and source_context.get('discovery_sample') is False)
+                              or stamp-getattr(self, '_last_discovery_capture_stamp', -math.inf) < .25):
+                            pairing['skipped_cadence'] += 1
                         else:
-                            pairing['waiting_checks'] += 1
+                            kwargs = {} if source_context is None else {'source_context': source_context}
+                            task._special_capture(frame, force=True, pose=pose, pose_error=pose_error,
+                                pose_verified=False, frame_stamp=stamp, **kwargs)
+                            # 模型异步结果尚未提交时也可看浮标；probe自己限流，不能依赖上一帧统计。
+                            self._optional_world_range(frame, source_context, journal, submit=True)
+                            self._last_discovery_capture_stamp = stamp
+                            pairing.update(captured_frames=pairing['captured_frames']+1,
+                                last_frame_id=(source_context or {}).get('frame_id'), captured_at=stamp,
+                                consumed_age_seconds=now-stamp)
                     else:
                         kwargs = {} if source_context is None else {'source_context': source_context}
                         task._special_capture(frame, pose=pose, pose_error=pose_error, pose_verified=False,
@@ -1003,6 +1087,30 @@ class AutopilotPatrolRunner:
                          invalid=invalid))
 
     def _on_fix(self, fix):
+        if isinstance(fix, _DiscoveryFixResult):
+            journal = getattr(self.task, '_discoveries', None)
+            if journal is None:
+                return False
+            source, raw = fix.source, fix.fix
+            if raw.backend == 'sift_scale_guarded':
+                return False
+            diagnostics = journal.report.setdefault('discovery_fix_requests',
+                dict(completed=0, accepted=0, rejected={}))
+            diagnostics['completed'] += 1
+            if (raw.captured_at != source.get('captured_at')
+                    or source.get('route_id') != getattr(self.task, '_patrol_active_route_id', None)
+                    or source.get('icon_epoch') != journal.shared_icon_epoch
+                    or not 0 <= self.clock.perf_counter()-raw.captured_at <= .75):
+                reason = 'source_context_changed_or_stale'
+            elif raw.accepted:
+                journal.accept_binding_fix(raw, report_lock=self.pipeline.report_lock)
+                diagnostics['accepted'] += 1
+                return True
+            else:
+                reason = raw.reason or 'rejected'
+                journal.accept_binding_fix(raw, report_lock=self.pipeline.report_lock)
+            diagnostics['rejected'][reason] = diagnostics['rejected'].get(reason, 0)+1
+            return False
         if isinstance(fix, _EndpointFixResult):
             return self._on_endpoint_fix(fix)
         stats = self.auto_report["stats"]
@@ -1011,9 +1119,21 @@ class AutopilotPatrolRunner:
         calib["minimap_attempts"] += 1
         self._tick_fix = fix
         self._timing("fix", fix.elapsed)
+        if fix.backend == 'sift_scale_guarded':
+            # 尺度备用只供当前导航复核，不能绕三拒reset、进入发现实测或当独立镜头证据。
+            if not fix.accepted:
+                return False
+            stats['scale_retry_candidates'] = stats.get('scale_retry_candidates', 0)+1
+            if self.est.observe_fix(fix, source='sift_scale_guarded', allow_reset=False):
+                stats['scale_retry_fused'] = stats.get('scale_retry_fused', 0)+1
+                return True
+            return False
         if not fix.accepted:
             key = fix.reason or "rejected"
             stats["fix_reasons"][key] = stats["fix_reasons"].get(key, 0) + 1
+            journal = getattr(self.task, '_discoveries', None)
+            if journal is not None and getattr(journal, 'site_binding_enabled', False):
+                journal.accept_binding_fix(fix, report_lock=self.pipeline.report_lock)
             return
         stats["fixes_accepted"] += 1
         calib["minimap_accepted"] += 1
@@ -1024,13 +1144,6 @@ class AutopilotPatrolRunner:
         if journal is not None and getattr(journal, 'site_binding_enabled', False) and self.backend == 'sift':
             try:
                 journal.accept_binding_fix(fix, report_lock=self.pipeline.report_lock)
-                lock = getattr(self, '_discovery_frame_lock', None)
-                if lock is not None:
-                    with lock:
-                        paired = next((item for item in self._discovery_frames
-                                       if item[0] == fix.captured_at), None)
-                        if paired is not None:
-                            self._discovery_ready.append(paired)
             except Exception as exc:  # 目录显示失败不能改变原控制返回/融合路径。
                 journal.report['fixed_site_binding']['diagnostics'] = dict(
                     status='source_fix_error', reason=type(exc).__name__)
@@ -1374,6 +1487,15 @@ class AutopilotPatrolRunner:
     def _sync_report(self, st):
         rep = self.auto_report
         rep["navigation"] = jsonable(st.to_dict())
+        bridge_quality = getattr(self.est, 'bridge_quality', None)
+        if callable(bridge_quality):
+            # 单快照，不复制帧、不逐 tick 追加事件；VO 一直常开，不等同于已启用跨水控制。
+            snapshot = bridge_quality(st.t)
+            query = getattr(self.localizer, 'last_query_mask', None)
+            candidate = query.get('candidate') if isinstance(query, dict) else None
+            snapshot['localizer_diagnostics'] = dict(candidate) if isinstance(candidate, dict) else None
+            snapshot['absolute_missing_or_stale'] = (st.last_fix_at is None or st.t-st.last_fix_at > 1.5)
+            rep['bridge_quality'] = jsonable(snapshot)
         diagnostic = self._query_mask_diagnostics
         if diagnostic is not None:
             rep["last_query_mask"] = dict(diagnostic)
@@ -1527,7 +1649,7 @@ class AutopilotPatrolRunner:
             fix = self.localizer.locate(frame, stamp)
             self._snapshot_query_mask(stamp)
             self._event(dict(event="relocalize_fix", at=stamp, fix=fix.to_dict()))
-            if fix.accepted and (not fixes or stamp - fixes[-1].captured_at >= 0.2):
+            if fix.accepted and fix.backend == 'sift' and (not fixes or stamp - fixes[-1].captured_at >= 0.2):
                 fixes.append(fix)
             self.clock.sleep(0.1)
         if len(fixes) < 2 or math.dist(fixes[0].position, fixes[1].position) > 3.0 * U:
@@ -1596,6 +1718,12 @@ class AutopilotPatrolRunner:
             except Exception as exc:  # noqa: BLE001
                 rep["exit_drain_error"] = f"{type(exc).__name__}: {exc}"[:300]
         finally:
+            probe = getattr(self, '_world_range_probe', None)
+            if probe is not None:
+                try:
+                    rep['world_range_stopped'] = probe.close()
+                except Exception:
+                    rep['world_range_stopped'] = False
             try:
                 if self.pipeline is not None:
                     rep["pipeline_stopped"] = self.pipeline.stop()

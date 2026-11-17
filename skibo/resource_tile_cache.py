@@ -12,6 +12,11 @@ from skibo.map_download import _decode_tile, valid_digest
 class TileCache:
     def __init__(self, root, *, safe_path):
         self.root, self.safe_path = Path(root), safe_path
+        self.verified = {}
+
+    def _remember(self, path, tile):
+        from skibo.map_display import file_identity
+        self.verified[tile['sha256']] = file_identity(path)
 
     def path(self, tile):
         if not valid_digest(tile.get('sha256')):
@@ -35,7 +40,9 @@ class TileCache:
                 raise ValueError('地图瓦片缓存大小不符')
             with path.open('rb') as handle:
                 raw = handle.read(tile['size'] + 1)
-            return self.verify(raw, tile, tile_size)
+            result = self.verify(raw, tile, tile_size)
+            self._remember(path, tile)
+            return result
         except (OSError, ValueError):
             # 仅删除该受控对象；损坏缓存绝不成为已完成进度。
             path.unlink(missing_ok=True)
@@ -54,6 +61,7 @@ class TileCache:
                 os.fsync(handle.fileno())
             self.path(tile)
             os.replace(temporary, path)
+            self._remember(path, tile)
         finally:
             temporary.unlink(missing_ok=True)
         return path

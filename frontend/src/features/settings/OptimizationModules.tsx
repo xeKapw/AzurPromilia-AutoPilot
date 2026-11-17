@@ -116,7 +116,7 @@ function OptimizationModuleCard({
         <p className="mt-2 text-xs leading-relaxed text-muted-foreground">目录标记是按刷新点关联推测的位置，不是实测坐标。默认把同一蛋巢的短轨迹合并成一个标记；不同巢穴和特殊奇波不会合并。仅 AA 生效。</p>
       )}
       {!existingRecognition && (module.id === 'icon_tracking' || module.id === 'site_binding') && (
-        <p className="mt-2 text-xs leading-relaxed text-warning">这两个模块目前只支持"现有识别"；开始巡航前请切换识别方式，或恢复此模块的旧模式。</p>
+        <p className="mt-2 text-xs leading-relaxed text-muted-foreground">蛋模型试用与规则按同一原帧融合，不重复计票；同帧对照不改正式发现。模型失败会明确标记降级，规则仍可运行。</p>
       )}
       {selected && (
         <>

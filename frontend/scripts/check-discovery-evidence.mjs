@@ -9,6 +9,8 @@ const {
   classificationFields,
   discoveryKey,
   discoveryStateLabel,
+  discoveryLocationReasons,
+  discoveryLocationSummary,
   evidenceRecords,
   excludedEvidence,
   evidenceMembers,
@@ -129,4 +131,46 @@ equal(classificationFields(JSON.parse('{"constructor":"保留原值","__proto__"
   ['原字段：constructor', '保留原值'],
   ['原字段：__proto__', '否'],
 ])
-console.log(`发现证据纯逻辑：${checks}项断言通过（成员隔离、缺失/重复来源、分类/门控语义、来源跳转与零值）`)
+const unlocated = { ...second, discovery_state: 'unlocated', group_kind: 'sensing_batch', observations: 999 }
+const legacyReason = '未提供可核对的定位原因（旧版或缺少字段）；不推断为已定位'
+equal(discoveryLocationReasons(unlocated), [legacyReason])
+equal(discoveryLocationReasons({ ...unlocated, bearing_only: true }), [legacyReason]) // viewer的bearing_only并不总表示真的有方向证据。
+equal(discoveryLocationReasons({ ...unlocated, projection_reason: 'edge_bearing_only' }), ['边缘压缩，仅保留方向'])
+equal(discoveryLocationReasons({ ...unlocated, position_gate: { eligible: false, reason: 'pose_unverified' } }), ['玩家位姿未经验证'])
+equal(discoveryLocationReasons({ ...unlocated, position_gate: { eligible: true, reason: 'pose_unverified' } }), [legacyReason])
+equal(discoveryLocationReasons({ ...unlocated, latest_observation_gate: { eligible: false, reason: 'query_mask_too_small' } }), ['遮罩后有效图像不足，无法定位'])
+equal(discoveryLocationReasons({ ...unlocated, fixed_site_binding: { reason: 'bearing_only' } }), ['只有方向，缺少可靠距离'])
+equal(discoveryLocationReasons({ ...unlocated, raw_record: { fixed_site_binding: { status: 'ambiguous', reason: 'multiple_catalog_candidates' } } }), ['存在多个目录候选，无法唯一关联'])
+equal(discoveryLocationReasons({ ...unlocated, raw_record: { fixed_site_binding: { diagnostics: { status: 'awaiting_same_frame_fix' } } } }), ['等待同一原帧的定位结果'])
+equal(discoveryLocationReasons({ ...unlocated, raw_record: { source: 'world_marker', player_pose_verified: false } }), ['仅世界浮标，缺少可靠距离', '玩家位姿未经验证'])
+equal(discoveryLocationReasons({ ...unlocated, raw_record: { fixed_site_binding: { status: 'catalog_associated', reason: 'two_unique_near_center_frames' } } }), [legacyReason])
+equal(discoveryLocationReasons({ ...unlocated, projection_reason: '__proto__', raw_record: ['pose_unverified'] }), [legacyReason])
+equal(discoveryLocationReasons({ ...unlocated, position: [1, 2], position_allowed: true }), [])
+equal(discoveryLocationReasons({ ...unlocated, position: [1, Infinity], position_allowed: true }), [legacyReason])
+equal(discoveryLocationReasons({ ...unlocated, discovery_state: 'pending', position_allowed: true, position: [1, 2] }), ['类别尚待确认；观测记录不等于已确认目标'])
+equal(discoveryLocationSummary({ ...first, position_source: 'fixed_site_catalog' }, []), '目录关联推测，坐标来自固定站点目录；非实测')
+equal(discoveryLocationSummary(first, []), null)
+const reasonGroup = { ...unlocated, members: [{ ref: first.ref }, { ref: second.ref }] }
+const bearing = { ...first, position: null, position_allowed: false, projection_reason: 'bearing_only' }
+const multiple = { ...second, raw_record: { fixed_site_binding: { reason: 'multiple_catalog_candidates' } } }
+equal(discoveryLocationSummary(reasonGroup, [bearing, multiple]), '只有方向，缺少可靠距离（1条来源）；存在多个目录候选，无法唯一关联（1条来源）')
+equal(discoveryLocationSummary(reasonGroup, [bearing, { ...second, projection_reason: 'bearing_only' }]), '只有方向，缺少可靠距离（2条来源）')
+equal(discoveryLocationSummary(reasonGroup, [bearing]), '只有方向，缺少可靠距离（1条来源）；成员证据缺失或重复，无法核对定位原因（1条来源）')
+equal(discoveryLocationSummary(reasonGroup, [{ ...bearing, map_id: 'other' }, second]), `成员证据缺失或重复，无法核对定位原因（1条来源）；${legacyReason}（1条来源）`)
+equal(discoveryLocationSummary(reasonGroup, [bearing, bearing, second]), `成员证据缺失或重复，无法核对定位原因（1条来源）；${legacyReason}（1条来源）`)
+const waitingRecord = { ...unlocated, raw_record: { frame_id: 'f1', capture_timestamp: 10,
+  fixed_site_binding: { reason: 'multiple_catalog_candidates' },
+  fixed_site_binding_diagnostics: { frame_id: 'f1', captured_at: 10, status: 'awaiting_same_frame_fix' } } }
+equal(discoveryLocationReasons(waitingRecord), ['等待同一原帧的定位结果'])
+equal(discoveryLocationReasons({ ...waitingRecord, raw_record: { ...waitingRecord.raw_record,
+  fixed_site_binding_diagnostics: { frame_id: 'f1', captured_at: 10, status: 'same_frame_fix_rejected', reason: 'query_mask_too_small' } } }), ['遮罩后有效图像不足，无法定位'])
+equal(discoveryLocationReasons({ ...waitingRecord, raw_record: { ...waitingRecord.raw_record,
+  fixed_site_binding_diagnostics: { frame_id: 'f1', captured_at: 9, status: 'same_frame_fix_rejected', reason: 'query_mask_too_small' } } }), ['存在多个目录候选，无法唯一关联'])
+equal(discoveryLocationReasons({ ...waitingRecord, raw_record: { ...waitingRecord.raw_record,
+  fixed_site_binding_diagnostics: { frame_id: 'old', captured_at: 9, status: 'awaiting_same_frame_fix' } } }), ['存在多个目录候选，无法唯一关联'])
+equal(discoveryLocationReasons({ ...unlocated, raw_record: {
+  fixed_site_binding_diagnostics: { status: 'awaiting_same_frame_fix' } } }), [legacyReason])
+const panel = await readFile(new URL('../src/features/discoveries/DiscoveriesPanel.tsx', import.meta.url), 'utf8')
+equal(panel.includes('discoveryLocationSummary(item,'), true)
+equal(panel.includes('非目标坐标'), true)
+console.log(`发现证据纯逻辑：${checks}项断言通过（成员隔离、定位原因、旧版fallback、非实测语义与来源身份）`)
