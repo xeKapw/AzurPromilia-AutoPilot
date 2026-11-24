@@ -25,6 +25,7 @@ from pydantic import BaseModel, StrictBool, StrictInt, StrictStr, model_validato
 from skibo.server.events import EventHub
 from skibo.server.api import DESKTOP_LAYERS, RAINBOW, Api
 from skibo.server.contract import COMMANDS, jsonable
+from skibo.action_recording import ActionRecordingError, ActionRecordingMissing, MAX_DOCUMENT_BYTES
 from src.map.patrol_routes import MAX_ROUTE_DOCUMENT_BYTES, RouteError
 from src.map.map_upload import MAX_MAP_REQUEST
 
@@ -211,6 +212,7 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
             yield
         finally:
             api.close_recording()
+            api.close_action_recording()
             api.close_manual_observation()
             api.close_resource_setup()
             api.close_map_display()
@@ -352,6 +354,64 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
     @app.post('/api/recording/draft')
     def recording_draft(body: RecordingDraftBody):
         return recording_call(api.recording_draft, body.session_id, body.segment, body.smoothing)
+
+    # ── 动作录制（只监听本机按键；不含游戏输入与识别证据）────────
+
+    def action_call(fn, *args):
+        headers = {'Cache-Control': 'no-store'}
+        try:
+            result = fn(*args)
+        except ActionRecordingMissing as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ActionRecordingError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return JSONResponse(jsonable(result), status_code=200 if result.get('ok') else 400, headers=headers)
+
+    @app.get('/api/action-recordings')
+    def action_recordings():
+        return action_call(api.action_recordings)
+
+    @app.post('/api/action-recordings/start')
+    def action_recording_start():
+        return action_call(api.action_recording_start)
+
+    @app.post('/api/action-recordings/stop')
+    def action_recording_stop():
+        return action_call(api.action_recording_stop)
+
+    @app.post('/api/action-recordings/discard')
+    def action_recording_discard():
+        return action_call(api.action_recording_discard)
+
+    @app.post('/api/action-recordings/import')
+    async def action_recording_import(request: Request):
+        content = bytearray()
+        async for chunk in request.stream():
+            if len(content) + len(chunk) > MAX_DOCUMENT_BYTES:
+                raise HTTPException(413, f'动作文档不能超过 {MAX_DOCUMENT_BYTES // 1024} KiB。')
+            content.extend(chunk)
+        try:
+            document = json.loads(content.decode('utf-8'))
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+            raise HTTPException(400, '动作文档不是有效的 UTF-8 JSON。') from exc
+        return action_call(api.action_recording_import, document)
+
+    @app.get('/api/action-recordings/{rid}')
+    def action_recording(rid: str):
+        return action_call(api.action_recording, rid)
+
+    @app.delete('/api/action-recordings/{rid}')
+    def action_recording_delete(rid: str):
+        return action_call(api.action_recording_delete, rid)
+
+    @app.get('/api/action-recordings/{rid}/export')
+    def action_recording_export(rid: str):
+        try:
+            path, name = api.action_recording_export(rid)
+        except ActionRecordingMissing as exc:
+            raise HTTPException(404, str(exc)) from exc
+        return FileResponse(path, media_type='application/json', filename=name,
+                            headers={'Cache-Control': 'no-store'})
 
     @app.get('/api/layers')
     def layers():

@@ -24,6 +24,7 @@
     "test:live": "node scripts/check-live-state.mjs",
     "test:coverage": "node scripts/check-coverage-mask.mjs",
     "test:close": "node scripts/check-desktop-close.mjs",
+    "test:actions": "node scripts/check-action-recording.mjs",
     "test:ui": "node scripts/check-ui-flows.mjs",
     "test:cycle": "node scripts/check-refresh-cycle.mjs",
     "test:renderer": "node scripts/check-renderer-lifetime.mjs",

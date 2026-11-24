@@ -3,6 +3,12 @@ import type {
   ManualRecording,
   ObservationDelta,
   RecordingPreview,
+  ActionRecordingDocument,
+  ActionRecordingImportResponse,
+  ActionRecordingStartResponse,
+  ActionRecordingStopResponse,
+  ActionRecordingSummary,
+  ActionRecordingsResponse,
   ListWriteResponse,
   ReportIndex,
   LastResultResponse,
@@ -191,6 +197,30 @@ export const api = {
     post<import('./types').UiPreferencesResponse>('/api/ui-preferences', patch),
   recordingDraft: (session_id: string, smoothing: number, signal?: AbortSignal) =>
     request<RecordingPreview>('/api/recording/draft', { method: 'POST', body: JSON.stringify({ session_id, smoothing }), signal }),
+
+  /* 动作录制：只记录按键与时序；导出走带令牌的下载，不把令牌放进 URL。 */
+  actionRecordings: (signal?: AbortSignal) =>
+    request<ActionRecordingsResponse>('/api/action-recordings', { signal, cache: 'no-store' }),
+  actionRecordingStart: () => post<ActionRecordingStartResponse>('/api/action-recordings/start'),
+  actionRecordingStop: () => post<ActionRecordingStopResponse>('/api/action-recordings/stop'),
+  actionRecordingDiscard: () => post<{ ok: boolean; discarded: boolean }>('/api/action-recordings/discard'),
+  actionRecording: (id: string, signal?: AbortSignal) =>
+    request<{ ok: boolean; item: ActionRecordingDocument }>(`/api/action-recordings/${encodeURIComponent(id)}`,
+      { signal, cache: 'no-store' }),
+  actionRecordingDelete: (id: string) =>
+    request<{ ok: boolean; items: ActionRecordingSummary[] }>(`/api/action-recordings/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }),
+  actionRecordingImport: (document: unknown) =>
+    post<ActionRecordingImportResponse>('/api/action-recordings/import', document),
+  actionRecordingExport: async (id: string) => {
+    const response = await fetch(`/api/action-recordings/${encodeURIComponent(id)}/export`, {
+      headers: { 'X-Kibo-Token': token },
+      cache: 'no-store',
+    })
+    if (!response.ok) throw new ApiError(response.status, '动作记录导出失败，请重试。')
+    return response.blob()
+  },
+
   routes: (mid: string) => get<RouteStoreResponse>(`/api/maps/${mid}/routes`),
   routeSave: (mid: string, route: Route, activate = false) =>
     post<RouteStoreResponse>(`/api/maps/${mid}/routes`, { route, activate }),

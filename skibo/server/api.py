@@ -274,6 +274,92 @@ class Api:
     def close_recording(self):
         return self._recording.close()
 
+    # ── 动作录制（只监听本机按键，不与巡航共享采样）────────────
+
+    def _actions(self):
+        with self._lock:
+            if getattr(self, '_action_recorder', None) is None:
+                from skibo.action_recording import ActionRecorder
+                self._action_recorder = ActionRecorder(self.root, readonly=self.readonly)
+            return self._action_recorder
+
+    def action_recordings(self) -> dict:
+        from skibo.action_recording import ActionRecordingError
+        try:
+            state = self._actions().session()
+            items, skipped = self._actions().items()
+        except ActionRecordingError as exc:
+            return {'ok': False, 'readonly': self.readonly, 'error': str(exc)}
+        return {**state, 'readonly': self.readonly, 'items': items, 'skipped': skipped}
+
+    def action_recording_start(self) -> dict:
+        from skibo.action_recording import ActionRecordingError
+        # 动作录制只监听按键、不发输入，所以演示/只读会话也能开始；
+        # 只读会话停止后只回传内存结果，不写盘（见 ActionRecorder.stop）。
+        try:
+            snapshot = self.runtime.snapshot() or {}
+        except Exception:
+            snapshot = {}
+        if any(snapshot.get(key) for key in ('running', 'paused', 'preparing', 'enabled', 'recording_active')):
+            return {'ok': False, 'error': '请先停止巡航与航线录制，再开始动作录制。'}
+        try:
+            return self._actions().start()
+        except ActionRecordingError as exc:
+            return {'ok': False, 'error': str(exc)}
+
+    def action_recording_stop(self) -> dict:
+        from skibo.action_recording import ActionRecordingError
+        try:
+            return self._actions().stop()
+        except ActionRecordingError as exc:
+            return {'ok': False, 'readonly': self.readonly, 'error': str(exc)}
+
+    def action_recording_discard(self) -> dict:
+        from skibo.action_recording import ActionRecordingError
+        try:
+            return self._actions().discard()
+        except ActionRecordingError as exc:
+            return {'ok': False, 'error': str(exc)}
+
+    def action_recording(self, identifier: str) -> dict:
+        item = self._actions().item(identifier)
+        return {'ok': True, 'readonly': self.readonly, 'item': item}
+
+    def action_recording_delete(self, identifier: str) -> dict:
+        from skibo.action_recording import ActionRecordingError
+        if self.readonly:
+            return {'ok': False, 'readonly': True, 'error': '只读会话不能删除动作记录。'}
+        try:
+            self._actions().delete(identifier)
+        except ActionRecordingError as exc:
+            return {'ok': False, 'error': str(exc)}
+        items, skipped = self._actions().items()
+        return {'ok': True, 'readonly': False, 'items': items, 'skipped': skipped}
+
+    def action_recording_import(self, document) -> dict:
+        from skibo.action_recording import ActionRecordingError
+        if self.readonly:
+            return {'ok': False, 'readonly': True, 'error': '只读会话不能导入动作记录。'}
+        try:
+            result = self._actions().import_document(document)
+        except ActionRecordingError as exc:
+            return {'ok': False, 'error': str(exc)}
+        items, skipped = self._actions().items()
+        return {**result, 'items': items, 'skipped': skipped}
+
+    def action_recording_export(self, identifier: str):
+        """导出回传文件路径与下载名；不读盘内容，不额外做格式转换。"""
+        from skibo.action_recording import ActionRecordingMissing
+        recorder = self._actions()
+        item = recorder.item(identifier)  # 先校验身份，再给出确定存在的路径
+        path = recorder._path(identifier)
+        if not path.is_file():
+            raise ActionRecordingMissing('动作记录不存在或已被删除。')
+        return path, f'apap-actions-{item["id"]}.json'
+
+    def close_action_recording(self):
+        return self._actions().close()
+
     def _resource_busy(self):
         if getattr(self.runtime, 'recording_active', False) is True:
             return True
@@ -1720,6 +1806,10 @@ class Api:
                 return fn()
 
             if action == 'start':
+                recorder = getattr(self, '_action_recorder', None)
+                if recorder is not None and recorder.active:
+                    # 引擎注入的按键会被动作录制当成用户操作，必须先停录。
+                    return {'ok': False, 'error': '动作录制进行中，请先停止或丢弃动作录制。'}
                 make_guard = getattr(self.runtime, 'start_guard', None)
                 if callable(make_guard):
                     allowed = make_guard(allowed)

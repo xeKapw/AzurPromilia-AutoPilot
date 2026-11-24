@@ -1091,3 +1091,75 @@ export interface RoutePreviewResponse {
   run_id?: string
   source_route_id?: string
 }
+
+/* 动作录制：只记录本机按键与时长，不含坐标、截图或游戏证据。 */
+export interface ActionRecordingEvent {
+  t: number
+  kind: 'down' | 'up'
+  key: string
+}
+export interface ActionRecordingAction {
+  id: string
+  key: string
+  start: number
+  end: number
+  duration: number
+}
+export interface ActionRecordingDocument {
+  schema: number
+  id: string
+  name: string
+  created_at: string
+  duration: number
+  events: ActionRecordingEvent[]
+  actions: ActionRecordingAction[]
+  issues: string[]
+}
+/** 列表项只回传计数；完整时间线由详情接口读取。 */
+export interface ActionRecordingSummary {
+  id: string
+  name: string
+  created_at: string
+  duration: number
+  events: number
+  actions: number
+  keys: string[]
+  issues: number
+}
+export interface ActionRecordingLive {
+  started_at: string
+  elapsed: number
+  events: number
+  total_actions: number
+  actions: ActionRecordingAction[]
+  issues: string[]
+}
+export interface ActionRecordingsResponse {
+  ok: boolean
+  readonly: boolean
+  recording: ActionRecordingLive | null
+  items: ActionRecordingSummary[]
+  skipped?: number
+  error?: string
+}
+export interface ActionRecordingStopResponse {
+  ok: boolean
+  readonly?: boolean
+  saved?: boolean
+  item: ActionRecordingDocument
+  error?: string
+}
+export interface ActionRecordingStartResponse {
+  ok: boolean
+  readonly?: boolean
+  recording?: ActionRecordingLive
+  error?: string
+}
+export interface ActionRecordingImportResponse {
+  ok: boolean
+  readonly?: boolean
+  imported?: boolean
+  item?: ActionRecordingDocument
+  items?: ActionRecordingSummary[]
+  error?: string
+}
