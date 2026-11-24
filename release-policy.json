@@ -1409,8 +1409,8 @@
       "path": "README.md",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "032f95bfa439ab9ac515057999a138f9e6a87d612ab615f115fb83201063af89",
-      "size": 4707
+      "sha256": "667f0c59a39f709fb7bca35f259d3e22d14c0a0cc792481a9a392a04f101f44e",
+      "size": 5080
     },
     {
       "path": "SECURITY.md",
@@ -3957,8 +3957,8 @@
       "path": "src/map/patrol_motion.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "28ac1a0c02c45f655ea96a930fd9365e7fa5776db53936b76782489086ecf30c",
-      "size": 18777
+      "sha256": "47555caf4c48a44863d90d6529e5002bf94b8b22dbf25826541fe5adc15b9bf5",
+      "size": 18925
     },
     {
       "path": "src/map/patrol_recovery.py",
@@ -4055,15 +4055,15 @@
       "path": "src/map/tp_arrival.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "2ed34b7a461d7dada3931528e53a9c9c5cc68bf92e2220b511594858ab6c41f3",
-      "size": 1992
+      "sha256": "6a304b4268537fbc0295b0bbe38ffac68a00a5e2630f213ba7221afe691da7c2",
+      "size": 2048
     },
     {
       "path": "src/map/tp_baseline.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "1e5f03f3d5e237b6a2b3600f810cea836941034b240a6d5653f8bd4030995551",
-      "size": 1547
+      "sha256": "4758d3d1cdfe2027940b7f03191a99f1f31d40cea2df6e5ae6caadfeb6031a71",
+      "size": 1622
     },
     {
       "path": "src/map/tracker.py",
@@ -4328,8 +4328,8 @@
       "path": "src/tasks/onetime/special_kibo_scan_task.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "f71f07ca566a2c4624851fcb4b3d94abc0467dde6602dd60a6104e5de8512a64",
-      "size": 458826
+      "sha256": "6268dd2f09ee77b6245e6c3c5b828e6df7001c3ea728878866cf1f11da96e86d",
+      "size": 458834
     },
     {
       "path": "src/tasks/recorded_feedback.py",
@@ -6400,8 +6400,8 @@
       "path": "tests/test_tp_cached_arrival_v30.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "63bd47e6f8839805d9c23fda9e3431d63924b398ce545bfd38e497e34fbc6644",
-      "size": 17744
+      "sha256": "2cb7ee7582f06c4c0a2486fe5ce918694b44f643ae917f830aabd5b30380dbd8",
+      "size": 18485
     },
     {
       "path": "tests/test_tp_registration_handoff.py",

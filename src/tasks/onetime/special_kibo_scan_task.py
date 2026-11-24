@@ -3761,7 +3761,7 @@ class SpecialKiboScanTask(BaseGameTask):
                                       source='minimap_tp_arrival')
                 registration = MinimapArrival(self._patrol_map_id, (float(tp['x']), float(tp['y'])),
                     frame_id, stamp, stamp, arrow.heading,
-                    'air' if phase == 'airborne' else 'ground', cached['timestamp'])
+                    'air' if phase == 'airborne' else 'ground', cached.get('timestamp'))
                 self._patrol_arrival_heading = arrow.heading
                 self._patrol_heading_quality = dict(source='minimap_tp_arrival', accepted=True,
                                                     captured_at=stamp, frame_id=frame_id)
@@ -3769,7 +3769,7 @@ class SpecialKiboScanTask(BaseGameTask):
                     arrival_source='minimap_tp_arrival', arrival_visual_verified=False,
                     landing_frame_id=frame_id, heading_deg=arrow.heading,
                     heading_source='minimap', heading_quality=self._patrol_heading_quality,
-                    cache_recorded_at=cached['timestamp'], minimap_registration=registration.to_dict())
+                    cache_recorded_at=cached.get('timestamp'), minimap_registration=registration.to_dict())
                 self._first_world_ready_at = stamp
                 self._special_pose, self._special_pose_error = point.as_tuple(), error
                 self._special_pose_verified = False

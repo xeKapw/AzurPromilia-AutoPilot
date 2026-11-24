@@ -20,7 +20,7 @@ from src.tasks.onetime.special_kibo_scan_task import SpecialKiboScanTask as Task
 MID = 'sprout_valley'
 TP = dict(x=1407.2, y=239.1, name='合成TP')
 CAMERA = 'manual-fixed-camera'
-HISTORICAL = 1795266504.96103
+HISTORICAL = 1_700_000_000.0  # 测试用合成的本地观测时间。
 
 
 class CachedArrivalTests(unittest.TestCase):
@@ -106,11 +106,10 @@ class CachedArrivalTests(unittest.TestCase):
         self.assertEqual(current['world_captured_at'], origin.captured_at)
         self.assertEqual(current['frame_id'], origin.frame_id)
         self.assertEqual(current['phase'], 'ground')
-        self.assertEqual(current['cache_timestamp'], HISTORICAL)
+        self.assertIsNone(current['cache_timestamp'])
         self.assertFalse(current['historical_cache_verified'])
         self.assertFalse(report['arrival_visual_verified'])
-        self.assertEqual(report['cache_recorded_at'], HISTORICAL)
-        self.assertNotEqual(report['cache_recorded_at'], origin.captured_at)
+        self.assertIsNone(report['cache_recorded_at'])
         self.assertEqual(self.task._first_world_ready_at, origin.captured_at)
         self.assertFalse(self.task._special_pose_verified)
         self.assertTrue(matches(self.task, origin, error, now=101.2))
@@ -265,13 +264,26 @@ class CacheBaselineStoreTests(unittest.TestCase):
     def test_readonly_baseline_fallback_is_historical_and_does_not_seed_file(self):
         baseline = self.lookup()
         self.assertFalse(self.path.exists())
-        self.assertEqual(baseline['timestamp'], HISTORICAL)
+        self.assertEqual(set(baseline), {'actual_player_xy', 'heading_deg', 'context', 'baseline'})
+        self.assertEqual(set(baseline['context']), {'camera_id', 'uncertainty_world'})
+        self.assertEqual(baseline['baseline']['source_kind'], 'builtin_search_prior')
         self.assertFalse(baseline['baseline']['consistent'])
         self.assertFalse(baseline['baseline']['same_frame_heading'])
         self.assertEqual(baseline['baseline']['map_sha256'], tp_baseline.MAP_HASHES[MID])
-        self.assertEqual(len(baseline['baseline']['source_sha256']), 64)
+        self.assertNotIn('source_sha256', baseline['baseline'])
         baseline['actual_player_xy'][0] = 0
         self.assertNotEqual(self.lookup()['actual_player_xy'][0], 0)
+
+    def test_factory_coordinates_do_not_invent_headings(self):
+        coordinates = tp_baseline.TP_COORDINATES
+        self.assertEqual({mid: len(points) for mid, points in coordinates.items()},
+                         {'felis': 12, 'sprout_valley': 11})
+        for mid, points in coordinates.items():
+            self.assertEqual(len(set(points)), len(points))
+            for x, y in points:
+                identity = f'{x:.9g},{y:.9g}'
+                prior = tp_baseline.sample(mid, identity)
+                self.assertEqual(prior is not None, (mid, x, y) == (MID, TP['x'], TP['y']))
 
     def test_persisted_user_measurement_takes_priority_over_builtin_baseline(self):
         self.store.record(MID, TP, session_id='mock-current-run', timestamp=HISTORICAL + 1,
