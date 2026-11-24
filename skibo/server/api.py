@@ -8,9 +8,11 @@ from __future__ import annotations
 import io
 from collections import OrderedDict
 from copy import deepcopy
+from dataclasses import dataclass
 import json
 import math
 import os
+import secrets
 import subprocess
 import sys
 import threading
@@ -18,11 +20,14 @@ import time
 from pathlib import Path
 
 from skibo.server.contract import COMMANDS, jsonable
+from skibo.server.playback import (RECORDED_FOLLOW_MODE, RECORDED_FOLLOW_TTL, check_recorded_follow,
+                                   recorded_follow_fingerprint, saved_recorded_follow_route)
 from src.autopilot import (BACKGROUND_CONFIG_KEY, HUD_CONFIG_KEY, LEGACY_SCHEME_CONFIG_KEY,
                            MAP_EXPLORATION_CONFIG_KEY, MINIMAP_MASK_CONFIG_KEY, PIVOT_TAP_SCALE_CONFIG_KEY,
                            SCHEME_CONFIG_KEY, SCHEME_AA, SCHEME_DEFAULT, SCHEME_LEGACY, SCHEME_RESERVED,
                            SCHEME_LABELS, config_label)
 from src import experiment_registry
+from src.map.patrol_recovery import POLICY_KEY, Policy, policy_for
 from src.perception.selection import (MODE_KEY as PERCEPTION_MODE_KEY, MODEL_KEY as PERCEPTION_MODEL_KEY,
                                       EXISTING as PERCEPTION_EXISTING, MODES as PERCEPTION_MODES,
                                       POLICY as PERCEPTION_POLICY, selection as perception_selection)
@@ -36,14 +41,14 @@ CATEGORIES = [
                               '镜头转向死区(度)', '镜头单次转向上限(像素)', '停键点按S刹车', '刹车点按时长(秒)',
                               '终点允许小地图确认', '镜头弧线过点', 'A大角快速转向', 'A跟随宽容恢复', 'B大角两阶段转向', 'B预测偏航恢复', 'B实测航迹镜头纠正', PIVOT_TAP_SCALE_CONFIG_KEY, '起飞方式',
                               'TP落地朝向覆盖']),
-    ('cruise', '巡航与标定', ['飞行速度(单位)', '米↔单位换算', '大地图校准间隔(秒)',
+    ('cruise', '巡航与标定', ['飞行速度(单位)', '地面速度(单位)', '米↔单位换算', '大地图校准间隔(秒)',
                               '冲刺加速', '冲刺时长(秒)', '冲刺冷却(秒)',
                               '速度采样间隔(秒)', '饱食度采样间隔(秒)']),
     ('minimap', '小地图识别', ['小地图可信分数', '小地图警戒分数', '小地图watch融合权重',
                                '小地图低分连击上限', '小地图图标遮挡掩膜', '盲推额度倍率', '小地图朝向算法']),
     ('test', '测试与诊断', ['巡航测试按键时长(秒)', '失败截图调试']),
-    ('safety', '安全', ['急停热键']),
-    ('output', '输出与航线', ['输出坐标清单', '输出标注图', '巡航航线', '航线失败时自动跳至下一航线']),
+    ('safety', '安全', ['急停热键', POLICY_KEY]),
+    ('output', '输出与航线', ['输出坐标清单', '输出标注图', '巡航航线']),
 ]
 
 # 图层定义（与 reviewer/helpers.py 的 LAYERS 对齐）
@@ -52,8 +57,9 @@ LAYERS = [
     ('bounds', '地图边界 / 禁区', '#f59e0b', True, 'solid'),
     ('target', '当前 / 记录目标', '#ffe6a0', True, 'solid'),
     ('coverage',    '计划覆盖 · 半径 45m / 两侧各 45m',       '#2ee6ff', True,  'solid'),
-    ('estimated',   '实际位置 · 含实测定位点痕',               '#ff5964', True,  'solid'),
-    ('estCoverage', '实际覆盖 · 半径 45m',                     '#ff5964', True,  'solid'),
+    ('estimated',   '运行轨迹 · 保留观测来源',                   '#ff5964', True,  'solid'),
+    ('trajectoryRaw', '原始散点对照 · 不去齿',                   '#c084fc', False, 'solid'),
+    ('estCoverage', '轨迹扫掠 · 输入轨为观测示意',               '#ff5964', True,  'solid'),
     ('otherRoutes', '其他航线覆盖 · 每条一色半透明带（默认关）', '#c99bff', False, 'rainbow'),
     ('visited',     '今日已访问 · 实际覆盖带扫过（北京时间 04:00 刷新）', '#22c55e', True,  'solid'),
     ('spawns',      '待访问刷新点',                            '#00edff', True,  'solid'),
@@ -75,17 +81,48 @@ RAINBOW = ['#ff91ce', '#c99bff', '#80b4ff', '#75e6fa', '#9cf1ce', '#ffe6a0']
 RESTART_STRIPPED_ENV = frozenset({'KIBO_TOKEN', 'KIBO_STAGE_ROOT', 'KIBO_BUILD_INFO', 'SKIBO_OCR_MODEL_DIR'})
 
 
+@dataclass(frozen=True)
+class _RecordedFollowLaunch:
+    token: str
+    expires_at: float
+    permitted: object
+    task: object
+    config: dict
+    world: object
+    map_revision: int
+    map_id: str
+    route_id: str
+    route_fingerprint: str
+    config_fingerprint: str
+    use_patrol_selection: bool
+
+    def route_identity(self):
+        return dict(map_id=self.map_id, route_id=self.route_id, route_fingerprint=self.route_fingerprint)
+
+    def manifest(self):
+        return dict(self.route_identity(), config_fingerprint=self.config_fingerprint)
+
+
 class Api:
     def __init__(self, runtime, root: Path, readonly: bool | None = None):
         self.runtime = runtime
         self.root = Path(root).resolve()
         self.readonly = readonly if readonly is not None else bool(getattr(runtime, 'simulate', True))
         self._lock = threading.RLock()
+        from skibo.recording import RecordingService
+        from skibo.manual_observation import ManualObservationService
+        from skibo.ui_preferences import UiPreferences
+        self._preferences = UiPreferences(self.root, readonly=self.readonly)
+        self._manual = ManualObservationService(runtime)
+        self._manual_reconcile_lock = threading.Lock()
+        self._manual_next_try = 0.
+        self._recording = RecordingService(runtime)  # 被动容器：仅显式 start 创建观测器。
         self._meta_task = None          # SpecialKiboScanTask(metadata_only=True)
         self._meta_error = ''
         self._meta_ready = threading.Event()
         self._viewer = None
         self._route_selections: dict[str, list[str]] = {}  # 各地图本次会话的巡航选择
+        self._recorded_follow_launch: _RecordedFollowLaunch | None = None
         self._override: dict = {}       # 模拟模式下的内存配置改写
         self._appearance_override: dict | None = None
         self._appearance_path = self.root / 'configs' / 'webui-appearance.json'
@@ -105,7 +142,141 @@ class Api:
         self.resource_install_enabled = False
         self.on_restart = None  # 桌面层注册的重启钩子；仅由用户显式点击“重启软件”触发。
 
+    def ui_preferences(self):
+        from skibo.ui_preferences import PreferencesError
+        try:
+            return {'ok': True, 'readonly': self.readonly, 'preferences': self._preferences.read()}
+        except PreferencesError as exc:
+            return {'ok': False, 'readonly': self.readonly, 'error': str(exc)}
+
+    def mark_route_started(self, map_id, route_id, run_id):
+        """仅供已有执行事件适配使用；HTTP 不提供伪造最近执行的入口。"""
+        from skibo.ui_preferences import PreferencesError
+        try:
+            return {'ok': True, 'readonly': self.readonly,
+                    'preferences': self._preferences.mark_route_started(map_id, route_id, run_id)}
+        except PreferencesError as exc:
+            return {'ok': False, 'readonly': self.readonly, 'error': str(exc)}
+
+    def set_ui_preferences(self, patch):
+        from skibo.ui_preferences import PreferencesError
+        try:
+            preferences = self._preferences.patch(patch)
+            if (preferences['persistent_coordinates'] is False
+                    or self._manual.map_id not in (None, preferences['last_map_id'])):
+                self._manual.stop()
+            self._manual_next_try = 0.
+            return {'ok': True, 'readonly': self.readonly, 'preferences': preferences}
+        except PreferencesError as exc:
+            return {'ok': False, 'readonly': self.readonly, 'error': str(exc)}
+
+    def manual_observation_status(self):
+        service = getattr(self, '_manual', None)
+        return service.status() if service is not None else {'status': 'idle', 'current': None}
+
+    def manual_observation_window(self):
+        service = getattr(self, '_manual', None)
+        return service.window() if service is not None else None
+
+    def reconcile_manual_observation(self):
+        """HUD 宿主低频协调；只有明确勾选且引擎空闲才创建被动观察源。"""
+        if getattr(self, '_manual', None) is None:
+            return
+        if not self._manual_reconcile_lock.acquire(blocking=False):
+            return
+        try:
+            preferences = self.ui_preferences()
+            if (not preferences.get('ok') or not preferences['preferences']['persistent_coordinates']
+                    or self.readonly or getattr(self.runtime, 'simulate', True)
+                    or self._resource_busy() or self._start_resources_busy()
+                    or not callable(getattr(self.runtime, 'acquire_manual_observation', None))):
+                self._manual.stop()
+                return
+            mid = preferences['preferences']['last_map_id']
+            with self._lock:
+                viewer = self._route_viewer(mid)
+                world = viewer.maps[mid]
+                task = self._task()
+                config = self._current_config(task, getattr(task, 'default_config', {}) or {})
+                units = float(config.get('米↔单位换算', 3.2768))
+                if not math.isfinite(units) or units <= 0:
+                    raise ValueError('米与地图单位的换算无效')
+                preference = self._exploration_preference(config, mid)
+                mask = preference['mask'] if preference else (config.get('地图') in viewer._map_names[mid]
+                                                            and config.get(MINIMAP_MASK_CONFIG_KEY) is True)
+                key = mid, units, mask, str(self.map_revision)
+            if self._manual.worker is not None:
+                if self._manual.key == key and not self._manual.done.is_set():
+                    return
+                if not self._manual.stop():
+                    return
+            now = time.monotonic()
+            if now < self._manual_next_try:
+                return
+            self._manual_next_try = now + 3.
+            from skibo.desktop import resource_root
+            from skibo.recording_observer import ForegroundSource, production_observer
+            assets = resource_root() / 'assets/map'
+            self._manual.start(mid, ForegroundSource,
+                lambda checkpoint: production_observer(world, units, mask, assets, self.root, checkpoint), key=key)
+        except (KeyError, ValueError, RuntimeError, OSError):
+            self._manual.stop()
+        finally:
+            self._manual_reconcile_lock.release()
+
+    def close_manual_observation(self, timeout=1.):
+        service = getattr(self, '_manual', None)
+        return service.close(timeout) if service is not None else True
+
+    def recording_status(self):
+        return self._recording.status()
+
+    def recording_window(self):
+        return self._recording.window()
+
+    def recording_start(self, map_id, takeoff_mode):
+        from skibo.desktop import resource_root
+        from skibo.recording_observer import ForegroundSource, production_observer
+        from skibo.recording_trace import MODES
+        with self._lock:
+            if self.readonly or getattr(self.runtime, 'simulate', True) or not callable(getattr(self.runtime, 'acquire_recording', None)):
+                raise ValueError('演示或只读模式不能录制真实游戏')
+            if takeoff_mode not in MODES:
+                raise ValueError('请选择双击空格或长按空格')
+            if self._start_resources_busy():
+                raise ValueError('请等待运行资源准备结束')
+            viewer = self._vd()
+            if not isinstance(map_id, str) or map_id not in viewer.maps:
+                raise ValueError('所选录制地图不存在')
+            world = viewer.maps[map_id]
+            config = self._current_config(self._task(), {})
+            units = float(config.get('米↔单位换算', 3.2768))
+            if not math.isfinite(units) or units <= 0:
+                raise ValueError('米与地图单位的换算无效')
+            preference = self._exploration_preference(config, map_id)
+            mask = preference['mask'] if preference else (config.get('地图') in viewer._map_names[map_id]
+                                                        and config.get(MINIMAP_MASK_CONFIG_KEY) is True)
+            assets = resource_root() / 'assets/map'
+            return self._recording.start(map_id, takeoff_mode, world, ForegroundSource,
+                lambda checkpoint: production_observer(world, units, mask, assets, self.root, checkpoint),
+                reference_speed=config.get('飞行速度(单位)'), ground_reference_speed=config.get('地面速度(单位)'),
+                units_per_meter=units)
+
+    def recording_stop(self, session_id):
+        return self._recording.end(session_id)
+
+    def recording_cancel(self, session_id):
+        return self._recording.end(session_id, discard=True)
+
+    def recording_draft(self, session_id, segment=None, smoothing=None):
+        return self._recording.draft(session_id, segment, smoothing)
+
+    def close_recording(self):
+        return self._recording.close()
+
     def _resource_busy(self):
+        if getattr(self.runtime, 'recording_active', False) is True:
+            return True
         try:
             state = self.runtime.snapshot()
             return any(state.get(key) for key in ('enabled', 'running', 'paused', 'preparing'))
@@ -358,11 +529,10 @@ class Api:
     # ── 任务配置 ────────────────────────────────────────────
 
     def config_schema(self) -> dict:
-        if not self._meta_ready.is_set():
-            return {'ready': False, 'hint': '任务元数据加载中…'}
         task = self._task()
         if task is None:
-            return {'ready': False, 'hint': self._meta_error or '任务元数据不可用'}
+            return {'ready': False, 'hint': ((self._meta_error or '任务元数据不可用')
+                    if self._meta_ready.is_set() else '任务元数据加载中…')}
         default = dict(getattr(task, 'default_config', {}) or {})
         desc = dict(getattr(task, 'config_description', {}) or {})
         ctype = dict(getattr(task, 'config_type', {}) or {})
@@ -437,9 +607,15 @@ class Api:
                                           else '当前组合不使用；保存值仍保留。'),
                         context_reason=combination_reason, basis='configuration', runtime_verified=False)
 
+        if key == POLICY_KEY:
+            applies = (aa and config.get('运行模式', '全地图巡航') == '全地图巡航'
+                       and '奇波' not in str(config.get('扫描方式', '')))
+            return projection(applies, 'SpecialKiboScanTask / EngineRuntime', '推荐导航 · 已保存航线',
+                              '仅停稳、释放输入并确认收尾的航线失败允许重试或延后。')
+
         # 这些旧键没有生产执行消费者；不能因 schema 可保存就称为生效。
         dormant = {
-            '输出坐标清单', '输出标注图', '画调试框', '航线失败时自动跳至下一航线',
+            '输出坐标清单', '输出标注图', '画调试框',
             '_配准置信度阈值', '_配准重试时限(秒)', '_图标聚类距离(米)', '_最少观测次数',
             '_到点容差(米)', '_校准间隔站数', '_转向增益', '_转向死区(度)',
             '_转向校正间隔(秒)', '_单次转向限幅(像素)', '_单次运行时长上限(秒)', '_检测间隔(秒)',
@@ -555,6 +731,8 @@ class Api:
 
     def _item(self, key, default, desc, ctype, cur) -> dict:
         val = cur.get(key, default.get(key))
+        if key == POLICY_KEY and val == '':
+            val = policy_for(cur).value
         meta = dict(ctype.get(key) or {})
         if not meta.get('type'):
             meta['type'] = ('bool' if isinstance(val, bool) else
@@ -572,6 +750,8 @@ class Api:
 
     def _config_write_error(self) -> str | None:
         """沿用巡航页的保守约定：启用、运行或暂停时不修改任务配置。"""
+        if getattr(self.runtime, 'recording_active', False) is True:
+            return '请先结束手飞录制再修改任务配置或地图'
         try:
             state = self.runtime.snapshot()
         except Exception:
@@ -646,6 +826,9 @@ class Api:
                         raise ValueError('预留导航暂不可用，请选择推荐导航' if value == SCHEME_RESERVED else '未知导航，请选择推荐导航')
                     if value == SCHEME_LEGACY:
                         raise ValueError('旧导航已停止支持，请选择推荐导航')
+                elif key == POLICY_KEY:
+                    if not isinstance(value, str) or value not in tuple(Policy):
+                        raise ValueError('航线失败处理必须选择三种策略之一')
                 elif key == '巡航航线':
                     mid, _ = self._resolve_task_map(current.get('地图'))
                     options = {r['id'] for r in self._vd().route_store_state(mid)['routes']}
@@ -1047,6 +1230,14 @@ class Api:
         ctype = {'png': 'image/png', 'webp': 'image/webp'}.get(index.ext, 'image/jpeg')
         return data, ctype
 
+    def observation_delta(self, mid, *, stream_id=None, after=0, limit=512):
+        # 当前接口只读内存；不初始化Viewer/地图/OCR，不以文件存在与否决定可见性。
+        from skibo.live_trajectory import PatrolObservationStream
+        read = getattr(self.runtime, 'observation_delta', None)
+        delta = (read(mid, stream_id=stream_id, after=after, limit=limit) if callable(read) else
+                 PatrolObservationStream().read(None, map_id=mid))
+        return {'ok': True, 'delta': delta}
+
     def viewer_state(self, mid: str, run_id: str | None = None) -> dict:
         try:
             st = self._vd().state(mid, run_id)
@@ -1158,24 +1349,36 @@ class Api:
         return self._route_result(self._route_viewer(mid).route_store_state(mid))
 
     def save_routes(self, mid, route, activate=False):
-        if self.readonly:
-            return {'ok': True, 'readonly': True}
-        return self._route_result(self._route_viewer(mid).save_routes(mid, route, activate))
+        with self._lock:
+            if error := self._config_write_error():
+                raise ValueError(error)
+            if self.readonly:
+                return {'ok': True, 'readonly': True}
+            return self._route_result(self._route_viewer(mid).save_routes(mid, route, activate))
 
     def set_active(self, mid, route_id):
-        if self.readonly:
-            return {'ok': True, 'readonly': True}
-        return self._route_result(self._route_viewer(mid).set_active(mid, route_id))
+        with self._lock:
+            if error := self._config_write_error():
+                raise ValueError(error)
+            if self.readonly:
+                return {'ok': True, 'readonly': True}
+            return self._route_result(self._route_viewer(mid).set_active(mid, route_id))
 
     def reset_routes(self, mid, route_id=None):
-        if self.readonly:
-            return {'ok': True, 'readonly': True}
-        return self._route_result(self._route_viewer(mid).reset_routes(mid, route_id))
+        with self._lock:
+            if error := self._config_write_error():
+                raise ValueError(error)
+            if self.readonly:
+                return {'ok': True, 'readonly': True}
+            return self._route_result(self._route_viewer(mid).reset_routes(mid, route_id))
 
     def delete_route(self, mid, route_id):
-        if self.readonly:
-            return {'ok': True, 'readonly': True}
-        return self._route_result(self._route_viewer(mid).delete_route(mid, route_id))
+        with self._lock:
+            if error := self._config_write_error():
+                raise ValueError(error)
+            if self.readonly:
+                return {'ok': True, 'readonly': True}
+            return self._route_result(self._route_viewer(mid).delete_route(mid, route_id))
 
     def generate_route_previews(self, mid, scope='pending'):
         if error := self._config_write_error():
@@ -1192,6 +1395,130 @@ class Api:
         with self._lock:
             return {'ok': True, 'readonly': self.readonly, 'map_revision': str(self.map_revision),
                     **self._route_viewer(mid).route_draft_from_report(mid, run_id, route_id)}
+
+    def confirm_ground_space(self, mid, route):
+        """仅返回本版草稿的确认指纹。既不保存声明，也不创建游戏输入。"""
+        from src.map.input_origin import departure_digest
+        from src.map.patrol_routes import validate_route
+        with self._lock:
+            world = self._route_viewer(mid).maps[mid]
+            raw = {k:v for k,v in route.items() if k not in ('departure_input', 'departure_input_digest')}
+            normalized = validate_route(raw, world).to_dict()
+            return {'ok': True, 'digest': departure_digest(normalized)}
+
+    def playback_check(self, mid, route):
+        from skibo.server.playback import check_playback
+        # 在同一锁内取得目录、版本与当前配置；耗时的原轨几何检查不占用配置锁。
+        with self._lock:
+            world = self._route_viewer(mid).maps[mid]
+            revision = str(self.map_revision)
+            task = self._task()  # 只读已有实例，不触发预热、巡航或输入。
+            config = (self._current_config(task, getattr(task, 'default_config', {}) or {})
+                      if task is not None else None)
+        return {'ok': True, 'map_revision': revision, **check_playback(route, world, config)}
+
+    def _recorded_follow_ready(self):
+        simulated = bool(getattr(self.runtime, 'simulate', False))
+        if self.readonly and not simulated:
+            raise ValueError('只读模式不能启动录制跟飞。')
+        if self._start_resources_busy():
+            raise ValueError('请等待运行资源准备结束。')
+        state = self.runtime.snapshot()
+        if (getattr(self.runtime, 'recording_active', False) or
+                any(state.get(key) for key in ('recording_active', 'paused', 'preparing', 'running', 'enabled'))):
+            raise ValueError('请先结束当前巡航或手飞录制，再检查录制跟飞。')
+        task = self._task()
+        if (task is None or state.get('boot_error') or
+                (not simulated and (task is not getattr(self.runtime, 'task', None)
+                                    or getattr(task, 'metadata_only', False)))):
+            raise ValueError('扫描任务尚未就绪，请稍后重试。')
+        return task
+
+    def _recorded_follow_source(self, task, config, mid, route_id, *, use_patrol_selection=False):
+        from src.map.daily_patrol import map_identity
+
+        if config.get('运行模式', '全地图巡航') != '全地图巡航' or config.get('扫描方式', '航点位巡航') != '航点位巡航':
+            raise ValueError('录制跟飞只支持全地图的航点位巡航模式。')
+        if config.get(BACKGROUND_CONFIG_KEY, False) is not False:
+            raise ValueError('录制跟飞只支持前台，请关闭后台运行。')
+        selected, world = self._resolve_task_map(config.get('地图'))
+        if mid != selected:
+            raise ValueError('所选地图不是当前任务的执行地图，请先切换任务地图。')
+        if use_patrol_selection and config.get('巡航航线') != [route_id]:
+            raise ValueError('路线跟飞要求在巡航列表中只勾选要执行的一条已保存录制航线。')
+        viewer = self._route_viewer(mid)
+        path = viewer.route_store
+        if not getattr(self.runtime, 'simulate', False):
+            registry, root = getattr(task, '_registry', None), getattr(task, 'storage_root', None)
+            if registry is None or root is None:
+                raise ValueError('当前引擎未提供执行地图或航线库。')
+            world = registry.get(config.get('地图'))
+            if map_identity(world) != mid:
+                raise ValueError('引擎的执行地图与所选地图不一致。')
+            path = Path(root) / 'special_kibo_outputs/patrol_routes.json'
+        return world, saved_recorded_follow_route(world, path, route_id)
+
+    def _recorded_follow_current(self, launch):
+        """锁内复核授权；调用者在启动前另行检查引擎空闲。"""
+        if time.monotonic() >= launch.expires_at or not launch.permitted():
+            raise ValueError('录制跟飞许可已失效，请重新检查。')
+        if self._task() is not launch.task or self.map_revision != launch.map_revision:
+            raise ValueError('任务或地图目录已变化，请重新检查录制跟飞。')
+        config = self._current_config(launch.task, launch.task.default_config)
+        if config != launch.config:
+            raise ValueError('任务配置已变化，请重新检查录制跟飞。')
+        world, route = self._recorded_follow_source(launch.task, config, launch.map_id, launch.route_id,
+                                                   use_patrol_selection=launch.use_patrol_selection)
+        if world is not launch.world or recorded_follow_fingerprint(route) != launch.route_fingerprint:
+            raise ValueError('执行地图或已保存航线已变化，请重新检查录制跟飞。')
+
+    def recorded_follow_preflight(self, mid, route_id, *, use_patrol_selection=False):
+        from src.map.input_timeline import ReplayDenied
+        from src.tasks.recorded_follow import follow_config_digest
+
+        if not isinstance(route_id, str) or not route_id.strip() or len(route_id) > 80:
+            return {'ok': False, 'error': '请选择一条已保存的航线。'}
+        try:
+            # 编译只用快照，耗时的几何检查不占用配置写锁。
+            with self._lock:
+                task = self._recorded_follow_ready()
+                config = deepcopy(self._current_config(task, task.default_config))
+                world, route = self._recorded_follow_source(task, config, mid, route_id,
+                                                           use_patrol_selection=use_patrol_selection)
+                revision = self.map_revision
+                make_guard = getattr(self.runtime, 'start_guard', None)
+                permitted = make_guard() if callable(make_guard) else lambda: True
+            fingerprint = check_recorded_follow(route, world, config)
+            launch = _RecordedFollowLaunch(secrets.token_hex(32), time.monotonic() + RECORDED_FOLLOW_TTL,
+                                           permitted, task, config, world, revision, mid, route_id, fingerprint,
+                                           follow_config_digest(config), use_patrol_selection)
+            with self._lock:
+                self._recorded_follow_ready()
+                self._recorded_follow_current(launch)
+                self._recorded_follow_launch = launch  # 每个会话只保留最后一次成功的授权。
+        except (OSError, ValueError, TypeError, ReplayDenied) as exc:
+            return {'ok': False, 'error': str(exc)}
+        except OverflowError:
+            return {'ok': False, 'error': '航线数值超出可计算范围。'}
+        return {'ok': True, 'mode': RECORDED_FOLLOW_MODE, **launch.route_identity(), 'launch_token': launch.token,
+                'expires_in_seconds': RECORDED_FOLLOW_TTL}
+
+    def preview_saved_shape(self, route, low, high, wanted, tolerance):
+        from skibo.recording_shape_preview import saved_shape_preview
+        return {'ok': True, **saved_shape_preview(route, low, high, wanted, tolerance)}
+
+    def recorded_edit_preview(self, mid, route, candidate):
+        from src.map.recorded_route_edit import preview_edit
+        with self._lock:
+            world = self._route_viewer(mid).maps[mid]
+        # 纯计算可在巡航/录制/只读时复核，保存仍须经过统一写门。
+        return preview_edit(route, candidate, world_map=world)
+
+    def recorded_vertical_preview(self, mid, route, source_id, start, seconds):
+        from src.map.recorded_vertical import preview_vertical
+        with self._lock:
+            world = self._route_viewer(mid).maps[mid]
+        return preview_vertical(route, source_id, start, seconds, world_map=world)
 
     def inspect_route(self, mid, route):
         """仅检查当前目录中的几何与动作，不保存、不生成走廊或创建输入通道。"""
@@ -1219,7 +1546,11 @@ class Api:
         if route is None:
             raise KeyError(route_id)
         route = {key: value for key, value in route.items() if key != 'is_default'}
-        return {'schema_version': 1, 'map_id': mid, 'route': route}
+        if route.get('recorded_vertical') is not None:
+            schema_version = 3
+        else:
+            schema_version = 2 if route.get('actions_version') == 1 or route.get('recorded_edit') is not None else 1
+        return {'schema_version': schema_version, 'map_id': mid, 'route': route}
 
     # ── 门控 ────────────────────────────────────────────────
 
@@ -1323,7 +1654,21 @@ class Api:
 
     # ── 引擎命令 ────────────────────────────────────────────
 
-    def command(self, action: str, *, allowed=None, expected_perception=None) -> dict:
+    def _start_resources_busy(self):
+        # 直接构造的 Api（测试/特殊宿主）可能未初始化资源服务；按未占用处理。
+        service = getattr(self, '_resource_setup', None)
+        return service is not None and service.status()['status'] in ('running', 'cancelling')
+
+    def command(self, action: str, *, allowed=None, expected_perception=None, recovery_token=None,
+                mode=None, map_id=None, route_id=None, launch_token=None) -> dict:
+        recorded_start = any(value is not None for value in (mode, map_id, route_id, launch_token))
+        if recorded_start and (action != 'start' or mode != RECORDED_FOLLOW_MODE or recovery_token is not None
+                or not all(isinstance(value, str) and value for value in (map_id, route_id, launch_token))
+                or len(launch_token) != 64 or any(c not in '0123456789abcdef' for c in launch_token)):
+            return {'ok': False, 'error': '录制跟飞必须使用独立的地图、航线与启动许可，不能与失败恢复混用。'}
+        if recovery_token is not None and (action != 'start' or not isinstance(recovery_token, str)
+                or len(recovery_token) != 64 or any(c not in '0123456789abcdef' for c in recovery_token)):
+            return {'ok': False, 'error': '失败恢复请求无效'}
         if action not in COMMANDS:
             return {'ok': False, 'error': f'unknown action: {action}', 'allowed': list(COMMANDS)}
         fn = getattr(self.runtime, action, None)
@@ -1333,21 +1678,81 @@ class Api:
             perception_snapshot = None
             perception_guard = None
             deferred_start = None
+            map_to_check = None
+            recovery = None
+            follow_launch = None
+            follow_invalidated = False
+
+            def follow_current():
+                nonlocal follow_invalidated
+                with self._lock:
+                    if follow_invalidated:
+                        return False
+                    try:
+                        self._recorded_follow_current(follow_launch)
+                    except (OSError, ValueError, TypeError):
+                        follow_invalidated = True
+                    return not follow_invalidated
+
+            def dispatch_locked():
+                nonlocal deferred_start
+                if action == 'start' and allowed is not None:
+                    # 仅向声明支持的签名传参；旧同步替身保持无参兼容。
+                    from inspect import signature
+                    parameters = signature(fn).parameters
+                    if 'guard' in parameters:
+                        deferred_start = {'guard': allowed}
+                        if perception_snapshot is not None and 'perception_snapshot' in parameters:
+                            deferred_start['perception_snapshot'] = perception_snapshot
+                        if recovery is not None:
+                            if 'recovery' not in parameters:
+                                raise ValueError('当前引擎不支持失败后继续')
+                            deferred_start['recovery'] = recovery
+                        if follow_launch is not None:
+                            if 'recorded_follow' not in parameters:
+                                raise ValueError('当前引擎不支持录制跟飞。')
+                            deferred_start['recorded_follow'] = follow_launch.manifest()
+                        return None
+                if follow_launch is not None:
+                    raise ValueError('当前引擎不支持录制跟飞。')
+                if recovery_token is not None:
+                    raise ValueError('当前引擎不支持失败后继续')
+                return fn()
+
             if action == 'start':
                 make_guard = getattr(self.runtime, 'start_guard', None)
                 if callable(make_guard):
                     allowed = make_guard(allowed)
                 if allowed is not None and not allowed():
                     return {'ok': False, 'error': '操作已取消'}
+                with self._lock:
+                    if recorded_start:
+                        launch = self._recorded_follow_launch
+                        if launch is None or not secrets.compare_digest(launch.token, launch_token):
+                            raise ValueError('录制跟飞许可不存在或已用过，请重新检查。')
+                        self._recorded_follow_launch = None  # 原子领取，失败也不能重用。
+                        if (launch.map_id, launch.route_id) != (map_id, route_id):
+                            raise ValueError('录制跟飞许可与地图或航线不匹配，请重新检查。')
+                        self._recorded_follow_ready()
+                        self._recorded_follow_current(launch)
+                        follow_launch = launch
+                        previous_allowed = allowed
+                        allowed = lambda original=previous_allowed: ((original is None or original()) and follow_current())
+                    else:
+                        self._recorded_follow_launch = None  # 普通启动不能继承已确认的单次跟飞。
                 # 先固定配置，再在锁外验证文件；停止命令不必等待模型哈希。
                 with self._lock:
-                    # 直接构造的 Api（测试/特殊宿主）可能未初始化资源服务；按未占用处理。
-                    resource_setup = getattr(self, '_resource_setup', None)
-                    if resource_setup is not None and resource_setup.status()['status'] in ('running', 'cancelling'):
+                    if self._start_resources_busy():
                         return {'ok': False, 'error': '运行资源正在准备，请完成或取消后再开始'}
                     start_state = self.runtime.snapshot()
                     task = self._task()
                     current = deepcopy(self._current_config(task, getattr(task, 'default_config', {}))) if task else None
+                if recovery_token is not None:
+                    prepare_recovery = getattr(self.runtime, 'prepare_recovery', None)
+                    if (not callable(prepare_recovery) or getattr(self.runtime, 'simulate', False)
+                            or current is None or any(start_state.get(k) for k in ('paused', 'preparing', 'running', 'enabled'))):
+                        raise ValueError('当前状态不能恢复失败航线')
+                    recovery = prepare_recovery(recovery_token, current)
                 # 重复启动仍走原素材/分辨率门控，但不读取模型或改变方案快照。
                 if current is not None and not any(start_state.get(key) for key in ('paused', 'preparing', 'running', 'enabled')):
                     scheme = current.get(SCHEME_CONFIG_KEY, SCHEME_DEFAULT)
@@ -1410,8 +1815,8 @@ class Api:
                     if task is None:
                         return {'ok': False, 'error': '任务元数据未就绪'}
                     current = self._current_config(task, task.default_config)
-                    self._resolve_task_map(current.get('地图'))
-                    if not getattr(self.runtime, 'simulate', False):
+                    _, world = self._resolve_task_map(current.get('地图'))
+                    if not simulated:
                         failed = [row['text'] for row in self.gates()['rows'] if not row['ok']]
                         if failed:
                             return {'ok': False, 'error': '；'.join(failed)}
@@ -1424,21 +1829,39 @@ class Api:
                         if not current.get('_起飞方式已确认'):
                             return {'ok': False, 'error': '请先选择起飞方式（双击空格或长按空格）',
                                     'requires_takeoff_setup': True}
+                        # 与实际导航读取同一注册表；不使用浏览图或缩小后的显示图。
+                        registry = getattr(task, '_registry', None)
+                        if registry is not None:
+                            world = registry.get(current.get('地图'))
+                        if world is not None:
+                            map_revision = getattr(self, 'map_revision', None)
+                            map_to_check = (world, getattr(task, '_patrol_load_base_image', None))
                 if allowed is not None and not allowed():
                     return {'ok': False, 'error': '操作已取消'}
-                if action == 'start' and allowed is not None:
-                    # 仅向声明支持的签名传参；旧同步替身保持无参兼容。
-                    from inspect import signature
-                    parameters = signature(fn).parameters
-                    if 'guard' in parameters:
-                        deferred_start = {'guard': allowed}
-                        if perception_snapshot is not None and 'perception_snapshot' in parameters:
-                            deferred_start['perception_snapshot'] = perception_snapshot
-                        result = None
-                    else:
-                        result = fn()
-                else:
-                    result = fn()
+                if map_to_check is None:
+                    result = dispatch_locked()
+            if map_to_check is not None:
+                from skibo.live_setup import navigation_image_shape
+
+                world, loader = map_to_check
+                # 完整底图可达 8192×8192。锁外解码，停止与配置修改无需等待。
+                image_ready = navigation_image_shape(world, load=loader) is not None
+                with self._lock:
+                    if allowed is not None and not allowed():
+                        return {'ok': False, 'error': '操作已取消'}
+                    if map_revision != getattr(self, 'map_revision', None):
+                        return {'ok': False, 'error': '地图目录已变化，请重新开始'}
+                    if self._start_resources_busy():
+                        return {'ok': False, 'error': '运行资源正在准备，请完成或取消后再开始'}
+                    snapshot = self.runtime.snapshot()
+                    if any(snapshot.get(key) for key in ('paused', 'preparing', 'running', 'enabled')):
+                        return {'ok': False, 'error': '巡航状态已变化，请重新开始'}
+                    if not image_ready:
+                        return {'ok': False, 'error': (f'所选地图“{world.name}”的底图缺失或无法解码；'
+                                                       '请在“下载地图”中准备该底图，或选择已安装的地图。')}
+                    allowed = lambda original=allowed: ((original is None or original())
+                                                         and map_revision == getattr(self, 'map_revision', None))
+                    result = dispatch_locked()
             if deferred_start is not None:
                 # 真引擎先登记 preparing 再复核 guard；后续校验/排队不持有 API 写锁。
                 result = fn(**deferred_start)

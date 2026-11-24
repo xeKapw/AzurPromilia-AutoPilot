@@ -76,7 +76,7 @@ class Measurement:
         _text(self.frame_id)
         if not isinstance(self.context, Context) or type(self.verified) is not bool:
             raise NavigationError("定位测量无效")
-        if self.source not in ("bigmap_player_marker", "tp_observation_cache", "dead_reckoning"):
+        if self.source not in ("bigmap_player_marker", "tp_observation_cache", "dead_reckoning", "minimap_tp_arrival"):
             raise NavigationError("不支持的位置测量来源")
         if self.source != "bigmap_player_marker" and self.verified:
             raise NavigationError("缓存或预测位置不是新鲜的已验证角色标记")

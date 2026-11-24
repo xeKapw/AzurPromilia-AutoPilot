@@ -1629,127 +1629,190 @@
               "x": 359.6,
               "y": -1134.0,
               "name": "TP 起点 · 沐风小径",
-              "altitude_seconds": 7.0
-            },
-            {
-              "id": "generated-221-w1",
-              "x": 197.1,
-              "y": -1282.3,
-              "name": "刷新点 500046:2wy96qgo8jw"
+              "must_reach": false,
+              "altitude_seconds": 6.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-221-w2",
-              "x": 80.0,
-              "y": -1735.7,
-              "name": "刷新点 500365:1bh7mqdssdc"
+              "x": 92.89785606627447,
+              "y": -1634.393327100851,
+              "name": "刷新点 500365:1bh7mqdssdc",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-221-w3",
-              "x": 164.9,
-              "y": -1682.7,
-              "name": "刷新点 500040:eheb7cwcxry"
-            },
-            {
-              "id": "generated-221-w4",
-              "x": 317.1,
-              "y": -1692.0,
-              "name": "刷新点 500042:7lkl4m1dd9"
+              "x": 194.72304301235908,
+              "y": -1734.802628203991,
+              "name": "刷新点 500040:eheb7cwcxry",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-221-w5",
-              "x": 268.3,
-              "y": -1503.4,
-              "name": "刷新点 500037:hwy66rq97gf"
+              "x": 394.1235343965218,
+              "y": -1584.8957971479322,
+              "name": "刷新点 500037:hwy66rq97gf",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-221-w6",
-              "x": 288.2,
-              "y": -1392.4,
-              "name": "刷新点 500064:3bdv2n7qozu"
-            },
-            {
-              "id": "generated-221-w7",
-              "x": 355.3,
-              "y": -1356.2,
-              "name": "刷新点 500040:7jiqh5bvbxe"
+              "x": 440.79710809288827,
+              "y": -1488.729274906561,
+              "name": "刷新点 500064:3bdv2n7qozu",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-221-w8",
-              "x": 490.3,
-              "y": -1480.0,
-              "name": "刷新点 500040:26mkgse19ez"
+              "x": 450.7038448503872,
+              "y": -1360.0360894449823,
+              "name": "刷新点 500040:26mkgse19ez",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-221-w9",
-              "x": 656.0,
-              "y": -1167.3,
-              "name": "刷新点 500093:2jgcwwvkdsi"
+              "x": 637.3845612216901,
+              "y": -1169.1170650801023,
+              "name": "刷新点 500093:2jgcwwvkdsi",
+              "must_reach": false,
+              "altitude_seconds": 2.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-221-w10",
               "x": 726.7,
               "y": -1019.3,
-              "name": "刷新点 500037:nymygfxrzmt"
+              "name": "刷新点 500037:nymygfxrzmt",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
+            },
+            {
+              "id": "wp-482eb0f3-2001-48a4-88ef-540666ebefd4",
+              "x": 794.9974396296711,
+              "y": -743.9997655098405,
+              "name": "",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-221-w11",
-              "x": 727.6,
-              "y": -674.4,
-              "name": "刷新点 500040:ey4pan9rp87"
+              "x": 685.3418613966414,
+              "y": -658.4286111855763,
+              "name": "刷新点 500040:ey4pan9rp87",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
-              "id": "generated-221-w12",
-              "x": 463.3,
-              "y": -808.2,
-              "name": "刷新点 500367:2ir0aad5r1h"
+              "id": "wp-ac16dca3-5365-4972-8f1f-58a5d7c560a2",
+              "x": 565.4556045451893,
+              "y": -766.1338804093398,
+              "name": "",
+              "must_reach": false,
+              "altitude_seconds": -2.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-221-w13",
-              "x": 357.6,
-              "y": -965.1,
-              "name": "刷新点 500037:1psnrn6astk"
+              "x": 353.0032004629111,
+              "y": -957.0001563267733,
+              "name": "刷新点 500037:1psnrn6astk",
+              "must_reach": false,
+              "altitude_seconds": -5.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-221-w14",
-              "x": 234.1,
-              "y": -1069.0,
-              "name": "刷新点 500040:3gynreukphq"
+              "x": 248.4513904235955,
+              "y": -981.0268823639235,
+              "name": "刷新点 500040:3gynreukphq",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-221-w15",
-              "x": 149.5,
-              "y": -883.0,
-              "name": "刷新点 500220:pcb2rbz6pf0"
+              "x": 139.5732402178628,
+              "y": -942.8427016558944,
+              "name": "刷新点 500220:pcb2rbz6pf0",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-221-w16",
-              "x": 50.7,
-              "y": -989.1,
-              "name": "刷新点 500040:mk0oiufwxv7"
+              "x": 63.19665557360713,
+              "y": -1034.7665832101457,
+              "name": "刷新点 500040:mk0oiufwxv7",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-221-w17",
-              "x": 39.7,
-              "y": -1102.8,
-              "name": "刷新点 500046:2w5rwibgqy3"
+              "x": 105.00192027774665,
+              "y": -1167.999960918307,
+              "name": "刷新点 500046:2w5rwibgqy3",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-221-w18",
-              "x": 68.0,
-              "y": -1301.8,
-              "name": "刷新点 500040:2woahbfrjko"
+              "x": 63.19937125643901,
+              "y": -1251.1416175073236,
+              "name": "刷新点 500040:2woahbfrjko",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-221-w19",
-              "x": -30.4,
-              "y": -1255.4,
-              "name": "刷新点 500083:3ikebm312h4"
+              "x": -113.58003972302959,
+              "y": -1184.673331361415,
+              "name": "刷新点 500083:3ikebm312h4",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-221-w20",
               "x": -176.7,
               "y": -1023.8,
-              "name": "刷新点 500040:2zd97ebzlil"
+              "name": "刷新点 500040:2zd97ebzlil",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             }
           ]
         },
@@ -1762,187 +1825,170 @@
               "x": -929.7,
               "y": -2179.9,
               "name": "TP 起点 · 狼嚎平原·星脉节点",
-              "altitude_seconds": 7.0
+              "must_reach": false,
+              "altitude_seconds": 7.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-222-w1",
-              "x": -591.4,
-              "y": -2143.4,
-              "name": "刷新点 500024:13yu1ws4680"
+              "x": -672.2704322992067,
+              "y": -2209.1760772682,
+              "name": "刷新点 500024:13yu1ws4680",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-222-w2",
-              "x": -735.5,
-              "y": -2023.4,
-              "name": "刷新点 500132:2q4im5oca33"
+              "x": -637.7933215986168,
+              "y": -2016.524478161532,
+              "name": "刷新点 500132:2q4im5oca33",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-222-w3",
-              "x": -1010.9,
-              "y": -1835.9,
-              "name": "刷新点 500002:1fhwe4royzb"
+              "x": -949.397556240755,
+              "y": -1850.0352961562394,
+              "name": "刷新点 500002:1fhwe4royzb",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
+            },
+            {
+              "id": "wp-ea729b26-d78a-419e-a335-e8ae54b34446",
+              "x": -1182.4532250804746,
+              "y": -1861.9276461636327,
+              "name": "",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-222-w4",
-              "x": -1361.9,
-              "y": -1947.9,
-              "name": "刷新点 500093:pp64289xln3"
-            },
-            {
-              "id": "generated-222-w5",
-              "x": -1172.7,
-              "y": -2037.0,
-              "name": "刷新点 500002:181yh17huuf"
-            },
-            {
-              "id": "generated-222-w6",
-              "x": -950.2,
-              "y": -2252.6,
-              "name": "刷新点 500046:wotc94w6hmf"
-            },
-            {
-              "id": "generated-222-w7",
-              "x": -1220.5,
-              "y": -2216.4,
-              "name": "刷新点 500037:3mp12061fdu"
+              "x": -1281.1513260044771,
+              "y": -1965.3884327877313,
+              "name": "刷新点 500093:pp64289xln3",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-222-w8",
-              "x": -1289.1,
-              "y": -2368.7,
-              "name": "刷新点 500037:f7q8dp2v297"
+              "x": -1226.4835752390418,
+              "y": -2370.90824490857,
+              "name": "刷新点 500037:f7q8dp2v297",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-222-w9",
-              "x": -1054.1,
-              "y": -2481.3,
-              "name": "刷新点 500156:18fdadk6k8e"
-            },
-            {
-              "id": "generated-222-w10",
-              "x": -867.1,
-              "y": -2448.5,
-              "name": "刷新点 500093:2nune9d09pd"
-            },
-            {
-              "id": "generated-222-w11",
-              "x": -893.7,
-              "y": -2675.3,
-              "name": "刷新点 500156:3pxxfrzvs01"
-            },
-            {
-              "id": "generated-222-w12",
-              "x": -730.1,
-              "y": -2694.5,
-              "name": "刷新点 500120:1vun18zdqoh"
-            },
-            {
-              "id": "generated-222-w13",
-              "x": -696.3,
-              "y": -2477.5,
-              "name": "刷新点 500046:2909ngneaca"
-            },
-            {
-              "id": "generated-222-w14",
-              "x": -730.1,
-              "y": -2284.4,
-              "name": "刷新点 500046:1ttsujpth93"
-            },
-            {
-              "id": "generated-222-w15",
-              "x": -548.2,
-              "y": -2343.5,
-              "name": "刷新点 500046:3hxk8ali6rd"
+              "x": -951.9871981483566,
+              "y": -2513.999921836614,
+              "name": "刷新点 500156:18fdadk6k8e",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-222-w16",
-              "x": -486.9,
-              "y": -2520.1,
-              "name": "刷新点 500023:2exblhmhk6i"
+              "x": -521.9923188890139,
+              "y": -2433.9994137746007,
+              "name": "刷新点 500023:2exblhmhk6i",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-222-w17",
-              "x": -210.3,
-              "y": -2552.7,
-              "name": "刷新点 500213:1tluxi6n5by"
+              "x": -225.99487925934272,
+              "y": -2526.0,
+              "name": "刷新点 500213:1tluxi6n5by",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-222-w18",
-              "x": -156.4,
-              "y": -2440.6,
-              "name": "刷新点 500002:jayxpt3bomm"
-            },
-            {
-              "id": "generated-222-w19",
-              "x": -292.6,
-              "y": -2363.1,
-              "name": "刷新点 500133:5vyhavk4doz"
-            },
-            {
-              "id": "generated-222-w20",
-              "x": -455.8,
-              "y": -2158.1,
-              "name": "刷新点 500046:1rwzx6nnmyh"
-            },
-            {
-              "id": "generated-222-w21",
-              "x": -530.9,
-              "y": -2033.6,
-              "name": "刷新点 500023:2w61lliyzjt"
+              "x": -150.00384055549284,
+              "y": -2404.0,
+              "name": "刷新点 500002:jayxpt3bomm",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-222-w22",
-              "x": -582.2,
-              "y": -1931.9,
-              "name": "刷新点 500024:3eer5gn73lu"
+              "x": -528.0064009258217,
+              "y": -1979.9997655098396,
+              "name": "刷新点 500024:3eer5gn73lu",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-222-w23",
-              "x": -413.7,
-              "y": -1822.2,
-              "name": "刷新点 500093:337lnnaw7r1"
-            },
-            {
-              "id": "generated-222-w24",
-              "x": -318.5,
-              "y": -1909.2,
-              "name": "刷新点 500133:tzr02ty8fvm"
+              "x": -469.98335759286374,
+              "y": -1855.9996482647603,
+              "name": "刷新点 500093:337lnnaw7r1",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-222-w25",
-              "x": -244.6,
-              "y": -1872.9,
-              "name": "刷新点 500002:zm5lktr7net"
-            },
-            {
-              "id": "generated-222-w26",
-              "x": -202.0,
-              "y": -1939.3,
-              "name": "刷新点 500133:2bojxlktcgm"
+              "x": -289.9910387038494,
+              "y": -1900.0006253070933,
+              "name": "刷新点 500002:zm5lktr7net",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-222-w27",
-              "x": -254.1,
-              "y": -2074.6,
-              "name": "刷新点 500002:1lj0plx4l2u"
-            },
-            {
-              "id": "generated-222-w28",
-              "x": -240.3,
-              "y": -2109.5,
-              "name": "刷新点 500002:1rlijip4o00"
+              "x": -127.99103870384943,
+              "y": -2080.0003517352397,
+              "name": "刷新点 500002:1lj0plx4l2u",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-222-w29",
-              "x": 95.9,
-              "y": -1958.9,
-              "name": "刷新点 500002:1mg3xll1n7m"
+              "x": 83.9961594445067,
+              "y": -2031.9997264281465,
+              "name": "刷新点 500002:1mg3xll1n7m",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-222-w30",
-              "x": 251.5,
-              "y": -2200.4,
-              "name": "刷新点 500002:nf2ghzbadhb"
+              "x": 252.70579906965577,
+              "y": -2153.4106440794085,
+              "name": "刷新点 500002:nf2ghzbadhb",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             }
           ]
         },
@@ -1955,145 +2001,110 @@
               "x": -1431.5,
               "y": -1158.0,
               "name": "TP 起点 · 渔屋",
-              "altitude_seconds": 7.0
+              "must_reach": false,
+              "altitude_seconds": 7.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-223-w1",
-              "x": -1279.1,
-              "y": -1133.7,
-              "name": "刷新点 500156:23eb9r2v1j0"
-            },
-            {
-              "id": "generated-223-w2",
-              "x": -1217.6,
-              "y": -1257.5,
-              "name": "刷新点 500133:2qfih959sc9"
-            },
-            {
-              "id": "generated-223-w3",
-              "x": -1230.2,
-              "y": -1441.2,
-              "name": "刷新点 500001:3td579su8fc"
+              "x": -1170.0025603703289,
+              "y": -1249.9996482647603,
+              "name": "刷新点 500156:23eb9r2v1j0",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-223-w4",
-              "x": -1132.5,
-              "y": -1483.7,
-              "name": "刷新点 500092:2b91wk19ssx"
-            },
-            {
-              "id": "generated-223-w5",
-              "x": -1140.3,
-              "y": -1494.6,
-              "name": "刷新点 500092:2ey7x8wez0j"
+              "x": -1139.9923188890139,
+              "y": -1587.9999218366138,
+              "name": "刷新点 500092:2b91wk19ssx",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-223-w6",
-              "x": -1209.3,
-              "y": -1724.3,
-              "name": "刷新点 500025:6cphruzsiqs"
-            },
-            {
-              "id": "generated-223-w7",
-              "x": -1400.4,
-              "y": -1757.6,
-              "name": "刷新点 500046:1tp6mp5ekl1"
+              "x": -1385.9859179631922,
+              "y": -1690.0007425521726,
+              "name": "刷新点 500025:6cphruzsiqs",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-223-w8",
-              "x": -1472.2,
-              "y": -1573.1,
-              "name": "刷新点 500001:frd744zwv8b"
-            },
-            {
-              "id": "generated-223-w9",
-              "x": -1675.8,
-              "y": -1462.0,
-              "name": "刷新点 500002:31ich1m378i"
-            },
-            {
-              "id": "generated-223-w10",
-              "x": -1507.5,
-              "y": -1282.9,
-              "name": "刷新点 500024:2lant0dxo0j"
-            },
-            {
-              "id": "generated-223-w11",
-              "x": -1555.6,
-              "y": -1134.3,
-              "name": "刷新点 500120:31quveqvgpd"
-            },
-            {
-              "id": "generated-223-w12",
-              "x": -1590.6,
-              "y": -1080.1,
-              "name": "刷新点 500024:2g83ha7m17o"
+              "x": -1561.7425477302281,
+              "y": -1546.7882719264162,
+              "name": "刷新点 500001:frd744zwv8b",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-223-w13",
-              "x": -1738.2,
-              "y": -980.4,
-              "name": "刷新点 500002:34q3r8djr5u"
-            },
-            {
-              "id": "generated-223-w14",
-              "x": -1364.2,
-              "y": -845.6,
-              "name": "刷新点 500037:3485f61gk3o"
-            },
-            {
-              "id": "generated-223-w15",
-              "x": -1169.1,
-              "y": -720.1,
-              "name": "刷新点 500066:2uz7zuu6wqk"
+              "x": -1666.4521476574,
+              "y": -1004.5088282462802,
+              "name": "刷新点 500002:34q3r8djr5u",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-223-w16",
-              "x": -1100.5,
-              "y": -866.8,
-              "name": "刷新点 500114:twi3cot9cxn"
-            },
-            {
-              "id": "generated-223-w17",
-              "x": -932.6,
-              "y": -786.1,
-              "name": "刷新点 500220:1r0fwkx0v61"
+              "x": -1157.9705557412203,
+              "y": -801.9999218366138,
+              "name": "刷新点 500114:twi3cot9cxn",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-223-w18",
-              "x": -986.2,
-              "y": -706.1,
-              "name": "刷新点 500066:1pzeku878jz"
+              "x": -1075.3979426373758,
+              "y": -596.6118102773562,
+              "name": "刷新点 500066:1pzeku878jz",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-223-w19",
-              "x": -1038.1,
-              "y": -508.5,
-              "name": "刷新点 500068:ttkxhyc6fnv"
+              "x": -929.1346019238767,
+              "y": -547.8541094192205,
+              "name": "刷新点 500068:ttkxhyc6fnv",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-223-w20",
-              "x": -775.0,
-              "y": -650.7,
-              "name": "刷新点 500002:9umeszw4xti"
-            },
-            {
-              "id": "generated-223-w21",
-              "x": -927.6,
-              "y": -957.9,
-              "name": "刷新点 500114:2ld1yfn64yg"
-            },
-            {
-              "id": "generated-223-w22",
-              "x": -946.8,
-              "y": -1066.7,
-              "name": "刷新点 500035:7lkfmlnhsav"
+              "x": -816.1759112543309,
+              "y": -660.8283438203152,
+              "name": "刷新点 500002:9umeszw4xti",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-223-w23",
-              "x": -1030.0,
-              "y": -1039.9,
-              "name": "刷新点 500114:1e8e7qdaah6"
+              "x": -996.9475719771922,
+              "y": -1050.8881845887518,
+              "name": "刷新点 500114:1e8e7qdaah6",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             }
           ]
         },
@@ -2106,103 +2117,190 @@
               "x": 1407.2,
               "y": 239.1,
               "name": "TP 起点 · 风障山坞",
-              "altitude_seconds": 7.0
+              "must_reach": false,
+              "altitude_seconds": 6.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-224-w1",
-              "x": 1505.6,
-              "y": 797.7,
-              "name": "刷新点 500051:32c3pgpg1nv"
+              "x": 1527.9859179631922,
+              "y": 762.0007034704795,
+              "name": "刷新点 500051:32c3pgpg1nv",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-224-w2",
-              "x": 1777.3,
-              "y": 828.9,
-              "name": "刷新点 500051:2b8z8mk8dix"
+              "x": 1752.0166424071367,
+              "y": 816.0002344901595,
+              "name": "刷新点 500051:2b8z8mk8dix",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-224-w3",
-              "x": 1905.4,
-              "y": 627.4,
-              "name": "刷新点 500051:2q8rk52z00y"
+              "x": 1882.0153622219723,
+              "y": 628.0,
+              "name": "刷新点 500051:2q8rk52z00y",
+              "must_reach": false,
+              "altitude_seconds": -6.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-224-w4",
-              "x": 1874.4,
-              "y": 485.4,
-              "name": "刷新点 500064:306f9hcg0ch"
-            },
-            {
-              "id": "generated-224-w5",
-              "x": 1650.8,
-              "y": 538.4,
-              "name": "刷新点 500058:zzbk2bndy5n"
+              "x": 1830.0025603703289,
+              "y": 496.00062530709283,
+              "name": "刷新点 500064:306f9hcg0ch",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-224-w6",
-              "x": 1648.7,
-              "y": 479.4,
-              "name": "刷新点 500064:2geeeu4bbvf"
+              "x": 1657.9935990741778,
+              "y": 444.0007034704795,
+              "name": "刷新点 500064:2geeeu4bbvf",
+              "must_reach": false,
+              "altitude_seconds": 3.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
-              "id": "generated-224-w7",
-              "x": 1415.7,
-              "y": 441.3,
-              "name": "刷新点 500064:39i28posvnq"
+              "id": "wp-3ad15d68-5e82-49c1-9810-7f8ba68f732e",
+              "x": 1348.194739698375,
+              "y": 388.05268018379275,
+              "name": "",
+              "must_reach": false,
+              "altitude_seconds": 1.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
+            },
+            {
+              "id": "wp-feb4686d-076e-4ecf-a955-e9b6f1c2ac94",
+              "x": 1170.986894307258,
+              "y": 220.37391925367638,
+              "name": "",
+              "must_reach": false,
+              "altitude_seconds": 2.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
+            },
+            {
+              "id": "wp-f5cb80a6-9414-4560-8959-dcceb4838c9d",
+              "x": 1027.0025603703289,
+              "y": 256.0003126535462,
+              "name": "",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-224-w8",
-              "x": 939.6,
-              "y": 492.7,
-              "name": "刷新点 500064:k0i7tr49ady"
+              "x": 911.9897585186854,
+              "y": 544.0001367859263,
+              "name": "刷新点 500064:k0i7tr49ady",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-224-w9",
-              "x": 765.4,
-              "y": 829.3,
-              "name": "刷新点 500227:aujp19qd6p"
+              "x": 1091.0025603703289,
+              "y": 735.0001954084664,
+              "name": "刷新点 500227:aujp19qd6p",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-224-w10",
-              "x": 773.4,
-              "y": 1258.4,
-              "name": "刷新点 500211:3rba90ncguo"
+              "x": 1157.9974396296711,
+              "y": 1071.999491937987,
+              "name": "刷新点 500211:3rba90ncguo",
+              "must_reach": false,
+              "altitude_seconds": -1.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-224-w11",
-              "x": 731.6,
-              "y": 1562.6,
-              "name": "刷新点 500051:15839pfzhfh"
+              "x": 798.2035494411302,
+              "y": 1241.9990229576679,
+              "name": "刷新点 500051:15839pfzhfh",
+              "must_reach": false,
+              "altitude_seconds": -3.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-224-w12",
-              "x": 1050.4,
-              "y": 1786.6,
-              "name": "刷新点 500064:3r6iy8hza9t"
+              "x": 767.9987198148356,
+              "y": 1515.9995701013736,
+              "name": "刷新点 500064:3r6iy8hza9t",
+              "must_reach": false,
+              "altitude_seconds": -4.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-224-w13",
-              "x": 1205.1,
-              "y": 1373.0,
-              "name": "刷新点 500212:2mujh2hblhi"
+              "x": 783.0114438140727,
+              "y": 1632.439145298158,
+              "name": "刷新点 500212:2mujh2hblhi",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-224-w14",
-              "x": 1148.1,
-              "y": 1152.6,
-              "name": "刷新点 500211:1nlmdewaj4y"
+              "x": 931.9859179631922,
+              "y": 1823.9999218366133,
+              "name": "刷新点 500211:1nlmdewaj4y",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
-              "id": "generated-224-w15",
-              "x": 1434.4,
-              "y": 1517.9,
-              "name": "刷新点 500064:33k0nm8ftoc"
+              "id": "wp-70b5b82f-b287-4a32-aa20-899f4696b3c3",
+              "x": 1229.926465441854,
+              "y": 1471.2199598547,
+              "name": "",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
+            },
+            {
+              "id": "wp-1b5dfc6c-91af-496e-9e24-eb2da558411b",
+              "x": 1405.278084444787,
+              "y": 1476.8767588343317,
+              "name": "",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-224-w16",
-              "x": 1800.8,
-              "y": 1206.9,
-              "name": "刷新点 500002:z00whh4gebx"
+              "x": 1789.9713302385953,
+              "y": 1281.7150108775409,
+              "name": "刷新点 500002:z00whh4gebx",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             }
           ]
         },
@@ -2215,157 +2313,140 @@
               "x": 1687.3,
               "y": -244.8,
               "name": "TP 起点 · 缘岩山地·星脉节点",
-              "altitude_seconds": 7.0
+              "must_reach": false,
+              "altitude_seconds": 7.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-225-w1",
-              "x": 1702.5,
-              "y": -478.7,
-              "name": "刷新点 500005:1kf65b2fp79"
-            },
-            {
-              "id": "generated-225-w2",
-              "x": 1493.9,
-              "y": -225.0,
-              "name": "刷新点 500005:2amtjlraqk4"
-            },
-            {
-              "id": "generated-225-w3",
-              "x": 1497.0,
-              "y": -418.0,
-              "name": "刷新点 500051:j09ig3hqcw1"
+              "x": 1518.0102414813146,
+              "y": -338.0000390816931,
+              "name": "刷新点 500005:1kf65b2fp79",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-225-w4",
-              "x": 1295.1,
-              "y": -749.3,
-              "name": "刷新点 500064:3tej27jwjw1"
-            },
-            {
-              "id": "generated-225-w5",
-              "x": 1154.0,
-              "y": -588.5,
-              "name": "刷新点 500206:3hubzn3155w"
-            },
-            {
-              "id": "generated-225-w6",
-              "x": 1117.5,
-              "y": -350.2,
-              "name": "刷新点 500053:1wt5dsqxihh"
+              "x": 1269.9987198148356,
+              "y": -628.0006253070933,
+              "name": "刷新点 500064:3tej27jwjw1",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-225-w7",
-              "x": 889.0,
-              "y": -363.5,
-              "name": "刷新点 500083:1lts53q2w2s"
+              "x": 972.0089612961501,
+              "y": -330.0,
+              "name": "刷新点 500083:1lts53q2w2s",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-225-w8",
               "x": 1105.1,
               "y": -3.6,
-              "name": "刷新点 500220:1x0mugk6o5f"
-            },
-            {
-              "id": "generated-225-w9",
-              "x": 1378.1,
-              "y": 141.6,
-              "name": "刷新点 500064:68n2e1zjwq3"
-            },
-            {
-              "id": "generated-225-w10",
-              "x": 1549.3,
-              "y": 78.4,
-              "name": "刷新点 500051:2flcftk8xh4"
+              "name": "刷新点 500220:1x0mugk6o5f",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-225-w11",
-              "x": 1753.3,
-              "y": 280.4,
-              "name": "刷新点 500051:11721kyqn2j"
+              "x": 1730.0025603703289,
+              "y": 236.00035173523975,
+              "name": "刷新点 500051:11721kyqn2j",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-225-w12",
-              "x": 2004.9,
-              "y": 136.7,
-              "name": "刷新点 500051:3i69kur415r"
+              "x": 1942.0396857400947,
+              "y": 126.00019540846642,
+              "name": "刷新点 500051:3i69kur415r",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-225-w13",
-              "x": 1879.3,
-              "y": -145.5,
-              "name": "刷新点 500005:2efg2ljl0lw"
-            },
-            {
-              "id": "generated-225-w14",
-              "x": 2072.5,
-              "y": -259.3,
-              "name": "刷新点 500139:37mc5mkvngq"
-            },
-            {
-              "id": "generated-225-w15",
-              "x": 2127.3,
-              "y": -252.6,
-              "name": "刷新点 500157:110hgm4hjtc"
+              "x": 1940.0,
+              "y": -124.00039081693285,
+              "name": "刷新点 500005:2efg2ljl0lw",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-225-w16",
-              "x": 2363.6,
-              "y": -382.4,
-              "name": "刷新点 500140:1wqkpx3ck8h"
+              "x": 2431.9971307276546,
+              "y": -463.4244421860676,
+              "name": "刷新点 500140:1wqkpx3ck8h",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-225-w17",
-              "x": 2424.8,
-              "y": -702.4,
-              "name": "刷新点 500157:3mtlyxjsiho"
-            },
-            {
-              "id": "generated-225-w18",
-              "x": 2271.2,
-              "y": -660.3,
-              "name": "刷新点 500064:2193glrq6qu"
-            },
-            {
-              "id": "generated-225-w19",
-              "x": 2241.3,
-              "y": -564.7,
-              "name": "刷新点 500138:2k2yjdc8wn4"
-            },
-            {
-              "id": "generated-225-w20",
-              "x": 2059.0,
-              "y": -611.1,
-              "name": "刷新点 500064:1hwf4dluzed"
+              "x": 2340.096785091285,
+              "y": -658.5859966983453,
+              "name": "刷新点 500157:3mtlyxjsiho",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-225-w21",
-              "x": 1903.7,
-              "y": -505.0,
-              "name": "刷新点 500156:3es9w4neo85"
-            },
-            {
-              "id": "generated-225-w22",
-              "x": 1886.7,
-              "y": -806.0,
-              "name": "刷新点 500001:8v6r8e6u6yo"
-            },
-            {
-              "id": "generated-225-w23",
-              "x": 1860.6,
-              "y": -930.4,
-              "name": "刷新点 500220:279ahvi6gnr"
-            },
-            {
-              "id": "generated-225-w24",
-              "x": 1758.0,
-              "y": -998.4,
-              "name": "刷新点 500139:rwe8nkaete5"
+              "x": 1857.8400028183405,
+              "y": -512.921861599265,
+              "name": "刷新点 500156:3es9w4neo85",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-225-w25",
-              "x": 1694.0,
-              "y": -1099.4,
-              "name": "刷新点 500220:5kgfprwqs3v"
+              "x": 1726.3244781109197,
+              "y": -583.632318638477,
+              "name": "刷新点 500220:5kgfprwqs3v",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
+            },
+            {
+              "id": "wp-edeee3ba-9ca9-4919-8813-eeca3973f85a",
+              "x": 1797.0333457743527,
+              "y": -855.1617647729963,
+              "name": "",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
+            },
+            {
+              "id": "wp-6fb64d53-a80a-43a7-a15f-09298ab3e399",
+              "x": 1751.7585967709738,
+              "y": -1054.5660428771853,
+              "name": "",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             }
           ]
         },
@@ -2378,115 +2459,130 @@
               "x": 1106.1,
               "y": -1186.6,
               "name": "TP 起点 · 倚风林地·星脉节点",
-              "altitude_seconds": 7.0
-            },
-            {
-              "id": "generated-226-w1",
-              "x": 1074.3,
-              "y": -1321.0,
-              "name": "刷新点 500123:1p8plhc3x0i"
-            },
-            {
-              "id": "generated-226-w2",
-              "x": 1030.0,
-              "y": -1489.7,
-              "name": "刷新点 500040:jou8b004ouh"
-            },
-            {
-              "id": "generated-226-w3",
-              "x": 896.0,
-              "y": -1399.5,
-              "name": "刷新点 500148:2u31xxucpz7"
-            },
-            {
-              "id": "generated-226-w4",
-              "x": 873.2,
-              "y": -1552.9,
-              "name": "刷新点 500040:3epwq68yk2v"
+              "must_reach": false,
+              "altitude_seconds": 4.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-226-w5",
-              "x": 829.8,
-              "y": -1723.9,
-              "name": "刷新点 500123:mxqctwzaq2l"
+              "x": 1043.7272701515594,
+              "y": -1379.1096039487556,
+              "name": "刷新点 500123:mxqctwzaq2l",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-226-w6",
-              "x": 733.5,
-              "y": -1719.9,
-              "name": "刷新点 500220:u7sbgfbhgul"
+              "x": 851.1061656272377,
+              "y": -1414.7861892086594,
+              "name": "刷新点 500220:u7sbgfbhgul",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-226-w7",
-              "x": 669.8,
-              "y": -1482.5,
-              "name": "刷新点 500040:1iai4wtg1xy"
+              "x": 870.1289122513635,
+              "y": -1655.005236343337,
+              "name": "刷新点 500040:1iai4wtg1xy",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
+            },
+            {
+              "id": "wp-dc6e338e-79ba-41e8-b985-2734a38a6096",
+              "x": 758.3327866039654,
+              "y": -1659.7624366131704,
+              "name": "",
+              "must_reach": false,
+              "altitude_seconds": 2.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-226-w8",
-              "x": 855.0,
-              "y": -1112.6,
-              "name": "刷新点 500037:1x26f3xmg58"
+              "x": 720.2842485451029,
+              "y": -1490.894979806556,
+              "name": "刷新点 500037:1x26f3xmg58",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
-              "id": "generated-226-w9",
-              "x": 945.5,
-              "y": -1169.4,
-              "name": "刷新点 500064:81twcuepfrz"
+              "id": "wp-9d4cae1c-5756-4e37-b442-8e839fb8d0e8",
+              "x": 771.104145476037,
+              "y": -1342.9181453156489,
+              "name": "",
+              "must_reach": false,
+              "altitude_seconds": -2.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-226-w10",
-              "x": 1001.4,
-              "y": -1019.9,
-              "name": "刷新点 500046:32uwpnt0c4f"
-            },
-            {
-              "id": "generated-226-w11",
-              "x": 1032.9,
-              "y": -1015.1,
-              "name": "刷新点 500064:222e5gw39m5"
+              "x": 907.5418973326632,
+              "y": -1122.44646996569,
+              "name": "刷新点 500046:32uwpnt0c4f",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-226-w12",
-              "x": 1163.5,
-              "y": -986.5,
-              "name": "刷新点 500051:24gjopfdi4a"
-            },
-            {
-              "id": "generated-226-w13",
-              "x": 1271.0,
-              "y": -1228.9,
-              "name": "刷新点 500040:1e6a00ibw8x"
+              "x": 1142.2732866306587,
+              "y": -995.1690179876541,
+              "name": "刷新点 500051:24gjopfdi4a",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-226-w14",
-              "x": 1363.7,
-              "y": -1245.5,
-              "name": "刷新点 500046:1j285o7r82g"
-            },
-            {
-              "id": "generated-226-w15",
-              "x": 1366.7,
-              "y": -1394.6,
-              "name": "刷新点 500002:cn6y7zcrhej"
+              "x": 1314.7675112252982,
+              "y": -1179.0166981913653,
+              "name": "刷新点 500046:1j285o7r82g",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-226-w16",
-              "x": 1257.0,
-              "y": -1718.2,
-              "name": "刷新点 500207:2q70hvsv0pp"
+              "x": 1244.0532121961996,
+              "y": -1599.0380156764531,
+              "name": "刷新点 500207:2q70hvsv0pp",
+              "must_reach": false,
+              "altitude_seconds": -1.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-226-w17",
-              "x": 1248.9,
-              "y": -1735.2,
-              "name": "刷新点 500207:f2fxbjae71s"
+              "x": 1392.5492571558189,
+              "y": -1739.0450754465992,
+              "name": "刷新点 500207:f2fxbjae71s",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-226-w18",
-              "x": 1735.5,
-              "y": -1655.6,
-              "name": "刷新点 500370:1tjqvd7r8vn"
+              "x": 1683.8935451016723,
+              "y": -1672.5770932849236,
+              "name": "刷新点 500370:1tjqvd7r8vn",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             }
           ]
         },
@@ -2686,55 +2782,70 @@
               "x": -929.7,
               "y": -2179.9,
               "name": "TP 起点 · 狼嚎平原·星脉节点",
-              "altitude_seconds": 7.0
+              "must_reach": false,
+              "altitude_seconds": 4.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-228-w1",
-              "x": -486.8,
-              "y": -3178.5,
-              "name": "刷新点 500134:rkaqwinke7m"
-            },
-            {
-              "id": "generated-228-w2",
-              "x": -508.1,
-              "y": -3331.3,
-              "name": "刷新点 500148:2scoowxm8t9"
+              "x": -768.4934462562755,
+              "y": -2699.1306170312428,
+              "name": "刷新点 500134:rkaqwinke7m",
+              "must_reach": false,
+              "altitude_seconds": 3.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-228-w3",
-              "x": -335.3,
-              "y": -3511.3,
-              "name": "刷新点 500134:205kc6vgmgl"
+              "x": -516.4713597887499,
+              "y": -2758.5897179232297,
+              "name": "刷新点 500134:205kc6vgmgl",
+              "must_reach": false,
+              "altitude_seconds": 3.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-228-w4",
-              "x": -419.7,
-              "y": -3463.1,
-              "name": "刷新点 500024:ws11p3wynn1"
+              "x": -328.57054599709636,
+              "y": -2799.02299221446,
+              "name": "刷新点 500024:ws11p3wynn1",
+              "must_reach": false,
+              "altitude_seconds": 3.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-228-w5",
-              "x": -678.6,
-              "y": -3353.8,
-              "name": "刷新点 500093:3kzvojn2b2y"
+              "x": -183.52533809941315,
+              "y": -2991.6750096071773,
+              "name": "刷新点 500093:3kzvojn2b2y",
+              "must_reach": false,
+              "altitude_seconds": 3.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-228-w6",
-              "x": -718.6,
-              "y": -2776.7,
-              "name": "刷新点 500023:2hedbbk67in"
-            },
-            {
-              "id": "generated-228-w7",
-              "x": -435.2,
-              "y": -2685.5,
-              "name": "刷新点 500024:47sydpk9p02"
+              "x": -635.3920712890222,
+              "y": -3298.4896087057814,
+              "name": "刷新点 500023:2hedbbk67in",
+              "must_reach": false,
+              "altitude_seconds": 3.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-228-w8",
-              "x": -250.1,
-              "y": -2871.2,
-              "name": "刷新点 500023:1jy653o0fdp"
+              "x": -440.31947708000916,
+              "y": -3507.7908045659033,
+              "name": "刷新点 500023:1jy653o0fdp",
+              "must_reach": false,
+              "altitude_seconds": 3.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             }
           ]
         },
@@ -2747,145 +2858,170 @@
               "x": 436.7,
               "y": 2180.8,
               "name": "TP 起点 · 唤雷遗迹",
-              "altitude_seconds": 7.0
-            },
-            {
-              "id": "generated-229-w1",
-              "x": 119.3,
-              "y": 2298.8,
-              "name": "刷新点 500819:148ha6lgo11"
+              "must_reach": false,
+              "altitude_seconds": 3.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-229-w2",
-              "x": 125.3,
-              "y": 2561.3,
-              "name": "刷新点 500174:1jfioaj3jh6"
+              "x": 430.011521666479,
+              "y": 2621.9995701013736,
+              "name": "刷新点 500174:1jfioaj3jh6",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-229-w3",
-              "x": 8.6,
-              "y": 2714.9,
-              "name": "刷新点 500174:1m5cy9sj7wl"
+              "x": 386.01408203680785,
+              "y": 2945.9992183661343,
+              "name": "刷新点 500174:1m5cy9sj7wl",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-229-w4",
-              "x": 277.9,
-              "y": 3047.5,
-              "name": "刷新点 500001:6qgkmr0zgcy"
+              "x": 252.0204829626291,
+              "y": 2992.0001172450798,
+              "name": "刷新点 500001:6qgkmr0zgcy",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-229-w5",
-              "x": 426.3,
-              "y": 2547.7,
-              "name": "刷新点 500001:ckpvw61xjkw"
+              "x": 104.01792259230115,
+              "y": 2747.998827549201,
+              "name": "刷新点 500001:ckpvw61xjkw",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-229-w6",
-              "x": 399.1,
-              "y": 2445.3,
-              "name": "刷新点 500064:1rbyarnlgyo"
-            },
-            {
-              "id": "generated-229-w7",
-              "x": 505.1,
-              "y": 2283.6,
-              "name": "刷新点 500174:322y57uxucs"
-            },
-            {
-              "id": "generated-229-w8",
-              "x": 390.0,
-              "y": 2294.3,
-              "name": "刷新点 500220:2sliyngwstb"
-            },
-            {
-              "id": "generated-229-w9",
-              "x": 337.5,
-              "y": 2273.9,
-              "name": "刷新点 500164:2p17736vbro"
-            },
-            {
-              "id": "generated-229-w10",
-              "x": 389.1,
-              "y": 2062.3,
-              "name": "刷新点 500066:1yl9p6ghne6"
+              "x": 57.997439629671135,
+              "y": 2482.0004689803195,
+              "name": "刷新点 500064:1rbyarnlgyo",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-229-w11",
-              "x": 689.2,
-              "y": 1955.8,
-              "name": "刷新点 500186:3uf8pjgslhq"
+              "x": 656.0038405554933,
+              "y": 1933.9994137746007,
+              "name": "刷新点 500186:3uf8pjgslhq",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-229-w12",
-              "x": 398.3,
-              "y": 1567.3,
-              "name": "刷新点 500051:17qq9wmtpf8"
+              "x": 606.1157982889235,
+              "y": 1793.6947000211376,
+              "name": "刷新点 500051:17qq9wmtpf8",
+              "must_reach": false,
+              "altitude_seconds": 4.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-229-w13",
-              "x": 164.6,
-              "y": 1801.1,
-              "name": "刷新点 500135:3otqxvyuosh"
+              "x": 419.4262664892085,
+              "y": 1673.5851764537988,
+              "name": "刷新点 500135:3otqxvyuosh",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
-              "id": "generated-229-w14",
-              "x": -4.3,
-              "y": 1989.9,
-              "name": "刷新点 500174:3nfnoscmi9q"
+              "id": "wp-3e5b76ae-df09-48dc-86f4-ad28e71eab1a",
+              "x": 96.01280185164342,
+              "y": 1888.9997459689935,
+              "name": "",
+              "must_reach": false,
+              "altitude_seconds": -4.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-229-w15",
-              "x": -257.1,
-              "y": 2156.1,
-              "name": "刷新点 500001:2h3vg4f5cdk"
+              "x": -156.0179225923007,
+              "y": 2144.0,
+              "name": "刷新点 500001:2h3vg4f5cdk",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-229-w16",
-              "x": -127.2,
-              "y": 2406.0,
-              "name": "刷新点 500174:1a7fixtjc4s"
+              "x": -187.9961594445067,
+              "y": 2343.999960918307,
+              "name": "刷新点 500174:1a7fixtjc4s",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-229-w17",
-              "x": -405.3,
-              "y": 2493.5,
-              "name": "刷新点 500064:v4gwnm2uctw"
+              "x": -415.9910387038494,
+              "y": 2462.0001172450798,
+              "name": "刷新点 500064:v4gwnm2uctw",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-229-w18",
-              "x": -470.3,
-              "y": 2526.5,
-              "name": "刷新点 500819:29hm7fdyknd"
-            },
-            {
-              "id": "generated-229-w19",
-              "x": -491.7,
-              "y": 2659.4,
-              "name": "刷新点 500174:1885ms2nygg"
-            },
-            {
-              "id": "generated-229-w20",
-              "x": -342.9,
-              "y": 2553.0,
-              "name": "刷新点 500064:3ndrf93baj9"
+              "x": -411.98591796319215,
+              "y": 2644.0,
+              "name": "刷新点 500819:29hm7fdyknd",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-229-w21",
-              "x": -226.5,
-              "y": 2615.6,
-              "name": "刷新点 500066:ccrdih14kz2"
+              "x": -226.00512074065728,
+              "y": 2724.0004689803195,
+              "name": "刷新点 500066:ccrdih14kz2",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-229-w22",
-              "x": -142.1,
-              "y": 2856.0,
-              "name": "刷新点 500066:3tbjmn59ppj"
+              "x": -205.98847833352102,
+              "y": 2931.999726428147,
+              "name": "刷新点 500066:3tbjmn59ppj",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-229-w23",
               "x": -474.8,
               "y": 3108.1,
-              "name": "刷新点 500095:20ncekrcqmh"
+              "name": "刷新点 500095:20ncekrcqmh",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             }
           ]
         },
@@ -2898,127 +3034,150 @@
               "x": -312.1,
               "y": 1952.9,
               "name": "TP 起点 · 迹影崖谷·星脉节点",
-              "altitude_seconds": 7.0
-            },
-            {
-              "id": "generated-230-w1",
-              "x": -788.5,
-              "y": 1771.0,
-              "name": "刷新点 500135:1g4wo02vtir"
-            },
-            {
-              "id": "generated-230-w2",
-              "x": -666.4,
-              "y": 1971.8,
-              "name": "刷新点 500135:10gxi1iilr0"
-            },
-            {
-              "id": "generated-230-w3",
-              "x": -553.4,
-              "y": 2208.0,
-              "name": "刷新点 500819:1j9c7kbcxmz"
-            },
-            {
-              "id": "generated-230-w4",
-              "x": -702.6,
-              "y": 2276.5,
-              "name": "刷新点 500066:1zthvawttrx"
+              "must_reach": false,
+              "altitude_seconds": 1.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-230-w5",
-              "x": -948.4,
-              "y": 2418.3,
-              "name": "刷新点 500066:3gj860m4oir"
+              "x": -730.2224142982432,
+              "y": 2138.7304193906216,
+              "name": "刷新点 500066:3gj860m4oir",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-230-w6",
-              "x": -1059.9,
-              "y": 2482.5,
-              "name": "刷新点 500174:2r9k7wone2h"
+              "x": -887.1392793918253,
+              "y": 2323.390553827104,
+              "name": "刷新点 500174:2r9k7wone2h",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
-              "id": "generated-230-w7",
-              "x": -934.8,
-              "y": 2167.3,
-              "name": "刷新点 500002:22ahmcnxjc7"
-            },
-            {
-              "id": "generated-230-w8",
-              "x": -1090.3,
-              "y": 1984.4,
-              "name": "刷新点 500002:3id5vx1b907"
+              "id": "wp-d52fb129-bd32-4f31-bbf8-ed7310bc1ca7",
+              "x": -1127.6238126201165,
+              "y": 2357.026213255318,
+              "name": "",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-230-w9",
-              "x": -1417.8,
-              "y": 2015.0,
-              "name": "刷新点 500305:1apkc55yq41"
+              "x": -1171.3730327787362,
+              "y": 2064.393997837779,
+              "name": "刷新点 500305:1apkc55yq41",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
+            },
+            {
+              "id": "wp-4d2da464-d4b2-4ce0-8f75-7eee9d6e25e5",
+              "x": -1342.9212840060718,
+              "y": 1924.8052586329745,
+              "name": "",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-230-w10",
-              "x": -1167.6,
-              "y": 1900.5,
-              "name": "刷新点 500114:2ix5z58lo7j"
+              "x": -1294.1073082998496,
+              "y": 1707.855265180092,
+              "name": "刷新点 500114:2ix5z58lo7j",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-230-w11",
-              "x": -1056.0,
-              "y": 1528.5,
-              "name": "刷新点 500135:23x07vi85em"
+              "x": -1158.9839976854455,
+              "y": 1583.999785050687,
+              "name": "刷新点 500135:23x07vi85em",
+              "must_reach": false,
+              "altitude_seconds": 5.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-230-w12",
-              "x": -933.4,
-              "y": 1578.3,
-              "name": "刷新点 500137:12w6i1xbp3x"
+              "x": -794.6395972108012,
+              "y": 1544.7205061658206,
+              "name": "刷新点 500137:12w6i1xbp3x",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-230-w13",
-              "x": -915.9,
-              "y": 1538.7,
-              "name": "刷新点 500137:39zp3n98jlt"
+              "x": -732.9268459882228,
+              "y": 1734.234483699685,
+              "name": "刷新点 500137:39zp3n98jlt",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
+            },
+            {
+              "id": "wp-ef64cc77-9765-47d1-9231-f9d5535bde7e",
+              "x": -432.9403903656502,
+              "y": 1675.7539943974944,
+              "name": "",
+              "must_reach": false,
+              "altitude_seconds": 2.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-230-w14",
-              "x": -723.8,
-              "y": 1486.0,
-              "name": "刷新点 500043:1dhgyagae3c"
+              "x": -209.38538072225538,
+              "y": 1632.1733389883375,
+              "name": "刷新点 500043:1dhgyagae3c",
+              "must_reach": false,
+              "altitude_seconds": 2.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-230-w15",
-              "x": -395.8,
-              "y": 1258.7,
-              "name": "刷新点 500064:22q3326rf1n"
+              "x": -64.75335030484803,
+              "y": 1553.1292074091116,
+              "name": "刷新点 500064:22q3326rf1n",
+              "must_reach": false,
+              "altitude_seconds": 2.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-230-w16",
-              "x": -142.0,
-              "y": 1373.4,
-              "name": "刷新点 500064:1c9ews3yovj"
-            },
-            {
-              "id": "generated-230-w17",
-              "x": -29.1,
-              "y": 1618.3,
-              "name": "刷新点 500095:32gg4qxrfsk"
+              "x": -81.23677975081364,
+              "y": 1422.6626378550213,
+              "name": "刷新点 500064:1c9ews3yovj",
+              "must_reach": false,
+              "altitude_seconds": 1.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-230-w18",
-              "x": -174.3,
-              "y": 1667.1,
-              "name": "刷新点 500095:24hz078dah6"
-            },
-            {
-              "id": "generated-230-w19",
-              "x": -327.6,
-              "y": 1621.5,
-              "name": "刷新点 500135:2svk6f0hkt1"
-            },
-            {
-              "id": "generated-230-w20",
-              "x": -348.0,
-              "y": 1633.6,
-              "name": "刷新点 500220:2oltwo399ij"
+              "x": -428.02167819756824,
+              "y": 1304.2245914944392,
+              "name": "刷新点 500095:24hz078dah6",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             }
           ]
         },
@@ -3031,223 +3190,370 @@
               "x": -1587.8,
               "y": -51.1,
               "name": "TP 起点 · 雾叶密林·星脉节点",
-              "altitude_seconds": 7.0
+              "must_reach": false,
+              "altitude_seconds": 5.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w1",
               "x": -1698.0,
               "y": 54.3,
-              "name": "刷新点 500043:147n51in8r3"
+              "name": "刷新点 500043:147n51in8r3",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w2",
               "x": -1619.0,
               "y": -115.8,
-              "name": "刷新点 500157:314yz0dnf0p"
+              "name": "刷新点 500157:314yz0dnf0p",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w3",
               "x": -1536.4,
               "y": -178.3,
-              "name": "刷新点 500043:2p68d74oocy"
+              "name": "刷新点 500043:2p68d74oocy",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w4",
               "x": -1467.6,
               "y": -403.4,
-              "name": "刷新点 500043:4e70ekubqjt"
+              "name": "刷新点 500043:4e70ekubqjt",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w5",
               "x": -1721.5,
               "y": -223.9,
-              "name": "刷新点 500043:z1wrxv35gov"
+              "name": "刷新点 500043:z1wrxv35gov",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w6",
               "x": -1711.1,
               "y": -390.7,
-              "name": "刷新点 500353:25vhss2mwcv"
+              "name": "刷新点 500353:25vhss2mwcv",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w7",
               "x": -1689.3,
               "y": -412.2,
-              "name": "刷新点 500353:3pvno3fsxaq"
+              "name": "刷新点 500353:3pvno3fsxaq",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w8",
               "x": -1735.4,
               "y": -479.4,
-              "name": "刷新点 500043:1lzdmk6qpjo"
+              "name": "刷新点 500043:1lzdmk6qpjo",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w9",
               "x": -1919.2,
               "y": -523.7,
-              "name": "刷新点 500001:38zw25icp9r"
+              "name": "刷新点 500001:38zw25icp9r",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w10",
               "x": -2178.4,
               "y": -428.4,
-              "name": "刷新点 500043:18pqhs720ff"
+              "name": "刷新点 500043:18pqhs720ff",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w11",
               "x": -2406.1,
               "y": -355.8,
-              "name": "刷新点 500046:2ibbugqc811"
+              "name": "刷新点 500046:2ibbugqc811",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w12",
               "x": -2605.2,
               "y": -106.1,
-              "name": "刷新点 500047:12m9amfz993"
+              "name": "刷新点 500047:12m9amfz993",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w13",
               "x": -2835.5,
               "y": -125.0,
-              "name": "刷新点 500573:36jj1sddf0b"
+              "name": "刷新点 500573:36jj1sddf0b",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w14",
               "x": -2592.6,
               "y": 51.9,
-              "name": "刷新点 500043:1ydfh7p36j4"
+              "name": "刷新点 500043:1ydfh7p36j4",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w15",
               "x": -2127.2,
               "y": -121.5,
-              "name": "刷新点 500002:1xi30kofu7x"
+              "name": "刷新点 500002:1xi30kofu7x",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w16",
               "x": -1962.6,
               "y": -129.0,
-              "name": "刷新点 500043:1k2lkyfbi40"
+              "name": "刷新点 500043:1k2lkyfbi40",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w17",
               "x": -1991.2,
               "y": 139.4,
-              "name": "刷新点 500001:pgd4x4u50y2"
+              "name": "刷新点 500001:pgd4x4u50y2",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w18",
               "x": -1985.9,
               "y": 231.0,
-              "name": "刷新点 500037:3vbykk1yyv4"
+              "name": "刷新点 500037:3vbykk1yyv4",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w19",
               "x": -1918.5,
               "y": 307.4,
-              "name": "刷新点 500213:2x4fpyj3sna"
+              "name": "刷新点 500213:2x4fpyj3sna",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w20",
               "x": -1801.1,
               "y": 416.5,
-              "name": "刷新点 500037:1ytlkzn2of0"
+              "name": "刷新点 500037:1ytlkzn2of0",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w21",
               "x": -1760.7,
               "y": 284.5,
-              "name": "刷新点 500043:3o5o804vaul"
+              "name": "刷新点 500043:3o5o804vaul",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w22",
               "x": -1613.7,
               "y": 242.0,
-              "name": "刷新点 500046:1i0rirp9v5p"
+              "name": "刷新点 500046:1i0rirp9v5p",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w23",
               "x": -1528.5,
               "y": 363.4,
-              "name": "刷新点 500213:3vyw8y6h34t"
+              "name": "刷新点 500213:3vyw8y6h34t",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w24",
               "x": -1374.8,
               "y": 372.0,
-              "name": "刷新点 500213:hlgw4o6g6kk"
+              "name": "刷新点 500213:hlgw4o6g6kk",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w25",
               "x": -1548.8,
               "y": 518.8,
-              "name": "刷新点 500045:2pdir4ef5bo"
+              "name": "刷新点 500045:2pdir4ef5bo",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w26",
               "x": -1360.8,
               "y": 629.5,
-              "name": "刷新点 500213:28uk15lc63r"
+              "name": "刷新点 500213:28uk15lc63r",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w27",
               "x": -1219.1,
               "y": 824.4,
-              "name": "刷新点 500185:26e7pj0ez3r"
+              "name": "刷新点 500185:26e7pj0ez3r",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w28",
               "x": -1228.5,
               "y": 604.0,
-              "name": "刷新点 500213:131og6oj3mp"
+              "name": "刷新点 500213:131og6oj3mp",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w29",
               "x": -1191.6,
               "y": 449.3,
-              "name": "刷新点 500043:1pzoxr1c1v4"
+              "name": "刷新点 500043:1pzoxr1c1v4",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w30",
               "x": -1045.1,
               "y": 525.3,
-              "name": "刷新点 500043:3uqgeen10lj"
+              "name": "刷新点 500043:3uqgeen10lj",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w31",
               "x": -991.3,
               "y": 482.9,
-              "name": "刷新点 500220:dl8ik767fbc"
+              "name": "刷新点 500220:dl8ik767fbc",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w32",
               "x": -1157.8,
               "y": 211.1,
-              "name": "刷新点 500046:1djnyu8phu2"
+              "name": "刷新点 500046:1djnyu8phu2",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w33",
               "x": -1209.7,
               "y": 202.2,
-              "name": "刷新点 500043:2j4n7wnw3pq"
+              "name": "刷新点 500043:2j4n7wnw3pq",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w34",
               "x": -1142.6,
               "y": 58.0,
-              "name": "刷新点 500043:u6fyog1x0qy"
+              "name": "刷新点 500043:u6fyog1x0qy",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w35",
               "x": -1318.7,
               "y": -178.5,
-              "name": "刷新点 500186:1zszp5ohz4a"
+              "name": "刷新点 500186:1zszp5ohz4a",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-231-w36",
               "x": -1444.4,
               "y": 66.5,
-              "name": "刷新点 500093:303vhme8tgy"
+              "name": "刷新点 500093:303vhme8tgy",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             }
           ]
         },
@@ -3260,133 +3566,140 @@
               "x": -644.1,
               "y": -1102.2,
               "name": "TP 起点 · 铁鬃霸主",
-              "altitude_seconds": 7.0
+              "must_reach": false,
+              "altitude_seconds": 5.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-232-w1",
-              "x": -637.2,
-              "y": -1346.8,
-              "name": "刷新点 500035:4h02nn9qg3o"
+              "x": -621.4257006996913,
+              "y": -1347.9633594888928,
+              "name": "刷新点 500035:4h02nn9qg3o",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-232-w2",
-              "x": -613.8,
-              "y": -1490.0,
-              "name": "刷新点 500083:3lmpob9tmg4"
+              "x": -567.5964885891822,
+              "y": -1479.1427730409468,
+              "name": "刷新点 500083:3lmpob9tmg4",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-232-w3",
-              "x": -566.8,
-              "y": -1569.7,
-              "name": "刷新点 500051:3ghlix3776c"
+              "x": -428.02167819756824,
+              "y": -1536.3244522786272,
+              "name": "刷新点 500051:3ghlix3776c",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-232-w4",
-              "x": -454.3,
-              "y": -1602.3,
-              "name": "刷新点 500024:3btry4zv81y"
+              "x": -310.28972104335526,
+              "y": -1532.9610309358904,
+              "name": "刷新点 500024:3btry4zv81y",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-232-w5",
-              "x": -348.7,
-              "y": -1472.7,
-              "name": "刷新点 500120:puiimzip5qh"
+              "x": -190.8759710586337,
+              "y": -1529.596886592727,
+              "name": "刷新点 500120:puiimzip5qh",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-232-w6",
-              "x": -157.5,
-              "y": -1485.5,
-              "name": "刷新点 500365:yx3ja8yj7rv"
+              "x": -120.25789622717048,
+              "y": -1650.6860032529185,
+              "name": "刷新点 500365:yx3ja8yj7rv",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-232-w7",
-              "x": -213.9,
-              "y": -1719.5,
-              "name": "刷新点 500002:37nslwosl5m"
-            },
-            {
-              "id": "generated-232-w8",
-              "x": -184.9,
-              "y": -1779.2,
-              "name": "刷新点 500133:gosy2nk04v3"
+              "x": -216.10286351624518,
+              "y": -1741.502487463762,
+              "name": "刷新点 500002:37nslwosl5m",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-232-w9",
-              "x": -604.4,
-              "y": -1683.0,
-              "name": "刷新点 500156:2kgg2p3fzuh"
+              "x": -584.4294879378749,
+              "y": -1721.3206448611145,
+              "name": "刷新点 500156:2kgg2p3fzuh",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-232-w10",
-              "x": -840.2,
-              "y": -1753.4,
-              "name": "刷新点 500093:2cwzc4h6u5j"
+              "x": -826.603349518482,
+              "y": -1724.6855450683606,
+              "name": "刷新点 500093:2cwzc4h6u5j",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-232-w11",
-              "x": -1032.4,
-              "y": -1683.8,
-              "name": "刷新点 500024:3kwct9ub40w"
-            },
-            {
-              "id": "generated-232-w12",
-              "x": -978.4,
-              "y": -1500.5,
-              "name": "刷新点 500046:v0s1s3dvw4s"
-            },
-            {
-              "id": "generated-232-w13",
-              "x": -817.9,
-              "y": -1540.7,
-              "name": "刷新点 500120:2nuz8tapgmp"
-            },
-            {
-              "id": "generated-232-w14",
-              "x": -831.3,
-              "y": -1350.6,
-              "name": "刷新点 500025:2qqxuzuu9f9"
-            },
-            {
-              "id": "generated-232-w15",
-              "x": -856.8,
-              "y": -1236.4,
-              "name": "刷新点 500001:284s1rriyzf"
-            },
-            {
-              "id": "generated-232-w16",
-              "x": -799.7,
-              "y": -1191.4,
-              "name": "刷新点 500157:ewk2t6mj8bg"
-            },
-            {
-              "id": "generated-232-w17",
-              "x": -798.4,
-              "y": -1052.2,
-              "name": "刷新点 500024:26bj7ff8cfc"
-            },
-            {
-              "id": "generated-232-w18",
-              "x": -644.1,
-              "y": -1102.2,
-              "name": "刷新点 500231:dwfkig8ky4"
+              "x": -939.2996167092133,
+              "y": -1638.9138149395803,
+              "name": "刷新点 500024:3kwct9ub40w",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-232-w19",
-              "x": -657.5,
-              "y": -909.1,
-              "name": "刷新点 500066:3mb9celrurr"
+              "x": -725.6688671101479,
+              "y": -967.878212657869,
+              "name": "刷新点 500066:3mb9celrurr",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-232-w20",
-              "x": -506.4,
-              "y": -1002.8,
-              "name": "刷新点 500114:3fly1sf6wjm"
+              "x": -549.0903084349075,
+              "y": -979.6508939260448,
+              "name": "刷新点 500114:3fly1sf6wjm",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             },
             {
               "id": "generated-232-w21",
-              "x": -441.2,
-              "y": -1173.8,
-              "name": "刷新点 500025:luxwo1ac6gp"
+              "x": -463.32856260706876,
+              "y": -1162.9663781786667,
+              "name": "刷新点 500025:luxwo1ac6gp",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0
             }
           ]
         }

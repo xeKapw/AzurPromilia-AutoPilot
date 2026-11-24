@@ -12,6 +12,7 @@ from __future__ import annotations
 import ctypes
 import time
 
+import pywintypes
 import win32api
 import win32con
 import win32gui
@@ -27,14 +28,60 @@ def is_foreground(hwnd) -> bool:
         return False
 
 
-def force_foreground(hwnd, *, bring_to_front=None, sleep=time.sleep) -> bool:
+def request_foreground_once(hwnd):
+    """只发一个 Windows 前台请求；不注入 ALT，不绕过系统前台限制。"""
+    try:
+        win32gui.SetForegroundWindow(hwnd)
+    except (OSError, pywintypes.error):
+        pass  # 调用方仍以实际前台为准。
+
+
+class RecoveryFocusUnavailable(RuntimeError):
+    """尚未向游戏发送任务操作；窗口交接失败可由用户再次明确发起。"""
+
+
+def activate_recovery_window(checkpoint, *, sleep=time.sleep):
+    """一个明确的恢复请求只激活一次。无 ALT 注入、置顶翻转或跨线程输入绑定。"""
+    from src.core.game_window import find_game_hwnd
+
+    def resolve():
+        hwnd = find_game_hwnd(timeout=0.)
+        if not hwnd:
+            raise RecoveryFocusUnavailable('找不到可见的游戏窗口，请确认游戏已打开后再次继续')
+        try:
+            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+            left, top, right, bottom = win32gui.GetClientRect(hwnd)
+        except (OSError, pywintypes.error) as exc:
+            raise RecoveryFocusUnavailable('无法读取游戏窗口身份，请重试') from exc
+        if not pid or (right-left, bottom-top) != (1920, 1080):
+            raise RecoveryFocusUnavailable('游戏窗口客户区不是 1920×1080，未切换或传送')
+        return hwnd, pid
+
+    checkpoint()
+    bound = resolve()
+    if not is_foreground(bound[0]):
+        checkpoint()
+        if resolve() != bound:
+            raise RecoveryFocusUnavailable('倒计时后游戏窗口已更换，未尝试激活')
+        request_foreground_once(bound[0])
+        sleep(SETTLE_SECONDS)
+    checkpoint()
+    if resolve() != bound or not is_foreground(bound[0]):
+        raise RecoveryFocusUnavailable('系统未将目标游戏窗口切到前台；未传送，可再次点击失败后继续')
+    return bound
+
+
+def force_foreground(hwnd, *, bring_to_front=None, sleep=time.sleep, single_attempt=False) -> bool:
     """尝试把 ``hwnd`` 设为前台窗口，成功返回 True。
 
-    ``bring_to_front``：可选的框架自带拉前方法（不抛错，失败继续下一级）；
-    ``sleep``：任务的可中断等待，停止任务时能立刻退出。
+    ``single_attempt`` 只发系统前台请求并立即读回；调用者可自行等待稳定，
+    不执行普通巡航的重试阶梯。默认行为保持不变。
     """
     if is_foreground(hwnd):
         return True
+    if single_attempt:
+        request_foreground_once(hwnd)
+        return is_foreground(hwnd)
 
     def settled():
         sleep(SETTLE_SECONDS)

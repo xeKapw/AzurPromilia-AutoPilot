@@ -12,7 +12,58 @@ import { Badge } from '@/components/ui/badge'
 import { useViewer } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { useUi } from '@/stores/ui'
-import type { PlannedWaypoint } from '@/lib/types'
+import type { PlannedRouteInfo, PlannedWaypoint, RecordedFollowHistory, RecordedPlayback } from '@/lib/types'
+
+function FollowCloseout({ data }: { data: RecordedFollowHistory }) {
+  return (
+    <section className="mt-3 rounded-lg border bg-card p-2.5">
+      <h3 className="font-medium">录制航线跟飞 · {data.route_id}</h3>
+      <div className="mt-1.5 space-y-1 text-muted-foreground">
+        <p>停止原因：{data.stop_reason ?? '未记录'}</p>
+        <p className="tabular-nums">沿路线实测进度：{data.progress_m == null ? '未记录' : `${data.progress_m.toFixed(1)} 米`}</p>
+        <p>已确认松键：{data.confirmed_releases.length === 0 ? '无回执' : data.confirmed_releases.map(({ key, held_seconds }) =>
+          `${key}${held_seconds == null ? '' : `（持键 ${held_seconds.toFixed(2)} 秒）`}`).join('、')}</p>
+        {data.release_error && <p className="text-warning">松键未确认：{data.release_error}</p>}
+        {data.cleanup_error && <p className="text-warning">收尾异常：{data.cleanup_error}</p>}
+        <p>跟飞进度不代表逐点到达；缺少航点回执不等于未到达。</p>
+      </div>
+      {data.raw && <details className="mt-2 border-t pt-2">
+        <summary className="cursor-pointer font-medium text-muted-foreground">跟飞原始诊断</summary>
+        <pre className="mt-2 max-h-48 overflow-auto rounded-md bg-muted p-3 select-text">{JSON.stringify(data.raw, null, 2)}</pre>
+      </details>}
+    </section>
+  )
+}
+
+function TrackDispatch({ data }: { data: NonNullable<PlannedRouteInfo['dispatch_summary']> }) {
+  const failure = data.failure
+  return <details className="mt-2 border-t pt-2 text-xs text-muted-foreground">
+    <summary className="cursor-pointer font-medium">输入轨回放{data.processed != null && ` · 已处理 ${data.processed} 个事件`}</summary>
+    {data.reason && <p className="mt-1">停止原因：{data.reason}</p>}
+    {failure ? <p>第 {failure.seq} 个事件（同刻第 {failure.same_time_seq} 个）：{({ turn: '镜头转向', down: '按下', up: '松开' })[failure.kind]}，{({ sent: '已派发', not_sent: '未派发', unconfirmed: '未获确认' })[failure.state]}{failure.late_ms != null && `；距计划时刻 ${failure.late_ms.toFixed(1)} ms`}。</p> : data.reason && <p>本记录没有该事件的单独回执或耗时。</p>}
+  </details>
+}
+
+function PlaybackDiagnostic({ data }: { data: RecordedPlayback }) {
+  const speed = (value: number | null) => value === null ? '未记录' : `${value.toFixed(1)} m/s`
+  const sources = { prior: '配置值', prior_or_vo: '配置或视觉运动估计', native_sift: '小地图实测参与规划' }
+  return (
+    <details className="mt-2 border-t pt-2 text-xs text-muted-foreground">
+      <summary className="cursor-pointer font-medium">录制航线复飞诊断</summary>
+      <div className="mt-1.5 space-y-1 tabular-nums">
+        <p>坐骑配置速度：{speed(data.prior_m_s)} · 最近实测：{speed(data.observed_m_s)}</p>
+        <p>最后规划速度：{speed(data.planning_m_s)}（{data.source ? sources[data.source] : '来源未确认'}）</p>
+        {data.speed_note && <p>最后未采用实测的原因：{data.speed_note}</p>}
+        <p>实际派发：{data.counts ? `停车 ${data.counts.stopped} 次 · 不停 ${data.counts.smooth} 次` : '未记录'}</p>
+        {data.w_overlap && <p>全程同持回执：W＋空格 {data.w_overlap.ascend} 次 · W＋Ctrl {data.w_overlap.descend} 次
+          {data.w_overlap.unproven > 0 && `；另有 ${data.w_overlap.unproven} 次缺少完整配对`}</p>}
+        {data.stop_reason && <p>停车升降原因：{data.stop_reason}</p>}
+        {data.interruption && <p>最近一次航中升降中断{data.interruption.waypoint !== null && `（第 ${data.interruption.waypoint} 点）`}：{data.interruption.reason}</p>}
+        <p>{data.arrow_wait ? '本次升降后曾等待可信方向箭头；这不是另一次停车升降。' : '等待方向箭头属于保护措施，不计入停车升降次数。'}</p>
+      </div>
+    </details>
+  )
+}
 
 interface WaypointRange {
   label: string
@@ -129,11 +180,14 @@ export function HistoryPanel() {
   const totalUnreachedWps =
     viewer.data?.total_unreached_waypoints ??
     viewer.data?.planned_routes.reduce(
-      (acc, r) => acc + (r.unreached_count ?? r.waypoints?.filter((w) => w.reached === false).length ?? 0),
+      (acc, r) => acc + (r.unreached_count ?? r.waypoints.filter((w) => w.reached !== true && w.status !== 'unconfirmed').length),
       0,
     ) ??
     0
-  const totalReachedWps = viewer.data?.total_reached_waypoints ?? Math.max(0, totalPlannedWps - totalUnreachedWps)
+  const totalUnconfirmedWps = viewer.data?.total_unconfirmed_waypoints ??
+    viewer.data?.planned_routes.reduce((acc, r) => acc + r.waypoints.filter((w) => w.status === 'unconfirmed').length, 0) ?? 0
+  const totalReachedWps = viewer.data?.total_reached_waypoints ??
+    Math.max(0, totalPlannedWps - totalUnreachedWps - totalUnconfirmedWps)
 
   useEffect(() => {
     if (!viewer.data?.run_id) return
@@ -215,6 +269,7 @@ export function HistoryPanel() {
       {viewer.data?.run_id && (
         <div className="mb-5 border-b pb-4 text-xs">
           <p className="font-medium">{viewer.data.status}</p>
+          {viewer.data.recorded_follow && <FollowCloseout data={viewer.data.recorded_follow} />}
           <dl className="mt-3 grid grid-cols-2 gap-2 text-muted-foreground">
             <dt>运行判定</dt>
             <dd className={viewer.data.run_passed === false ? 'text-destructive' : 'text-primary'}>
@@ -231,15 +286,11 @@ export function HistoryPanel() {
                   已到达 {totalReachedWps} / 共 {totalPlannedWps} 点
                 </div>
               </div>
-              {totalUnreachedWps > 0 ? (
-                <Badge tone="danger" dot>
-                  未到达 {totalUnreachedWps} 点
-                </Badge>
-              ) : (
-                <Badge tone="success" dot>
-                  全部到达
-                </Badge>
-              )}
+              <div className="flex flex-wrap justify-end gap-1">
+                {totalUnreachedWps > 0 && <Badge tone="danger" dot>未到达 {totalUnreachedWps} 点</Badge>}
+                {totalUnconfirmedWps > 0 && <Badge>无逐点回执 {totalUnconfirmedWps} 点</Badge>}
+                {totalUnreachedWps === 0 && totalUnconfirmedWps === 0 && <Badge tone="success" dot>全部到达</Badge>}
+              </div>
             </div>
           )}
           <p className="mt-3 leading-relaxed text-muted-foreground">{viewer.data.geometry_source_note}</p>
@@ -259,11 +310,13 @@ export function HistoryPanel() {
           </div>
           <div className="flex flex-col gap-2">
             {viewer.data.planned_routes.map((r, rIdx) => {
-              const unreached = r.waypoints.filter((w) => w.reached === false)
-              const reachedCount = r.reached_count ?? r.waypoints.length - unreached.length
-              const isExecuted =
+              const unreached = r.waypoints.filter((w) => w.reached !== true && w.status !== 'unconfirmed')
+              const unconfirmedCount = r.unconfirmed_count ?? r.waypoints.filter((w) => w.status === 'unconfirmed').length
+              const reachedCount = r.reached_count ?? r.waypoints.length - unreached.length - unconfirmedCount
+              const isExecuted = viewer.data?.recorded_follow?.route_id === r.route_id || r.attempted === true ||
                 (viewer.data?.routes_completed?.some((c) => c.route_id === r.route_id) ?? false) ||
                 (viewer.data?.current_route as { route_id?: string } | undefined)?.route_id === r.route_id ||
+                Boolean(r.recorded_playback || r.dispatch_summary) ||
                 r.waypoints.some((w) => w.reached || w.status === 'target' || w.status === 'skipped')
               const isNotRun = reachedCount === 0 && !isExecuted
 
@@ -298,12 +351,14 @@ export function HistoryPanel() {
                     <span
                       className={cn(
                         'shrink-0 tabular-nums font-medium',
-                        unreached.length > 0 ? 'text-destructive font-bold' : 'text-primary',
+                        unreached.length > 0 ? 'text-destructive font-bold' : unconfirmedCount > 0 ? 'text-muted-foreground' : 'text-primary',
                       )}
                     >
-                      {reachedCount}/{r.waypoints.length} 到达
+                      {unconfirmedCount > 0 ? `无逐点回执 ${unconfirmedCount} 点` : `${reachedCount}/${r.waypoints.length} 到达`}
                     </span>
                   </div>
+                  {r.dispatch_summary && <TrackDispatch data={r.dispatch_summary} />}
+                  {r.recorded_playback && <PlaybackDiagnostic data={r.recorded_playback} />}
                   {unreached.length > 0 && (
                     <div className="mt-2 flex flex-col gap-1.5 border-t border-destructive/20 pt-2">
                       <div className="text-[11px] font-medium text-destructive">未到达点位（点击聚焦）：</div>

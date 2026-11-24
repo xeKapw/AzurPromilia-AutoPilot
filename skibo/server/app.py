@@ -20,7 +20,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, StrictBool, StrictStr, model_validator
+from pydantic import BaseModel, StrictBool, StrictInt, StrictStr, model_validator
 
 from skibo.server.events import EventHub
 from skibo.server.api import DESKTOP_LAYERS, RAINBOW, Api
@@ -34,6 +34,40 @@ TOKEN_HEADER = 'x-kibo-token'
 
 class EngineCommandBody(BaseModel):
     expected_perception: StrictStr | None = None
+    recovery_token: StrictStr | None = None
+    mode: StrictStr | None = None
+    map_id: StrictStr | None = None
+    route_id: StrictStr | None = None
+    launch_token: StrictStr | None = None
+
+    @model_validator(mode='after')
+    def require_full_recorded_follow_request(self):
+        fields = {'mode', 'map_id', 'route_id', 'launch_token'}
+        if self.model_fields_set & fields and any(getattr(self, field) is None for field in fields):
+            raise ValueError('录制跟飞需要模式、地图、航线与启动许可。')
+        return self
+
+
+class RecordingStartBody(BaseModel):
+    map_id: StrictStr
+    takeoff_mode: StrictStr
+
+
+class RecordingSessionBody(BaseModel):
+    session_id: StrictStr
+
+
+class RecordingDraftBody(RecordingSessionBody):
+    smoothing: StrictInt | None = None
+    segment: StrictInt | None = None  # 12 版调用方兼容，新面板默认生成整场。
+
+    @model_validator(mode='after')
+    def validate_preview(self):
+        if self.segment is not None and (self.segment < 1 or self.smoothing is not None):
+            raise ValueError('整场平滑度与旧版分段参数不能混用')
+        if self.smoothing is not None and not 0 <= self.smoothing <= 100:
+            raise ValueError('平滑与精简强度须在 0～100 之间')
+        return self
 
 
 class ResourceSetupBody(BaseModel):
@@ -78,6 +112,43 @@ class RouteSaveBody(BaseModel):
             return {'route': {key: item for key, item in value.items() if key != 'activate'},
                     'activate': value.get('activate', False)}
         return value
+
+
+class PlaybackCheckBody(BaseModel, extra='forbid'):
+    route: dict[str, Any]
+
+
+class RecordedFollowPreflightBody(BaseModel, extra='forbid'):
+    route_id: StrictStr
+    use_patrol_selection: StrictBool = False
+
+
+class RecordedEditPreviewBody(BaseModel, extra='forbid'):
+    route: dict[str, Any]
+    candidate: dict[str, Any]
+
+
+class RecordedVerticalPreviewBody(BaseModel, extra='forbid'):
+    route: dict[str, Any]
+    source_id: StrictStr
+    start: float | None
+    seconds: float | None
+
+    @model_validator(mode='before')
+    @classmethod
+    def validate_numbers(cls, value):
+        if isinstance(value, dict) and any(value.get(key) is not None and type(value[key]) not in (float, int)
+                                           for key in ('start', 'seconds')):
+            raise ValueError('起始位置和持续时间必须为数字。')
+        return value
+
+
+class ShapePreviewBody(BaseModel):
+    route: dict[str, Any]
+    low: StrictInt
+    high: StrictInt
+    wanted: StrictInt
+    tolerance: float
 
 
 class RouteResetBody(BaseModel):
@@ -139,6 +210,8 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
         try:
             yield
         finally:
+            api.close_recording()
+            api.close_manual_observation()
             api.close_resource_setup()
             api.close_map_display()
             hub.stop()
@@ -157,9 +230,9 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
             return JSONResponse({'ok': False, 'error': 'forbidden host'}, 403)
         read_path = request.url.path.rstrip('/')
         protected_read = (read_path.startswith('/api/map-icons/')
-                          or read_path in ('/api/environment', '/api/perception/models', '/api/setup/resources')
+                          or read_path in ('/api/environment', '/api/perception/models', '/api/setup/resources', '/api/recording')
                           or (read_path.startswith('/api/maps/') and
-                              (read_path.endswith('/trial-discoveries') or '/discovery-images/' in read_path)))
+                              (read_path.endswith(('/trial-discoveries', '/observations')) or '/discovery-images/' in read_path)))
         if (protected_read or request.method not in ('GET', 'HEAD', 'OPTIONS')) and not token_ok(request.headers.get(TOKEN_HEADER)):
             return JSONResponse({'ok': False, 'error': 'missing or invalid token'}, 401)
         return await call_next(request)
@@ -168,7 +241,12 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
 
     @app.get('/api/health')
     def health():
-        return {'ok': True, 'readonly': api.readonly, 'simulate': bool(getattr(runtime, 'simulate', False)), 'clients': hub.clients, 'native_window': api.desktop_chrome is not None, 'build': api.identity.summary()}
+        from src.tasks.recorded_follow import FOCUS_WAIT_SECONDS
+        simulated = bool(getattr(runtime, 'simulate', False))
+        return {'ok': True, 'readonly': api.readonly, 'simulate': simulated, 'clients': hub.clients,
+                'native_window': api.desktop_chrome is not None, 'build': api.identity.summary(),
+                **({} if simulated else {'recorded_follow_focus_wait_s': FOCUS_WAIT_SECONDS,
+                                         'recorded_follow_auto_focus': True})}
 
     @app.get('/api/environment')
     def environment():
@@ -204,7 +282,7 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
     def engine_command(action: str, body: EngineCommandBody | None = None):
         if action not in COMMANDS:
             raise HTTPException(400, f'unknown action: {action}; allowed: {list(COMMANDS)}')
-        res = api.command(action, expected_perception=body.expected_perception if body else None)
+        res = api.command(action, **(body.model_dump(exclude_none=True) if body else {}))
         res['snapshot'] = runtime.snapshot()
         return JSONResponse(jsonable(res), 200 if res.get('ok') else 400)
 
@@ -213,6 +291,18 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
         return _ok(api.gates())
 
     # ── 任务配置 ────────────────────────────────────────────
+
+    @app.get('/api/ui-preferences')
+    def ui_preferences():
+        result = api.ui_preferences()
+        return JSONResponse(result, status_code=200 if result.get('ok') else 400,
+                            headers={'Cache-Control': 'no-store'})
+
+    @app.post('/api/ui-preferences')
+    def save_ui_preferences(body: dict[str, Any]):
+        result = api.set_ui_preferences(body)
+        return JSONResponse(result, status_code=200 if result.get('ok') else 400,
+                            headers={'Cache-Control': 'no-store'})
 
     @app.get('/api/config/schema')
     def config_schema():
@@ -231,6 +321,37 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
         return _ok(api.confirm_takeoff(body.mode))
 
     # ── 地图与记录 ──────────────────────────────────────────
+
+    def recording_call(fn, *args):
+        headers = {'Cache-Control': 'no-store'}
+        try:
+            return JSONResponse(fn(*args), headers=headers)
+        except (ValueError, RuntimeError) as exc:
+            return JSONResponse({'ok': False, 'error': str(exc)}, status_code=400, headers=headers)
+
+    @app.get('/api/recording')
+    def recording_status():
+        return recording_call(api.recording_status)
+
+    @app.post('/api/recording/start')
+    def recording_start(body: RecordingStartBody):
+        return recording_call(api.recording_start, body.map_id, body.takeoff_mode)
+
+    @app.post('/api/recording/stop')
+    def recording_stop(body: RecordingSessionBody):
+        return recording_call(api.recording_stop, body.session_id)
+
+    @app.post('/api/recording/cancel')
+    def recording_cancel(body: RecordingSessionBody):
+        return recording_call(api.recording_cancel, body.session_id)
+
+    @app.post('/api/recording/saved-shape')
+    def preview_saved_shape(body: ShapePreviewBody):
+        return _route_call(api.preview_saved_shape, body.route, body.low, body.high, body.wanted, body.tolerance)
+
+    @app.post('/api/recording/draft')
+    def recording_draft(body: RecordingDraftBody):
+        return recording_call(api.recording_draft, body.session_id, body.segment, body.smoothing)
 
     @app.get('/api/layers')
     def layers():
@@ -326,6 +447,31 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
     def inspect_route(mid: str, body: RouteSaveBody):
         return _route_call(api.inspect_route, mid, body.route)
 
+    @app.post('/api/maps/{mid}/routes/playback-check')
+    def playback_check(mid: str, body: PlaybackCheckBody):
+        return _route_call(api.playback_check, mid, body.route)
+
+    @app.post('/api/maps/{mid}/routes/recorded-follow-preflight')
+    def recorded_follow_preflight(mid: str, body: RecordedFollowPreflightBody):
+        result = api.recorded_follow_preflight(mid, body.route_id, use_patrol_selection=body.use_patrol_selection)
+        return JSONResponse(result, 200 if result['ok'] else 400, headers={'Cache-Control': 'no-store'})
+
+    @app.post('/api/maps/{mid}/routes/recorded-edit-preview')
+    def recorded_edit_preview(mid: str, body: RecordedEditPreviewBody):
+        response = _route_call(api.recorded_edit_preview, mid, body.route, body.candidate)
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
+    @app.post('/api/maps/{mid}/routes/recorded-vertical-preview')
+    def recorded_vertical_preview(mid: str, body: RecordedVerticalPreviewBody):
+        response = _route_call(api.recorded_vertical_preview, mid, body.route, body.source_id, body.start, body.seconds)
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
+    @app.post('/api/maps/{mid}/routes/confirm-ground-space')
+    def confirm_ground_space(mid: str, body: RouteSaveBody):
+        return _route_call(api.confirm_ground_space, mid, body.route)
+
     @app.post('/api/maps/{mid}/routes/reset')
     def reset_routes(mid: str, body: RouteResetBody | None = None):
         return _route_call(api.reset_routes, mid, body.route_id if body is not None else None)
@@ -355,7 +501,7 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
         content = bytearray()
         async for chunk in request.stream():
             if len(content) + len(chunk) > MAX_ROUTE_DOCUMENT_BYTES:
-                raise HTTPException(413, '路线 JSON 不能超过 512 KiB。')
+                raise HTTPException(413, f'路线 JSON 不能超过 {MAX_ROUTE_DOCUMENT_BYTES // 1024} KiB。')
             content.extend(chunk)
         try:
             document = json.loads(content.decode('utf-8'))
@@ -369,6 +515,12 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
         response.headers['Content-Disposition'] = f'attachment; filename="patrol-route-{rid}.json"'
         response.headers['Cache-Control'] = 'no-store'
         return response
+
+    @app.get('/api/maps/{mid}/observations')
+    def observation_delta(mid: str, stream: str | None = Query(None, max_length=64),
+                          after: int = Query(0, ge=0), limit: int = Query(512, ge=1, le=512)):
+        return JSONResponse(api.observation_delta(mid, stream_id=stream, after=after, limit=limit),
+                            headers={'Cache-Control': 'no-store'})
 
     @app.get('/api/maps/{mid}/viewer')
     def viewer_state(mid: str, run: str | None = None):

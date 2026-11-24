@@ -63,7 +63,13 @@ class PreflightTrajectoryTests(unittest.TestCase):
             self.point('diagnostic_fix', trajectory_eligible=False),
             self.point('ground_origin'), self.point('ground_origin_2'), *normal,
         ])
-        self.assertEqual(self.trajectory(), [*normal[:-1], {**normal[-1], 'segment_id': 0}])
+        actual = self.trajectory()
+        expected = [*normal[:-1], {**normal[-1], 'segment_id': 0}]
+        self.assertEqual([{key: point[key] for key in original} for point, original in zip(actual, expected)], expected)
+        self.assertEqual(len(actual), len(expected))
+        self.assertEqual([point['seq'] for point in actual], [5, 6, 7, 8])
+        self.assertTrue(all(point['map_id'] == 'alpha' and point['run_id'] == 'run' for point in actual))
+        self.assertEqual(actual[1]['source'], 'minimap')
 
     def test_observation_fallback_filters_preflight_and_keeps_segment_boundaries(self):
         self.seed(observations=[
@@ -143,7 +149,11 @@ class PreflightTrajectoryTests(unittest.TestCase):
                   self.point('eligible', trajectory_eligible=True, stage='flying'),
                   self.point('unknown_stage', stage='preflight_check')]
         self.seed(trajectory=normal)
-        self.assertEqual(self.trajectory(), [{**p, 'segment_id': 0} for p in normal])
+        actual = self.trajectory()
+        expected = [{**point, 'segment_id': 0} for point in normal]
+        self.assertEqual(len(actual), len(expected))
+        self.assertEqual([{key: point[key] for key in original} for point, original in zip(actual, expected)], expected)
+        self.assertEqual([point['seq'] for point in actual], [1, 2, 3, 4])
 
     def test_history_projection_preserves_report_sidecar_and_progress_bytes(self):
         for source in ('trajectory', 'observations', 'sidecars'):

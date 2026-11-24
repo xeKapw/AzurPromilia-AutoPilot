@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import vm from 'node:vm'
 import ts from 'typescript'
 const source = await readFile(new URL('../src/features/discoveries/evidence.ts', import.meta.url), 'utf8')
 const output = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 }).outputText
+const evidence = await import(`data:text/javascript;base64,${Buffer.from(output).toString('base64')}`)
 const {
   classificationFields,
   discoveryKey,
@@ -23,7 +25,7 @@ const {
   evidenceValue,
   positionText,
   sourceLocation,
-} = await import(`data:text/javascript;base64,${Buffer.from(output).toString('base64')}`)
+} = evidence
 let checks = 0
 const equal = (actual, expected) => {
   assert.deepEqual(actual, expected)
@@ -173,4 +175,82 @@ equal(discoveryLocationReasons({ ...unlocated, raw_record: {
 const panel = await readFile(new URL('../src/features/discoveries/DiscoveriesPanel.tsx', import.meta.url), 'utf8')
 equal(panel.includes('discoveryLocationSummary(item,'), true)
 equal(panel.includes('非目标坐标'), true)
-console.log(`发现证据纯逻辑：${checks}项断言通过（成员隔离、定位原因、旧版fallback、非实测语义与来源身份）`)
+
+// Exercise the rendered fields and the actual copy callbacks without a browser or clipboard.
+const componentFile = '../src/features/discoveries/DiscoveryEvidence.tsx'
+const componentOutput = ts.transpileModule(await readFile(new URL(componentFile, import.meta.url), 'utf8'), {
+  fileName: componentFile,
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+}).outputText
+const jsx = (type, props) => ({ type, props })
+const deps = {
+  react: { useState: (value) => [value, () => {}] },
+  'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'Fragment' },
+  '@/components/ui/button': { Button: 'Button' },
+  '@/components/ui/select': { Select: 'Select' },
+  '@/features/map/data': { located: () => false },
+  '@/features/map/controller': { mapController: {} },
+  './EvidenceImage': { EvidenceImage: 'EvidenceImage' },
+  './fixed-egg-catalog': { fixedSiteAssociationText: () => null },
+  './evidence': evidence,
+}
+const componentExports = {}
+vm.runInNewContext(componentOutput, { exports: componentExports, require(name) {
+  assert.ok(Object.hasOwn(deps, name), `未替换的依赖：${name}`)
+  return deps[name]
+} })
+const nodes = (node) => Array.isArray(node) ? node.flatMap(nodes)
+  : node && typeof node === 'object' ? [node, ...nodes(node.props?.children)] : []
+const sourceFile = 'D:\\session\\sightings.json'
+const classFile = 'D:\\session\\classifications.json'
+const recordSource = { file: sourceFile, json_pointer: '/sightings/1' }
+const recordClass = { kind: 'record', file: sourceFile, json_pointer: '/sightings/1/classification' }
+const correctionFile = { file: classFile, json_pointer: '/records/b' }
+const live = { storage: 'live', persisted: false }
+const liveLabel = '实时快照（未落盘）'
+for (const [name, kind, source, classification, expectedSource, expectedClass] of [
+  ['legacy', 'sightings', recordSource, recordClass, recordSource, recordClass],
+  ['both live', 'sightings', { ...recordSource, ...live }, { ...recordClass, ...live }, null, null],
+  ['canonical source fallback', 'sightings', { ...recordSource, ...live }, recordClass, null, null],
+  ['classification metadata alone', 'sightings', recordSource, { ...recordClass, persisted: false }, recordSource, null],
+  ['live unknown with an unapplied sidecar', 'eggs', { ...recordSource, ...live }, {
+    ...recordClass, kind: 'unknown', ...live, sidecar: { ...correctionFile, classification: 'unknown', applied: false },
+  }, null, null],
+  ['live record with an applied sidecar', 'eggs', { ...recordSource, ...live }, {
+    ...correctionFile, kind: 'sidecar', json_pointer: '/records/b/classification',
+    sidecar: { ...correctionFile, classification: 'egg', applied: true },
+  }, null, { ...correctionFile, json_pointer: '/records/b/classification' }],
+  ['missing provenance', 'eggs', undefined, undefined, undefined, undefined],
+]) {
+  const record = { ...second, source_provenance: source, classification_provenance: classification }
+  const copied = []
+  const tree = nodes(componentExports.DiscoveryEvidence({
+    target: { item: record, kind }, records: [record], runs: [], onCopy: async (value) => { copied.push(value) },
+  }))
+  const fields = Object.fromEntries(tree.flatMap((node) => node.props?.rows ?? []))
+  equal(fields['原始来源'], expectedSource === null ? liveLabel : undefined)
+  equal(fields['原文件'], expectedSource === null ? undefined : expectedSource?.file ?? '未提供')
+  equal(fields['JSON位置'], expectedSource === null ? undefined : expectedSource?.json_pointer ?? '未提供')
+  equal(fields['分类来源位置'], expectedClass === null ? liveLabel : sourceLocation(expectedClass?.file, expectedClass?.json_pointer) ?? '未提供')
+  equal(fields['分类修正文件'], classification?.sidecar?.file ?? '未提供')
+  equal(fields['修正记录位置'], classification?.sidecar?.json_pointer ?? '未提供')
+  if (classification?.kind === 'record') equal(fields['采用来源'], expectedClass === null ? liveLabel : '原始记录')
+  if (classification?.kind === 'sidecar') equal(fields['采用来源'], '分类修正文件')
+
+  const button = (label) => {
+    const node = tree.find((node) => node.type === 'Button' && node.props.children === label)
+    assert.ok(node, `${name}: ${label}`)
+    return node.props
+  }
+  for (const [label, expected] of [['复制来源位置', expectedSource], ['复制分类来源位置', expectedClass]]) {
+    const props = button(label)
+    equal(props.disabled, !expected)
+    props.onClick()
+    equal(copied.splice(0), expected ? [sourceLocation(expected.file, expected.json_pointer)] : [])
+  }
+  const copyMember = button('复制成员证据')
+  equal(Boolean(copyMember.disabled), false)
+  copyMember.onClick()
+  equal(copied.splice(0), [JSON.stringify(record, null, 2)])
+}
+console.log(`发现证据离线检查：${checks}项断言通过（成员隔离、定位原因、旧版fallback、非实测语义与实时来源）`)

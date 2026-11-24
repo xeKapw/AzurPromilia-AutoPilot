@@ -124,6 +124,12 @@ class TPObservationStore:
             xy = [float(tp['x']), float(tp['y'])]
             identity = ','.join(format(v, '.9g') for v in xy)
             item = self.data['maps'].get(map_id, {}).get('teleporters', {}).get(identity)
+            invalid = self.data.get('baseline_invalidations', {}).get(map_id, {}).get(identity)
+            if not isinstance(item, dict) or not item.get('samples'):
+                from src.map.tp_baseline import VERSION, sample
+                baseline = sample(map_id, identity)
+                if baseline is not None and invalid != VERSION:
+                    item = dict(tp_id=identity, tp_xy=xy, samples=[baseline])
             if (not isinstance(item, dict) or item.get('tp_id') != identity
                     or item.get('tp_xy') != xy or not finite(max_landing_distance)
                     or max_landing_distance <= 0):
@@ -168,15 +174,19 @@ class TPObservationStore:
         2026-10-27 实机 206：低辨识度地图配准偏移写进缓存，此后每次 TP
         都复用坏坐标。lookup 只认实测样本，作废后下次自然走现场重测。
         """
-        xy = [float(tp['x']), float(tp['y'])]
+        xy = [float(tp['x']), float(tp['y'])] if isinstance(tp, dict) else list(map(float, tp))
+        if len(xy) != 2 or not all(math.isfinite(v) for v in xy):
+            raise ValueError('TP坐标无效')
         identity = ','.join(format(v, '.9g') for v in xy)
+        from src.map.tp_baseline import VERSION
+        self.data.setdefault('baseline_invalidations', {}).setdefault(map_id, {})[identity] = VERSION
         item = self.data.get('maps', {}).get(map_id, {}).get('teleporters', {}).get(identity)
         if isinstance(item, dict):
             item['samples'] = []
             item['session_count'] = 0
             item['consistent'] = False
             item['verification_required'] = True
-            _atomic_json(self.path, self.data)
+        _atomic_json(self.path, self.data)
 
     def record(self, map_id, tp, *, session_id, timestamp, actual_player_xy,
                heading_deg, heading_quality, context):

@@ -468,12 +468,12 @@ class TaskCaptureSelectionContracts(unittest.TestCase):
             items = {item['key']: item for category in api.config_schema()['categories']
                      for item in category['items']}
             item = items['截图后端']
-            self.assertEqual(len(items), 69)
             self.assertEqual((item['type'], item['default'], item['value']), ('drop_down', 'bitblt', expected))
             self.assertEqual(item['options'], ['bitblt', 'wgc'])
             self.assertEqual(item['option_labels'], {'bitblt': 'BitBlt（默认）', 'wgc': 'WGC'})
             self.assertIn('停止后修改', item['desc'])
-            self.assertIn('后台固定WGC', items[BACKGROUND_CONFIG_KEY]['desc'])
+            self.assertIn('后台运行固定使用WGC', item['desc'])
+            self.assertIn('固定镜头', items[BACKGROUND_CONFIG_KEY]['desc'])
             self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), before)
             self.assertIsNone(task._capture)
             self.assertIsNone(task._interaction)

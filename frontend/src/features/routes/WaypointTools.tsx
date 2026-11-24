@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { SlidersHorizontal } from 'lucide-react'
+import { MapPin } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
@@ -15,10 +15,15 @@ export function WaypointTools({ geometry, disabled = false }: { geometry?: MapGe
   const [x, setX] = useState('')
   const [y, setY] = useState('')
   const [error, setError] = useState('')
-  const anchors = [
-    ...(geometry?.teleports ?? []).map((point) => ({ ...point, name: `TP · ${point.name}` })),
-    ...(geometry?.bosses ?? []).map((point) => ({ ...point, name: `Boss · ${point.name}` })),
-  ]
+  const anchors = geometry ? (['teleport', 'boss'] as const).flatMap((kind) =>
+    (kind === 'teleport' ? geometry.teleports : geometry.bosses).map(({ name, x, y }) => ({
+      name: `${kind === 'teleport' ? 'TP' : 'Boss'} · ${name}`, x, y,
+      departure_ref: { map_id: geometry.id, kind, x, y },
+    })),
+  ) : []
+  const ref = draft.route?.waypoints[0]?.departure_ref
+  const active = ref && anchors.find(a=>a.departure_ref.kind===ref.kind && a.departure_ref.map_id===ref.map_id && a.x===ref.x && a.y===ref.y)
+  const label = active?.name ?? (ref ? `目录起点待核对 (${ref.x}, ${ref.y})` : '未指定 TP')
   const add = (afterSelected: boolean) => {
     if (disabled || draft.saving) return
     if (!x.trim() || !y.trim() || !draft.insertPoint({ x: Number(x), y: Number(y) }, afterSelected)) {
@@ -32,19 +37,20 @@ export function WaypointTools({ geometry, disabled = false }: { geometry?: MapGe
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button
-          size="icon-sm"
+          size="sm"
           variant="outline"
-          aria-label="更多地图工具"
-          title="设置首点 / 精确坐标新增"
+          aria-label={`设置出发点：${label}`}
+          className="min-w-0 max-w-full gap-1"
+          title={`设置首点 / 精确坐标新增 · ${label}`}
           disabled={disabled || !draft.route}
         >
-          <SlidersHorizontal />
+          <MapPin /><span className="truncate">{label}</span>
         </Button>
       </PopoverTrigger>
-      <PopoverContent side="top" aria-label="起点与精确加点" className="max-h-[70vh] w-[360px] overflow-y-auto">
+      <PopoverContent side="top" aria-label="起点与精确加点" className="max-h-[70vh] w-[min(360px,calc(100vw-20px))] overflow-y-auto">
         <h2 className="mb-3 text-sm font-semibold">起点与精确加点</h2>
         <fieldset disabled={disabled || draft.saving} className="space-y-3">
-          <p className="text-xs text-muted-foreground">从本图 TP / Boss 设定首点；只修改草稿，原有航点保留。</p>
+          <p className="text-xs text-muted-foreground">选择本图 TP / Boss 作为传送出发点。从实测落点出发，不飞回目录图标；原有必达航点保留。</p>
           <div className="flex gap-2">
             <Select
               aria-label="TP或Boss起点"
@@ -66,7 +72,7 @@ export function WaypointTools({ geometry, disabled = false }: { geometry?: MapGe
               设为首点
             </Button>
           </div>
-          <div className="border-t pt-3">
+          {!draft.route?.input_track && <div className="border-t pt-3">
             <p className="mb-2 text-xs text-muted-foreground">新增航点坐标（不是修改当前点）</p>
             <div className="grid grid-cols-2 gap-2">
               <Input
@@ -95,6 +101,7 @@ export function WaypointTools({ geometry, disabled = false }: { geometry?: MapGe
               </Button>
             </div>
           </div>
+          }
           {error && (
             <p role="alert" className="text-xs text-destructive">
               {error}

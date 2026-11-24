@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import cv2
@@ -81,6 +81,7 @@ class ArrowReading:
     scale: float | None = None
     sigma_deg: float = 180.0
     reason: str = ""
+    source: str = ""  # 旧读数的序列化合同不变；只有备用测量带来源标记。
 
     @property
     def accepted(self) -> bool:
@@ -100,7 +101,8 @@ class ArrowReading:
                     margin=number(self.margin, 4), area=number(self.area, 1),
                     area_ratio=number(self.area_ratio, 3), raw_heading=number(self.raw_heading, 2),
                     rival_heading=number(self.rival_heading, 1), scale=number(self.scale),
-                    sigma_deg=number(self.sigma_deg, 2), reason=self.reason)
+                    sigma_deg=number(self.sigma_deg, 2), reason=self.reason,
+                    **({"source": self.source} if self.source else {}))
 
 
 @dataclass
@@ -140,14 +142,18 @@ class ArrowReader:
         self._grid = (xs, ys, (dist <= WINDOW_R * UPSAMPLE), (dist <= INNER_R * UPSAMPLE),
                       np.sqrt(r)[None, :])
         for s in self.scales:
-            composite = self.render(90.0, s)
-            iso = self._isolate(composite, area_max=float("inf"))
-            if iso is None:
-                raise RuntimeError(f"箭头参考渲染失败（scale={s}）")
-            weight, centroid, area = iso
-            p = self._polar(weight, centroid)
-            p = p - p.mean()
-            self._refs.append(_Reference(s, p, np.fft.rfft(p, axis=0), float(np.linalg.norm(p)), area))
+            self._refs.append(self._reference(s))
+        self._altitude_matcher = None
+        self._altitude_unavailable = False
+
+    def _reference(self, scale, *, bright_core=False):
+        iso = self._isolate(self.render(90.0, scale), area_max=float("inf"), bright_core=bright_core)
+        if iso is None:
+            raise RuntimeError(f"箭头参考渲染失败（scale={scale}）")
+        weight, centroid, area = iso
+        p = self._polar(weight, centroid)
+        p = p - p.mean()
+        return _Reference(scale, p, np.fft.rfft(p, axis=0), float(np.linalg.norm(p)), area)
 
     # ── 渲染（也供测试/仿真使用）──
 
@@ -182,8 +188,50 @@ class ArrowReader:
         side = 2 * ROI_HALF + 1
         if roi is None or roi.shape[:2] != (side, side):
             return ArrowReading(None, reason="roi_shape")
-        area_max = self.area_ratio[1] * max(ref.area for ref in self._refs)
-        iso = self._isolate(roi, area_max=area_max)
+        return self._read_polar(roi, self._refs)
+
+    def read_altitude_frame(self, frame: np.ndarray, *, captured_at: float, not_before: float) -> ArrowReading:
+        """仅显式升降动作窗口调用；调用方核实帧身份、年龄、窗口归属。绝不外推旧朝向。"""
+        if not (math.isfinite(captured_at) and math.isfinite(not_before) and captured_at > not_before):
+            return ArrowReading(None, reason="stale_frame")
+        roi = crop_minimap(frame, ROI_HALF)
+        if roi is None:
+            return ArrowReading(None, reason="frame_invalid")
+        return self._read_bright_core(roi.image, self.read_roi(roi.image))
+
+    def read_follow_core(self, frame: np.ndarray, baseline: ArrowReading) -> ArrowReading:
+        """跟飞调用方只在已验证的同帧空中位置上复核箭头。"""
+        if baseline.reason not in ('off_center', 'score') or baseline.area_ratio < 1.25:
+            return baseline
+        roi = crop_minimap(frame, ROI_HALF)
+        return self._read_bright_core(roi.image, baseline, follow=True) if roi is not None else baseline
+
+    def _read_bright_core(self, roi, baseline, *, follow=False):
+        # 金色面积膨胀但未偏心，跟飞也可用亮芯轮廓和精灵配色独立复核；其余模式不变。
+        score_case = follow and baseline.reason == 'score'
+        if ((baseline.reason != 'off_center' and not score_case) or baseline.area_ratio < 1.25
+                or REFERENCE_SCALES[0] not in self.scales or self._altitude_unavailable):
+            return baseline
+        if self._altitude_matcher is None:
+            try:
+                self._altitude_matcher = _CoreSprite(self)
+            except RuntimeError:
+                # 自定义参考可能能读普通金色，却没有可用于备用识别的亮金核心。
+                self._altitude_unavailable = True
+                return baseline
+        core = self._altitude_matcher.read(self, roi, min_score=.90 if score_case else .93)
+        if core is None:
+            return baseline
+        if score_case:
+            if (baseline.raw_heading is None or not math.isfinite(baseline.raw_heading)
+                    or abs((core.heading - baseline.raw_heading + 180) % 360 - 180) > 12):
+                return baseline
+            return replace(core, source='follow_core_sprite', sigma_deg=max(10., core.sigma_deg))
+        return core
+
+    def _read_polar(self, roi, refs, *, bright_core=False):
+        area_max = self.area_ratio[1] * max(ref.area for ref in refs)
+        iso = self._isolate(roi, area_max=area_max, bright_core=bright_core)
         if iso is None:
             return ArrowReading(None, reason="no_gold_component")
         weight, centroid, area = iso
@@ -194,7 +242,7 @@ class ArrowReader:
             return ArrowReading(None, reason="empty_polar")
         qspec = np.conj(np.fft.rfft(query, axis=0))
         best = None
-        for ref in self._refs:
+        for ref in refs:
             cc = np.fft.irfft((qspec * ref.spectrum).sum(axis=1), N_ANGLE) / (qnorm * ref.norm + 1e-9)
             k = int(np.argmax(cc))
             if best is None or cc[k] > best[1][best[0]]:
@@ -234,9 +282,13 @@ class ArrowReader:
 
     # ── 内部 ──
 
-    def _isolate(self, roi, *, area_max):
+    def _isolate(self, roi, *, area_max, bright_core=False):
         xs, ys, window, inner, _ = self._grid
-        soft = cv2.resize(gold_membership(roi), None, fx=UPSAMPLE, fy=UPSAMPLE,
+        soft = gold_membership(roi)
+        if bright_core:
+            # 只保留精灵近高光的金色；对查询和参考使用同一隶属度，不拿小核心比整箭面积。
+            soft *= np.clip((roi[..., 2].astype(np.float32) - 195.) / 40., 0., 1.)
+        soft = cv2.resize(soft, None, fx=UPSAMPLE, fy=UPSAMPLE,
                           interpolation=cv2.INTER_LINEAR)
         if soft.shape != window.shape:
             return None
@@ -277,6 +329,54 @@ class ArrowReader:
         p = cv2.warpPolar(weight.astype(np.float32), (N_RADIUS, N_ANGLE), centroid, R_MAX * UPSAMPLE,
                           cv2.WARP_POLAR_LINEAR + cv2.INTER_LINEAR + cv2.WARP_FILL_OUTLIERS)
         return p * sqrt_r
+
+
+class _CoreSprite:
+    """亮金核心的极坐标轮廓须与固定圆心的整幅精灵配色独立吻合；不平移寻找地物。"""
+
+    def __init__(self, reader):
+        scale = REFERENCE_SCALES[0]
+        self.refs = (reader._reference(scale, bright_core=True),)
+        # render 的 8× 栅格对齐到 (16,16) 后，围绕真实圆心 (16.5,16) 反向采样。
+        fg, alpha = reader.render(90., scale, dx=-1/16, dy=-1/16, return_alpha=True)
+        y, x = np.nonzero(alpha > .85)
+        self.color = fg[y, x] / alpha[y, x, None]
+        b, g, r = self.color.T
+        gold = (r > 245) & (g > 185) & (b < 170)
+        rim = (b > 175) & (r > 210) & (g > 195)
+        glyph = (r < 205) & (g < 155) & (b < 115) & (abs(x-16) <= 2) & (y > 16) & (y < 23)
+        self.groups = (gold, rim, glyph, ~(gold | rim | glyph))
+        self.angles = np.arange(0, 360, 5)
+        theta = np.deg2rad(self.angles[:, None] - 90)
+        mx = 16.5 + np.cos(theta)*(x-16) + np.sin(theta)*(y-16)
+        my = 16.0 - np.sin(theta)*(x-16) + np.cos(theta)*(y-16)
+        self.maps = cv2.convertMaps(mx.astype(np.float32), my.astype(np.float32), cv2.CV_16SC2)
+
+    def _matches_pigment(self, roi, heading):
+        if any(not np.any(group) for group in self.groups):
+            return False
+        samples = cv2.remap(roi, *self.maps, cv2.INTER_LINEAR).astype(np.float32)
+        error = np.sqrt(np.mean(np.square(samples - self.color), axis=2))
+        parts = np.stack([error[:, group].mean(axis=1) for group in self.groups], axis=1)
+        cost = parts @ np.array([.35, .20, .25, .20], np.float32)
+        k = int(np.argmin(cost))
+        rival = np.abs((self.angles - self.angles[k] + 180) % 360 - 180) >= 30
+        if (abs((self.angles[k] - heading + 180) % 360 - 180) > 8
+                or cost[k] > 27 or cost[rival].min() - cost[k] < 12
+                or np.any(parts[k] > (18, 38, 42, 40))):
+            return False
+        # 白边不能只是黄色填充；尾部的棕色暗纹必须与白边确有对比。
+        fill, rim, glyph = [np.median(samples[k, g], axis=0) for g in self.groups[:3]]
+        return bool(rim[0]-fill[0] >= 48 and rim[1]-glyph[1] >= 42)
+
+    def read(self, reader, roi, *, min_score=.93):
+        core = reader._read_polar(roi, self.refs, bright_core=True)
+        if (not core.accepted or core.score < min_score or core.margin < .12
+                or not .80 <= core.area_ratio <= 1.20 or math.dist(core.centroid, (16.5, 16)) > 2
+                or not self._matches_pigment(roi, core.heading)):
+            return None
+        # 极坐标分数不是置信概率；不给一次备用识别主读数的亚度精度。
+        return replace(core, source="altitude_core_sprite", sigma_deg=max(8., core.sigma_deg))
 
 
 __all__ = ["ArrowReader", "ArrowReading", "gold_membership", "REFERENCE_SCALES", "ROI_HALF"]

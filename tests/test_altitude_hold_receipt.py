@@ -39,6 +39,19 @@ class AltitudeReceiptTests(unittest.TestCase):
         self.assertTrue(action['release_confirmed'])
         self.assertEqual(task._patrol_altitude_done, {0})
 
+    def test_stopped_fraction_reaches_hold_and_report_without_rounding(self):
+        for seconds, key in ((3.1, 'space'), (-3.1, 'ctrl')):
+            with self.subTest(seconds=seconds):
+                task = self.task()
+                task._flight.hold_snapshot.return_value = HoldReceipt(key, 3.1, 101., 104.12,
+                                                                      True, 'deadline_expired', 3.12)
+                SpecialKiboScanTask._patrol_waypoint_altitude(task,
+                    {'point_id': 'p', 'altitude_seconds': seconds}, 1, Point(1., 2.), brake=False)
+                task._flight.hold.assert_called_once_with(key, 3.1, screen_guard=task._patrol_world_guard)
+                action, = task._first_report['altitude_actions']
+                self.assertEqual((action['altitude_seconds'], action['actual_mode'], action['actual_hold_seconds']),
+                                 (seconds, 'stopped', 3.12))
+
     def test_source_fix_window_is_bounded_and_route_isolated(self):
         from skibo.hud_evidence import remember_source_fix
         task = SimpleNamespace(_patrol_active_route_id='101')

@@ -670,8 +670,11 @@ class NavEstimator:
                 self._camera_course.reset(self.t, holding=self.heading.holding)
             elif source == "sift" and gate:
                 self._camera_course.fix(stamp, fix.position, sigma)
-            self.recent_fixes.append(dict(position=tuple(fix.position), captured_at=stamp,
-                                          sigma=sigma, source=source, inliers=getattr(fix, "inliers", None)))
+            row = dict(position=tuple(fix.position), captured_at=stamp,
+                       sigma=sigma, source=source, inliers=getattr(fix, "inliers", None))
+            if reason == 'reset':
+                row['reset'] = True
+            self.recent_fixes.append(row)
         else:
             self.events.append(dict(event="fix_rejected", at=fix.captured_at, nis=round(nis, 2) if math.isfinite(nis) else None,
                                     reason=reason, x=fix.position[0], y=fix.position[1]))

@@ -149,6 +149,10 @@
 .leaflet-control-attribution {
   display: none;
 }
+/* 细瓦片在粗底之上正常覆盖，不与同一份地形的底色相加。 */
+.leaflet-container .leaflet-base-image-pane img.leaflet-tile {
+  mix-blend-mode: normal;
+}
 
 /* Leaflet提示同样使用应用语义主题，避免深色地图上出现默认白色提示。 */
 .leaflet-tooltip,

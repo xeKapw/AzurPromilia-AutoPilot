@@ -156,6 +156,7 @@ export default async function mapAids(page, options, { check, until, nav, select
   await page.getByRole('button', { name: '适应全图', exact: true }).click()
 
   await nav('航线')
+  await page.getByRole('button', { name: '航线更多操作', exact: true }).click()
   await page.getByRole('button', { name: '新建', exact: true }).click()
   await page.getByRole('button', { name: '适应全图', exact: true }).click()
   await page.getByRole('button', { name: '传送点 · 验收甲TP', exact: true }).click()

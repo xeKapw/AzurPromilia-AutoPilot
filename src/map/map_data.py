@@ -342,9 +342,25 @@ class MapRegistry:
         return self._maps[canonical]
 
     def first(self) -> WorldMap | None:
-        """返回第一张地图（用于下拉框默认值），无地图时返回 ``None``。"""
+        """按名称取第一张已加载地图；无地图时返回 ``None``。"""
         names = self.names()
         return self._maps[names[0]] if names else None
+
+    def first_run_candidates(self) -> list[WorldMap]:
+        """无显式配置时按定义文件标识优先新芽山谷，其余保持旧名称排序。"""
+        return sorted(self._maps.values(), key=lambda world: (
+            world.source_path is None or world.source_path.stem != 'sprout_valley', world.name))
+
+    def metadata_default(self) -> WorldMap | None:
+        """展示默认值：优先已有原图文件，不解码；纯定义仍可用于演示。"""
+        candidates = self.first_run_candidates()
+        for world in candidates:
+            try:
+                if world.base_image_path is not None:
+                    return world
+            except (OSError, MapDataError):
+                continue
+        return candidates[0] if candidates else None
 
     def __contains__(self, name: object) -> bool:
         canonical = MAP_NAME_ALIASES.get(str(name), str(name))

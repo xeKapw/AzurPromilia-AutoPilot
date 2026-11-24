@@ -1,5 +1,8 @@
 import type {
   HealthStatus,
+  ManualRecording,
+  ObservationDelta,
+  RecordingPreview,
   ListWriteResponse,
   ReportIndex,
   LastResultResponse,
@@ -23,6 +26,8 @@ import type {
   DiscoveryData,
   TrialDiscoveries,
   EngineCommand,
+  RecordedFollowPreflight,
+  RecordedVerticalChange,
   PerceptionModelsResponse,
   GateRow,
   LayerDef,
@@ -116,7 +121,7 @@ export const api = {
   perceptionModels: () => request<PerceptionModelsResponse>('/api/perception/models', { cache: 'no-store' }),
   gates: () => get<{ rows: GateRow[]; readonly?: boolean }>('/api/gates'),
 
-  configSchema: () => get<ConfigSchema>('/api/config/schema'),
+  configSchema: () => request<ConfigSchema>('/api/config/schema', { cache: 'no-store' }),
   configSet: (key: string, value: unknown) => post<ConfigWriteResponse>('/api/config', { key, value }),
   configReset: (key?: string) => post<ConfigWriteResponse>('/api/config/reset', { key: key ?? null }),
   takeoffConfirm: (mode: TakeoffMode) => post<TakeoffConfirmResponse>('/api/config/takeoff/confirm', { mode }),
@@ -134,6 +139,9 @@ export const api = {
   mapReload: () => post<MapImportResponse>('/api/maps/reload'),
   mapImport: (files: MapUploadFile[], preview: boolean, replace = false, revision?: string) =>
     post<MapImportResponse>('/api/maps/import', { files, preview, replace, revision }),
+  observations: (mid: string, stream: string | null, after: number, signal: AbortSignal) =>
+    request<{ delta: ObservationDelta }>(`/api/maps/${encodeURIComponent(mid)}/observations?after=${after}${stream ? `&stream=${encodeURIComponent(stream)}` : ''}`,
+      { signal, cache: 'no-store' }).then(r => r.delta),
   viewer: (mid: string, run?: string | null) =>
     get<{ state: ViewerState }>(`/api/maps/${mid}/viewer${run ? `?run=${encodeURIComponent(run)}` : ''}`).then(
       (r) => r.state,
@@ -163,6 +171,26 @@ export const api = {
   },
   eggs: (mid: string) => get<{ data: DiscoveryData }>(`/api/maps/${mid}/eggs`).then((r) => r.data),
 
+  recording: (signal: AbortSignal) => request<{ ok: true; recording: ManualRecording }>('/api/recording', { signal, cache: 'no-store' }).then(r => r.recording),
+  recordingStart: (map_id: string, takeoff_mode: TakeoffMode) =>
+    post<{ ok: true; recording: ManualRecording }>('/api/recording/start', { map_id, takeoff_mode }).then(r => r.recording),
+  recordingEnd: (action: 'stop' | 'cancel', session_id: string) =>
+    post<{ ok: true; recording: ManualRecording }>(`/api/recording/${action}`, { session_id }).then(r => r.recording),
+  savedShape: (route: Route, low:number, high:number, wanted:number, tolerance:number, signal?:AbortSignal) =>
+    request<import('./types').SavedShapePreview>('/api/recording/saved-shape', { method:'POST', body:JSON.stringify({route,low,high,wanted,tolerance}), signal }),
+  recordedEditPreview: (mid: string, route: Route, candidate: Route, signal?: AbortSignal) =>
+    request<import('./types').RecordedEditPreview>(`/api/maps/${encodeURIComponent(mid)}/routes/recorded-edit-preview`, {
+      method: 'POST', body: JSON.stringify({ route, candidate }), signal, cache: 'no-store',
+    }),
+  recordedVerticalPreview: (mid: string, route: Route, change: RecordedVerticalChange, signal: AbortSignal) =>
+    request<{ ok: true; route: Route }>(`/api/maps/${encodeURIComponent(mid)}/routes/recorded-vertical-preview`, {
+      method: 'POST', body: JSON.stringify({ route, ...change }), signal, cache: 'no-store',
+    }),
+  uiPreferences: () => request<import('./types').UiPreferencesResponse>('/api/ui-preferences', { cache: 'no-store' }),
+  setUiPreferences: (patch: Partial<Pick<import('./types').UiPreferences, 'last_map_id' | 'persistent_coordinates'>>) =>
+    post<import('./types').UiPreferencesResponse>('/api/ui-preferences', patch),
+  recordingDraft: (session_id: string, smoothing: number, signal?: AbortSignal) =>
+    request<RecordingPreview>('/api/recording/draft', { method: 'POST', body: JSON.stringify({ session_id, smoothing }), signal }),
   routes: (mid: string) => get<RouteStoreResponse>(`/api/maps/${mid}/routes`),
   routeSave: (mid: string, route: Route, activate = false) =>
     post<RouteStoreResponse>(`/api/maps/${mid}/routes`, { route, activate }),
@@ -178,7 +206,15 @@ export const api = {
     post<RoutePreviewResponse>(`/api/maps/${mid}/routes/generate`, { scope }),
   routeFromReport: (mid: string, run_id: string, route_id: string) =>
     post<RoutePreviewResponse>(`/api/maps/${mid}/routes/from-report`, { run_id, route_id }),
+  recordedFollowPreflight: (mid: string, route_id: string, signal: AbortSignal) =>
+    request<RecordedFollowPreflight>(`/api/maps/${encodeURIComponent(mid)}/routes/recorded-follow-preflight`, {
+      method: 'POST', body: JSON.stringify({ route_id, use_patrol_selection: true }), signal, cache: 'no-store',
+    }),
+  playbackCheck: (mid: string, route: Route, signal: AbortSignal) =>
+    request<import('./types').PlaybackCheck>(`/api/maps/${encodeURIComponent(mid)}/routes/playback-check`, { method: 'POST', body: JSON.stringify({ route }), signal, cache: 'no-store' }),
   routeCheck: (mid: string, route: Route) => post<RouteCheckResponse>(`/api/maps/${mid}/routes/validate`, { route }),
+  confirmGroundSpace: (mid: string, route: Route) =>
+    post<{ ok: true; digest: string }>(`/api/maps/${mid}/routes/confirm-ground-space`, { route }),
   routeImport: (mid: string, document: unknown) =>
     post<RouteImportResponse>(`/api/maps/${mid}/routes/import`, document),
 

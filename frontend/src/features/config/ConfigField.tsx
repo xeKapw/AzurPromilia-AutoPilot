@@ -11,7 +11,7 @@ import { captureHotkey } from '@/lib/hotkey'
 import { useConfigReset, useConfigSet } from '@/lib/queries'
 import type { ConfigItem } from '@/lib/types'
 import { cn } from '@/lib/utils'
-import { confirmRouteLeave } from '@/stores/routeDraft'
+import { confirmAllRouteLeave } from '@/stores/routeDraft'
 
 /** 按后端 config_schema 的 type 渲染对应控件。任务配置页和巡航控制页共用。 */
 export function ConfigControl({ item, className }: { item: ConfigItem; className?: string }) {
@@ -21,7 +21,7 @@ export function ConfigControl({ item, className }: { item: ConfigItem; className
       <ControlValue
         item={item}
         save={async (value) => {
-          if (item.key === '地图' && !(await confirmRouteLeave(false))) return
+          if (item.key === '地图' && !(await confirmAllRouteLeave(false))) return
           set.mutate({ key: item.key, value })
         }}
         className={className}
@@ -47,8 +47,9 @@ function ControlValue({
   switch (item.type) {
     case 'drop_down': {
       const options = item.options.map((value) => ({ value, label: item.option_labels?.[value] ?? value }))
-      // 2～3个选项的可见设置用分段选择（同巡航页控制方式样式），更多选项才用下拉；隐藏键不进设置页。
-      if (!item.key.startsWith('_') && options.length > 1 && options.length <= 3)
+      // 短选项用分段选择；航线失败处理的选项说明较长，仍使用下拉。
+      const longLabels = item.key === '航线失败处理'
+      if (!longLabels && !item.key.startsWith('_') && options.length > 1 && options.length <= 3)
         return (
           <Segmented
             aria-label={item.label}

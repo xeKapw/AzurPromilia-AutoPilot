@@ -3,7 +3,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-from skibo.hud_model import HUD_WIDTH, HUD_HEIGHT, BUTTON_RECT, MINIMAP_RECT, project_minimap
+from skibo.hud_model import HUD_WIDTH, HUD_HEIGHT, BUTTON_RECT, MINIMAP_RECT, project_minimap, heading_chevron
 
 SCALE = 3
 FONT_SIZES = dict(small=12, body=13, title=14, metric=17)
@@ -66,13 +66,14 @@ def render_hud(state):
 
     rounded((.5, .5, HUD_WIDTH - .5, HUD_HEIGHT - .5), 'background', radius=12)
     text(state.route_title, (8, 6, 220, 29), font='title')
-    x, y, w, h = BUTTON_RECT
-    action = 'destructive' if state.action == 'stop' else 'primary'
-    rounded((x, y, x+w, y+h), _blend_rgb(colors[action], colors['background'], .16))
-    text(state.button_text, (x, y, x+w, y+h), color=action, font='small', centered=True)
-    x, y, w, h = MINIMAP_RECT
+    if state.action:
+        x, y, w, h = BUTTON_RECT
+        action = 'destructive' if state.action != 'start' else 'primary'
+        rounded((x, y, x+w, y+h), _blend_rgb(colors[action], colors['background'], .16))
+        text(state.button_text, (x, y, x+w, y+h), color=action, font='small', centered=True)
+    x, y, w, h = state.minimap_rect
     rounded((x, y, x+w, y+h), 'card')
-    minimap = project_minimap(state)
+    minimap = project_minimap(state, state.minimap_rect)
     for path in minimap.paths:
         if len(path) > 1:
             line(path, width=1.4)
@@ -84,18 +85,31 @@ def render_hud(state):
         ellipse((px-4, py-4, px+4, py+4), 'primary', width=1.7)
     if minimap.position is not None:
         px, py = minimap.position
-        ellipse((px-3.5, py-3.5, px+3.5, py+3.5), 'warning', fill=True)
+        arrow = heading_chevron(minimap.position, state.heading)
+        if arrow:
+            line(arrow, 'warning', width=2.)
+        else:
+            ellipse((px-3.5, py-3.5, px+3.5, py+3.5), 'warning', fill=True)
     elif not minimap.paths:
         text('等待定位', (x, y, x+w, y+h), font='small', color='muted_foreground', centered=True)
+    if state.coordinates_only:
+        text('当前坐标', (180, 35, 274, 55), font='small', color='muted_foreground')
+        text(state.coordinate_text, (180, 56, 274, 82), font='body')
+        text('只读观察', (180, 82, 274, 102), font='small', color='muted_foreground')
+    if state.recording_id or state.coordinates_only:
+        text(state.guide, (8, 109, 274, 133), font='small', color='warning')
+    if state.coordinates_only:
+        return image.resize((HUD_WIDTH, HUD_HEIGHT), Image.Resampling.LANCZOS)
     status = ('warning' if state.info or state.paused or state.stop_only else
               'primary' if state.running else 'muted_foreground')
     ellipse((181, 39, 185, 43), status, fill=True)
     text(state.info or state.status, (190, 32, 274, 51), color=status, font='small')
     ellipse((179, 60, 188, 69))
-    text(f'{state.passed_waypoints}/{state.total_waypoints}', (196, 53, 274, 78), font='metric')
+    text(state.point_metric, (196, 53, 274, 78), font='metric')
     line([(179, 92), (182, 85), (188, 92), (191, 85)])
-    text(f'{state.remaining_routes}/{state.total_routes}', (196, 78, 274, 103), font='metric')
-    ellipse((178, 112, 191, 125))
-    line([(184, 114), (184, 119), (188, 121)])
-    text(state.task_eta, (196, 104, 274, 133), font='body')
+    text(state.route_metric, (196, 78, 274, 103), font='metric')
+    if not state.recording_id:
+        ellipse((178, 112, 191, 125))
+        line([(184, 114), (184, 119), (188, 121)])
+        text(state.task_eta, (196, 104, 274, 133), font='body')
     return image.resize((HUD_WIDTH, HUD_HEIGHT), Image.Resampling.LANCZOS)

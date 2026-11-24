@@ -76,6 +76,37 @@ class NameMatchTests(unittest.TestCase):
         self.assertFalse(name_matches(self.TARGET, "新芽山谷"))
 
 
+class CenteredTitleTests(unittest.TestCase):
+    @staticmethod
+    def box(text, center, y=51, width=90, confidence=.99):
+        b = _Box(text, confidence)
+        b.x, b.y = center-width/2-672, y-15-10  # coordinates local to TOP_BANNER
+        b.width, b.height = width, 30
+        return b
+
+    def classify(self, boxes, level='冒险地图'):
+        output = iter(([_Box(level)], boxes))
+        return ScreenClassifier().classify(_frame(), lambda _: next(output), force=True).map_name
+
+    def test_either_map_title_wins_over_both_side_labels_and_box_order(self):
+        for name, other in (('弗利斯城邦', '新芽山谷'), ('新芽山谷', '弗利斯城邦')):
+            side = [self.box('雾梦幽境',1180,24), self.box(other,770,75)]
+            title = self.box(name,957)
+            for boxes in ([*side,title], [title,*side]):
+                self.assertEqual(self.classify(boxes),name)
+
+    def test_split_title_joins_in_spatial_order_only(self):
+        self.assertEqual(self.classify([self.box('山谷',992,width=54),self.box('新芽',932,width=56)]),'新芽山谷')
+        self.assertEqual(self.classify([self.box('新',890,width=25), self.box('芽',1030,width=25)]),'')
+
+    def test_no_title_on_world_map_or_from_conflicts_noise_or_edges(self):
+        self.assertEqual(self.classify([self.box('新芽山谷',960)], level='世界地图'),'')
+        for boxes in ([], [self.box('新芽山谷',760)], [self.box('新芽山谷',960,confidence=.31)],
+                      [self.box('雾梦幽境',960)], [self.box('新芽山谷',960),self.box('弗利斯城邦',960,78)],
+                      [self.box('新芽山谷弗利斯城邦',960)]):
+            self.assertEqual(self.classify(boxes),'')
+
+
 class ClassifierTests(unittest.TestCase):
     def test_ocr_is_authoritative_over_pixel_signature(self):
         """像素签名命中也不能绕过 OCR —— 这正是原 bug 的根因。"""

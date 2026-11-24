@@ -25,11 +25,11 @@ const visibility = await load('../src/lib/config-visibility.ts')
 const patrol = await load('../src/lib/patrol-state.ts')
 const scaleRetryKey = 'AA尺度定位备用'
 const expectedGroups = {
-  flight: ['起飞方式', '飞行速度(单位)', '停键点按S刹车', '刹车点按时长(秒)'],
+  flight: ['起飞方式', '飞行速度(单位)', '地面速度(单位)', '停键点按S刹车', '刹车点按时长(秒)'],
   camera: ['镜头转向灵敏度(像素/度)', '镜头转向反向', '镜头灵敏度在线标定', '镜头转向死区(度)', '镜头单次转向上限(像素)', '终点允许小地图确认', '镜头弧线过点', 'B实测航迹镜头纠正'],
   localization: [patrol.MINIMAP_MASK_KEY, '大地图校准间隔(秒)', '_特殊巡航校准间隔秒'],
   calibration: ['米↔单位换算', '_速度增益(实测)', '速度采样间隔(秒)', '饱食度采样间隔(秒)', 'TP落地朝向覆盖', '固定镜头标识', '巡航测试按键时长(秒)'],
-  safety: ['截图后端', '游戏内巡航HUD', '急停热键', '_全图巡航时长上限(秒)', '失败截图调试'],
+  safety: ['截图后端', '游戏内巡航HUD', '急停热键', '_全图巡航时长上限(秒)', patrol.PATROL_FAILURE_POLICY_KEY, '失败截图调试'],
   experimental: ['发现识别模型', '后台运行（实验）', '小地图可信分数', '小地图警戒分数', '小地图watch融合权重', '小地图低分连击上限', '盲推额度倍率', '小地图朝向算法', scaleRetryKey],
 }
 const expectedTitles = ['飞行与动作', '转向与过点', '定位与恢复', '速度与校准', '安全与诊断', '实验性选项']
@@ -37,7 +37,6 @@ const hiddenKeys = [
   '冲刺加速', '冲刺时长(秒)', '冲刺冷却(秒)',
   '运行模式',
   '扫描方式',
-  '航线失败时自动跳至下一航线',
   '输出坐标清单',
   '输出标注图',
   '画调试框',
@@ -110,6 +109,7 @@ const values = {
   巡航航线: ['201', '202'],
   巡航控制方式: patrol.PATROL_WASD,
   镜头导航方案: patrol.PATROL_SCHEME_DEFAULT,
+  [patrol.PERCEPTION_MODE_KEY]: patrol.PERCEPTION_EXISTING,
   固定镜头标识: 'synthetic-camera-cache',
   TP落地朝向覆盖: { 'synthetic-map': { '100,200': 45 } },
 }
@@ -117,13 +117,19 @@ const makeItem = (key) => ({
   key,
   label: key,
   desc: `${key}的原始说明`,
-  type: key === patrol.MINIMAP_MASK_KEY ? 'bool' : key === scaleRetryKey ? 'drop_down' : key === 'TP落地朝向覆盖' ? 'json' : 'str',
-  value: key === patrol.MINIMAP_MASK_KEY ? false : key === scaleRetryKey ? 'off' : values[key] ?? `${key}的原值`,
-  default: key === patrol.MINIMAP_MASK_KEY ? false : key === scaleRetryKey ? 'off' : `${key}的默认值`,
-  options: key === scaleRetryKey ? ['off', 'guarded'] : [],
+  type: key === patrol.MINIMAP_MASK_KEY ? 'bool' : (key === scaleRetryKey) ? 'drop_down' : key === 'TP落地朝向覆盖' ? 'json' : 'str',
+  value: key === patrol.MINIMAP_MASK_KEY ? false : (key === scaleRetryKey) ? 'off' : values[key] ?? `${key}的原值`,
+  default: key === patrol.MINIMAP_MASK_KEY ? false : (key === scaleRetryKey) ? 'off' : `${key}的默认值`,
+  options: (key === scaleRetryKey) ? ['off', 'guarded'] : key === patrol.PERCEPTION_MODE_KEY
+    ? [patrol.PERCEPTION_EXISTING, patrol.PERCEPTION_SHADOW, patrol.PERCEPTION_EGG_TRIAL] : [],
   min: null,
   max: null,
   step: 0,
+  ...(key === patrol.PATROL_FAILURE_POLICY_KEY ? {
+    type: 'drop_down', value: 'teleport', default: 'teleport',
+    options: ['rejoin', 'teleport', 'defer'],
+    option_labels: { rejoin: '接回策略', teleport: '传送策略', defer: '延后策略' },
+  } : {}),
 })
 const makeSchema = (extraKeys = []) => {
   // 故意打散原分类与参数次序，验证展示顺序不依赖后端旧分类。
@@ -143,14 +149,15 @@ const original = structuredClone(schema)
 const itemsByKey = new Map(schema.categories.flatMap((category) => category.items).map((item) => [item.key, item]))
 const projected = visibility.visibleConfigCategories(schema.categories, undefined, true)
 const projectedKeys = projected.flatMap((category) => category.items.map((item) => item.key))
-assert.equal(knownKeys.length, 36)
-assert.equal(new Set(knownKeys).size, 36)
-assert.equal(hiddenKeys.length, 45)
-assert.equal(itemsByKey.size, 81)
+assert.equal(knownKeys.length, 38)
+assert.equal(new Set(knownKeys).size, 38)
+assert.equal(hiddenKeys.length, 44)
+assert.equal(itemsByKey.size, 82)
+assert.equal(visibility.isConfigVisible('航线失败时自动跳至下一航线'), false, '旧服务的布尔项仍不提供编辑入口')
 assert.deepEqual(structuredClone(projected.map((category) => category.key)), Object.keys(expectedGroups))
 assert.deepEqual(structuredClone(projected.map((category) => category.title)), expectedTitles)
 assert.deepEqual(structuredClone(projectedKeys), knownKeys)
-assert.equal(new Set(projectedKeys).size, 36)
+assert.equal(new Set(projectedKeys).size, 38)
 assert.deepEqual(
   Object.fromEntries(visibility.settingsGroups.map((group) => [group.key, structuredClone(group.keys).filter((key) => visibility.isConfigVisible(key) && !visibility.isExperimentalConfig(key))])),
   Object.fromEntries(Object.entries(expectedGroups).filter(([key]) => key !== 'experimental')),
@@ -185,21 +192,21 @@ assert.equal(fallback.key, 'experimental')
 assert.equal(fallback.title, '实验性选项')
 assert.deepEqual(new Set(fallback.items.map((item) => item.key)), new Set([...expectedGroups.experimental, ...futureKeys]))
 assert.ok(fallback.items.filter((item) => futureKeys.includes(item.key)).every((item) => !visibility.isAdvancedConfig(item.key)))
-assert.equal(futureProjection.flatMap((category) => category.items).length, 41)
+assert.equal(futureProjection.flatMap((category) => category.items).length, 43)
 assert.deepEqual(futureSchema, futureOriginal)
 const duplicates = visibility.visibleConfigCategories([
   ...schema.categories,
   { key: 'repeat', title: '重复来源', items: knownKeys.map(makeItem) },
 ], undefined, true)
-assert.equal(duplicates.flatMap((category) => category.items).length, 36)
+assert.equal(duplicates.flatMap((category) => category.items).length, 38)
 for (const key of [...knownKeys, ...hiddenKeys, ...futureKeys]) {
   assert.equal(visibility.isAdvancedConfig(key), expectedAdvanced.includes(key), key)
   // scale-05 未列入显式实验键：当前作为未知字段回退到实验区。
   assert.equal(visibility.isExperimentalConfig(key), key !== scaleRetryKey && expectedGroups.experimental.includes(key), key)
 }
 assert.equal(knownKeys.filter(visibility.isAdvancedConfig).length, 17)
-assert.equal(knownKeys.filter((key) => !visibility.isAdvancedConfig(key)).length, 19)
-console.log('设置映射通过：36项可编辑字段、45项精确隐藏、完整81项schema冻结不变、未知项可达')
+assert.equal(knownKeys.filter((key) => !visibility.isAdvancedConfig(key)).length, 21)
+console.log('设置映射通过：38项通用设置、44项精确隐藏、完整82项schema冻结不变、未知项可达')
 
 const jsx = (type, props, key) => ({ type, props, key })
 const nodes = (tree) => {
@@ -221,22 +228,35 @@ let selected = 'base'
 let experimentalUnlocked = true
 let query = { data: schema, error: null }
 const writes = []
+let configBusy = false, recognitionMapBusy = false, mutationBusy = false, healthReadonly = false
+let mutateConfig = async (change) => { writes.push(change); return { ok: true } }
+let modeHookIndex = 0
+const modeHookState = []
 let modelQuery = { data: { models: [], selected: { mode: 'existing', model_ref: '', ready: true },
   policy: { backend: 'openvino', device: 'CPU' } }, isPending: false, error: null, refetch: () => {} }
 const { SettingsPage } = await load('../src/features/settings/SettingsPage.tsx', {
-  react: { useRef: (initial) => ({ current: initial }), useState: (initial) => [initial, () => {}] },
+  react: {
+    useRef: (initial) => ({ current: initial }),
+    useState: (initial) => {
+      const index = modeHookIndex++
+      modeHookState[index] ??= initial
+      return [modeHookState[index], (value) => { modeHookState[index] = value }]
+    },
+  },
   'react/jsx-runtime': { jsx, jsxs: jsx },
   'lucide-react': { RotateCcw: 'icon', TriangleAlert: 'icon' },
   '@/components/ui/badge': { Badge: 'badge' },
   '@/components/ui/button': { Button: 'button' },
   '@/components/ui/select': { Select: 'select' },
+  '@/components/ui/segmented': { Segmented: 'segmented' },
   '@/features/config/ConfigField': { ConfigRow: 'row' },
   '@/features/setup/ResourceSetupPanel': { ResourceSetupPanel: 'resource-setup' },
   '@/lib/queries': {
     useConfigSchema: () => query,
-    useConfigPending: () => false,
-    useMapPending: () => false,
-    useConfigSet: () => ({ mutateAsync: async (change) => { writes.push(change); return { ok: true } }, error: null }),
+    useConfigPending: () => configBusy,
+    useMapPending: () => recognitionMapBusy,
+    useHealth: () => ({ data: { readonly: healthReadonly } }),
+    useConfigSet: () => ({ mutateAsync: mutateConfig, isPending: mutationBusy, error: null }),
     usePerceptionModels: (visible) => { assert.equal(visible, true); return modelQuery },
     useConfigReset: () => ({ mutate: (key) => writes.push(key), error: null }),
   },
@@ -318,6 +338,10 @@ for (const [group, expected] of Object.entries(expectedGroups)) {
     assert.equal(details.length, 0, '截图后端无需展开高级参数')
     const common = find(tree, (node) => node.type === 'fieldset')
     assert.ok(rows(common).some((node) => node.props.item.key === '截图后端'))
+    const policy = rows(common).find((node) => node.props.item.key === patrol.PATROL_FAILURE_POLICY_KEY).props.item
+    assert.equal(policy.type, 'drop_down')
+    assert.match(policy.desc, /近场接回尚未启用.*传送/)
+    assert.deepEqual(policy.option_labels, itemsByKey.get(policy.key).option_labels)
   }
   if (group === 'localization') {
     assert.match(text(tree), /小地图持续定位，证据不足时用大地图复核；地图和航线在巡航页选择/)
@@ -326,8 +350,8 @@ for (const [group, expected] of Object.entries(expectedGroups)) {
     assert.ok(details.every((section) => !nodes(section).includes(mask)), '掩膜开关不藏在高级折叠中')
   }
 }
-assert.equal(visitedKeys.length, 36)
-assert.equal(new Set(visitedKeys).size, 36)
+assert.equal(visitedKeys.length, 38)
+assert.equal(new Set(visitedKeys).size, 38)
 assert.equal(writes.length, 0, '切换分类和挂载均不重置参数')
 
 // 模式变化只更新提示，各分类和参数保持可查找，亦不回写原schema。
@@ -419,6 +443,85 @@ assert.deepEqual(schema, original)
 assert.deepEqual(futureSchema, futureOriginal)
 console.log('设置页面通过：五组与about独立、默认高级折叠、实验分节、模式不隐藏、运行锁/readonly/恢复行为保留')
 
+// 发现识别的专用选择与模型相邻，仅在实验设置内出现，且不能绕过配置锁。
+query = { data: schema }
+selected = 'experimental'
+const modeNode = (page) => find(page, (node) => typeof node.type === 'function' && node.props.item?.key === patrol.PERCEPTION_MODE_KEY)
+const picker = (control) => find(control, (node) => node.type === 'segmented' && node.props['aria-label'] === '发现识别方式')
+const displayMode = (node, props = {}) => {
+  modeHookIndex = 0
+  return node.type({ ...node.props, ...props })
+}
+const settings = SettingsPage()
+const entry = modeNode(settings)
+const fieldset = find(settings, (node) => node.type === 'fieldset' && nodes(node).includes(entry))
+const twins = nodes(fieldset).filter((node) => [patrol.PERCEPTION_MODE_KEY, patrol.PERCEPTION_MODEL_KEY].includes(node.props.item?.key))
+assert.deepEqual(twins.map((node) => node.props.item.key), [patrol.PERCEPTION_MODE_KEY, patrol.PERCEPTION_MODEL_KEY])
+const visibleControls = nodes(fieldset).filter((node) => node.props.item)
+assert.equal(visibleControls.indexOf(twins[0]) + 1, visibleControls.indexOf(twins[1]))
+const standard = displayMode(entry)
+assert.equal(picker(standard).props.value, patrol.PERCEPTION_EXISTING)
+assert.deepEqual(Array.from(picker(standard).props.options, (option) => option.label), ['标准识别', '同帧对照', '蛋模型试用'])
+assert.match(text(standard), /标准识别无需选择模型/)
+const shadowItem = { ...entry.props.item, value: patrol.PERCEPTION_SHADOW }
+assert.match(text(displayMode(entry, { item: shadowItem })), /同帧对照.*记录差异/)
+assert.match(text(displayMode(entry, { item: { ...shadowItem, value: patrol.PERCEPTION_EGG_TRIAL } })), /同一原帧.*降级/)
+for (const scheme of [patrol.PATROL_SCHEME_DEFAULT, patrol.PATROL_SCHEME_AA]) {
+  assert.ok(picker(displayMode(entry, { scheme })).props.options.every((option) => !option.disabled))
+}
+for (const scheme of [undefined, patrol.PATROL_SCHEME_LEGACY, patrol.PATROL_SCHEME_RESERVED]) {
+  const other = picker(displayMode(entry, { scheme }))
+  assert.deepEqual(Array.from(other.props.options, (option) => option.disabled), [false, true, true])
+  other.props.onValueChange(patrol.PERCEPTION_EGG_TRIAL)
+}
+picker(standard).props.onValueChange(patrol.PERCEPTION_EXISTING)
+picker(standard).props.onValueChange('unknown')
+for (const state of ['enabled', 'running', 'paused', 'preparing']) {
+  snapshot[state] = true
+  const lockedNode = modeNode(SettingsPage())
+  const control = picker(displayMode(lockedNode))
+  assert.ok(control.props.options.every((option) => option.disabled))
+  control.props.onValueChange(patrol.PERCEPTION_SHADOW)
+  snapshot[state] = false
+}
+for (const toggle of [(busy) => { configBusy = busy }, (busy) => { recognitionMapBusy = busy }, (busy) => { mutationBusy = busy }]) {
+  toggle(true)
+  const control = picker(displayMode(entry))
+  assert.ok(control.props.options.every((option) => option.disabled))
+  control.props.onValueChange(patrol.PERCEPTION_SHADOW)
+  toggle(false)
+}
+experimentalUnlocked = false
+assert.equal(modeNode(SettingsPage()), undefined)
+experimentalUnlocked = true
+assert.deepEqual(writes, [], '挂载、无效/锁定选择皆不写入')
+let confirmWrite
+mutateConfig = (change) => {
+  writes.push(change)
+  return new Promise((resolve) => { confirmWrite = resolve })
+}
+const control = picker(displayMode(entry))
+control.props.onValueChange(patrol.PERCEPTION_SHADOW)
+control.props.onValueChange(patrol.PERCEPTION_EGG_TRIAL)
+assert.deepEqual(structuredClone(writes), [{ key: patrol.PERCEPTION_MODE_KEY, value: patrol.PERCEPTION_SHADOW }])
+assert.equal(picker(displayMode(entry)).props.value, patrol.PERCEPTION_EXISTING, '已确认值不由控件自行更新')
+confirmWrite({ ok: true, readonly: true })
+await new Promise(setImmediate)
+assert.match(text(displayMode(entry, { item: shadowItem })), /当前会话生效，未写盘/)
+healthReadonly = true
+mutateConfig = async () => ({ ok: true })
+picker(displayMode(entry, { item: shadowItem })).props.onValueChange(patrol.PERCEPTION_EXISTING)
+await new Promise(setImmediate)
+assert.match(text(displayMode(entry)), /当前会话生效，未写盘/)
+healthReadonly = false
+mutateConfig = async () => { throw new Error('离线夹具拒绝保存') }
+picker(displayMode(entry, { item: shadowItem })).props.onValueChange(patrol.PERCEPTION_EXISTING)
+await new Promise(setImmediate)
+assert.match(text(displayMode(entry, { item: shadowItem })), /配置保存失败：离线夹具拒绝保存/)
+assert.equal(picker(displayMode(entry, { item: shadowItem })).props.value, patrol.PERCEPTION_SHADOW)
+assert.deepEqual(schema, original)
+console.log('发现识别设置：模型相邻、默认隐藏、导航适用、仅显式保存、保留只读与运行/写入锁')
+
 // AA模块直接消费实际组件；目录只提供说明，选择/恢复通过原配置队列。
 const { ConfigWriteQueue } = await load('../src/lib/config-writes.ts')
 const moduleDefaults = [
@@ -438,9 +541,10 @@ const fixedUrl = 'https://example.invalid/source/reference'
 const catalog = {
   version: 'synthetic-catalog-v1', score_scale: { min: -2, max: 2, description: '合成评分说明' },
   modules: moduleDefaults.map(([id, key, defaultValue, alternative], index) => ({
-    id, key, label: `合成${id}`, default: defaultValue, mode: defaultValue === 'off' && id !== 'scale_retry' ? 'shadow' : 'live',
+    id, key, label: `合成${id}`, default: defaultValue,
+    mode: defaultValue === 'off' && key !== scaleRetryKey ? 'shadow' : 'live',
     reason: '合成优化理由', selected: '目录中的旧选择不能使用',
-    variants: id === 'scale_retry' ? [variant('off', { status: 'baseline' }), variant(alternative)]
+    variants: (key === scaleRetryKey) ? [variant('off', { status: 'baseline' }), variant(alternative)]
       : defaultValue === 'legacy'
       ? [variant('legacy', { status: 'baseline', expected_score: 0 }), variant(alternative),
           variant('unsupported', { available: false, status: 'unsupported' }),
@@ -477,7 +581,7 @@ selected = 'experimental'
 tree = SettingsPage()
 const cardsSlot = find(tree, (node) => node.type === 'optimization-modules')
 assert.equal(cardsSlot.props.catalog, catalog)
-assert.equal(cardsSlot.props.items.length, 81)
+assert.equal(cardsSlot.props.items.length, 82)
 assert.equal(cardsSlot.props.locked, false)
 assert.ok(!nodes(tree).filter((node) => node.type === 'fieldset').some((node) => nodes(node).includes(cardsSlot)))
 assert.deepEqual(rows(tree).filter((node) => moduleDefaults.some(([, key]) => key === node.props.item.key))
@@ -525,6 +629,7 @@ const { OptimizationModules } = await load('../src/features/settings/Optimizatio
   '@/components/ui/badge': { Badge: 'badge' },
   '@/components/ui/button': { Button: 'button' },
   '@/components/ui/select': { Select: 'select' },
+  '@/components/ui/switch': { Switch: 'switch' },
   '@/lib/queries': {
     useConfigPending: () => busy, useMapPending: () => mapBusy,
     useConfigSet: () => ({ mutateAsync: (change) => enqueue({ kind: 'set', ...change }), isPending: false }),
@@ -535,6 +640,7 @@ const { OptimizationModules } = await load('../src/features/settings/Optimizatio
 const modulesTree = (extra = {}) => OptimizationModules({ catalog, items: moduleSchema.categories.flatMap((category) => category.items), locked: false, ...extra })
 const elements = (tree) => nodes(tree).filter((node) => typeof node.type === 'function')
 const dropdown = (tree) => find(tree, (node) => node.type === 'select')
+const switches = (tree) => nodes(tree).filter((node) => node.type === 'switch')
 let renderedModules = modulesTree()
 assert.match(text(renderedModules), /收益评分 -2\.\.\+2，已测分数附测量范围/)
 assert.match(text(renderedModules), /分数是手工估计，不是自动评分/)
@@ -547,6 +653,7 @@ assert.equal(catalog.modules.filter((module) => module.mode === 'shadow').length
 for (const [index, element] of elements(renderedModules).entries()) {
   const renderCard = cardInstance()
   const card = renderCard(element)
+  assert.equal(switches(card).length, 0)
   assert.equal(dropdown(card).props.value, moduleDefaults[index][2])
   assert.match(text(card), /优化理由.*合成优化理由.*收益.*合成收益.*代价.*合成代价/s)
   assert.match(text(card), /范围：仅限合成样本范围/)
@@ -558,11 +665,12 @@ for (const [index, element] of elements(renderedModules).entries()) {
   if (element.props.module.id === 'icon_tracking') assert.match(text(card), /蛋和特殊奇波共用同一套连续识别.*仅 AA 生效/)
   if (element.props.module.id === 'site_binding') assert.match(text(card), /关联推测的位置，不是实测坐标.*不同巢穴和特殊奇波不会合并.*仅 AA 生效/)
   const lockedCard = renderCard({ ...element, props: { ...element.props, locked: true } })
-  assert.equal(dropdown(lockedCard).props.disabled, true)
+  const lockedControl = dropdown(lockedCard)
+  assert.equal(lockedControl.props.disabled, true)
   assert.equal(button(lockedCard, '恢复默认').props.disabled, true)
   assert.equal(find(lockedCard, (node) => node.type === 'summary').props.disabled, undefined)
   assert.equal(find(find(lockedCard, (node) => node.type === 'fieldset'), (node) => node.type === 'details'), undefined)
-  dropdown(lockedCard).props.onValueChange(moduleDefaults[index][3])
+  lockedControl.props.onValueChange(moduleDefaults[index][3])
   button(lockedCard, '恢复默认').props.onClick()
 }
 assert.equal(moduleRequests.length, 0, '所有模块挂载和运行中点击零写')
@@ -668,4 +776,4 @@ assert.equal(elements(reduced)[0].props.module.id, 'site_binding')
 assert.match(text(reduced), /共 1 项生效模块、1 项影子模块/)
 assert.deepEqual(schema, original)
 assert.deepEqual(moduleOriginal.categories, structuredClone(moduleSchema.categories), '局部恢复与失败回滚后完整配置保持原样')
-console.log('AA模块卡通过：完整81项保留、11卡实际值、7live/4shadow、两新增默认legacy与显式保存/回退、分数/来源/队列回滚、运行只锁写')
+console.log('AA模块卡通过：82项保留、11卡（7 live/4 shadow）、无全局升降模块、显式写入/锁定/回滚及旧模块行为保留')

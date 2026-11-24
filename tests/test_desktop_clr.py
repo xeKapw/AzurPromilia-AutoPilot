@@ -97,6 +97,23 @@ class DesktopClrTests(unittest.TestCase):
                 self.assertEqual((source/target.relative_to(cache)).read_bytes(),original)
                 self.assertEqual(list(cache.parent.iterdir()),[cache])
 
+    def test_launcher_cache_is_separate_from_redirected_desktop_profile(self):
+        with TemporaryDirectory() as directory:
+            root=Path(directory)
+            _,distributions=installed_components(root)
+            profile=root/'data/desktop-profile/local'
+            local=root/'user-local'
+            with patch.object(desktop_clr.importlib.metadata,'distribution',side_effect=distributions.__getitem__), \
+                    patch.dict(os.environ,{'LOCALAPPDATA':str(profile),'SKIBO_NATIVE_LOCALAPPDATA':str(local)}):
+                cache=desktop_clr._prepare_local_cache()
+                self.assertEqual(cache.parent,local/'APAP/native-runtime')
+                self.assertFalse(profile.exists())
+                for invalid in ('', 'relative', '//server/share'):
+                    with self.subTest(invalid=invalid), patch.dict(os.environ,{'SKIBO_NATIVE_LOCALAPPDATA':invalid}):
+                        with self.assertRaisesRegex(desktop_clr.DesktopRuntimeError,'本机用户组件缓存目录'):
+                            desktop_clr._prepare_local_cache()
+                self.assertFalse(profile.exists())
+
     def test_cached_runtime_initializes_only_once(self):
         runtime=SimpleNamespace(load=Mock(),get_runtime_info=lambda:SimpleNamespace(kind='.NET Framework'))
         clr=SimpleNamespace(AddReference=Mock())

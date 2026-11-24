@@ -145,6 +145,7 @@ export default async function run(page, options) {
       async () => !(await page.getByRole('button', { name: '运行界面演示', exact: true }).isDisabled()),
       '替身启动门控未通过',
     )
+    check(await page.getByRole('button', { name: '失败后继续', exact: true }).isDisabled(), '界面演示不允许失败后继续')
     await waitMapDisplay(page, 'island')
     await page.evaluate(() => {
       window.__g11Map = document.querySelector('.leaflet-container')
@@ -178,7 +179,27 @@ export default async function run(page, options) {
     const schemaItems = schema.categories.flatMap((cat) => cat.items)
     const maskKey = '小地图图标遮挡掩膜'
     const scaleRetryKey = 'AA尺度定位备用'
-    check(schema.ready && schemaItems.length === 81 && schemaItems.some((item) => item.key === scaleRetryKey), '使用含尺度备用的真实81字段元数据')
+    const smoothAltitudeKey = 'AA平滑升降'
+    const smoothAltitudeItem = schemaItems.find((item) => item.key === smoothAltitudeKey)
+    const failurePolicyKey = '航线失败处理'
+    const failurePolicy = schemaItems.find((item) => item.key === failurePolicyKey)
+    check(
+      failurePolicy?.type === 'drop_down' && failurePolicy.options.join(',') === 'rejoin,teleport,defer' &&
+        failurePolicy.options.every((value) => Boolean(failurePolicy.option_labels?.[value])) &&
+        !schemaItems.some((item) => item.key === '航线失败时自动跳至下一航线'),
+      '航线失败配置使用后端的下拉值和选项标签，不再发出旧布尔字段',
+    )
+    const modules = schema.experiments?.modules ?? []
+    const smoothModule = modules.find((module) => module.id === 'smooth_altitude')
+    check(
+      schema.ready && schemaItems.length === 81 && new Set(schemaItems.map((item) => item.key)).size === 81 &&
+        schemaItems.some((item) => item.key === scaleRetryKey) && !smoothAltitudeItem,
+      '使用不含退役升降配置的真实81字段元数据',
+    )
+    check(modules.length === 11 && modules.filter((module) => module.mode === 'live').length === 7 &&
+      modules.filter((module) => module.mode === 'shadow').length === 4 && !smoothModule,
+      '11项AA模块不再包含全局升降',
+    )
     const hiddenKeys = new Set([
       '冲刺加速', '冲刺时长(秒)', '冲刺冷却(秒)',
       '发现识别方式', '地图探索偏好', 'B转身点按时长倍率',
@@ -188,7 +209,6 @@ export default async function run(page, options) {
       'AA图标时序识别', 'AA固定站点绑定',
       '运行模式',
       '扫描方式',
-      '航线失败时自动跳至下一航线',
       '输出坐标清单',
       '输出标注图',
       '画调试框',
@@ -211,7 +231,8 @@ export default async function run(page, options) {
       '镜头导航方案',
       '_起飞方式已确认',
     ])
-    check(schemaItems.filter((item) => hiddenKeys.has(item.key)).length === 45, '45项设置外配置仍保留在API schema中')
+    check(hiddenKeys.size === 44 && schemaItems.filter((item) => hiddenKeys.has(item.key)).length === 44,
+      '44项设置外配置仍保留在API schema中')
     const settingsGroups = [
       {
         title: '飞行与动作',
@@ -245,7 +266,7 @@ export default async function run(page, options) {
           '固定镜头标识',
         ],
       },
-      { title: '安全与诊断', keys: ['截图后端', '游戏内巡航HUD', '急停热键', '_全图巡航时长上限(秒)', '失败截图调试'] },
+      { title: '安全与诊断', keys: ['截图后端', '游戏内巡航HUD', '急停热键', '_全图巡航时长上限(秒)', failurePolicyKey, '失败截图调试'] },
     ]
     const experimentalKeys = [
       '发现识别模型', '后台运行（实验）', '小地图可信分数', '小地图警戒分数',
@@ -256,7 +277,7 @@ export default async function run(page, options) {
     const ordinaryKeys = settingsGroups.flatMap((group) => group.keys)
     const visibleKeys = [...ordinaryKeys, ...experimentalKeys]
     check(
-      ordinaryKeys.length === 22 && visibleKeys.length === 36 && new Set(visibleKeys).size === visibleKeys.length &&
+      ordinaryKeys.length === 23 && visibleKeys.length === 37 && new Set(visibleKeys).size === visibleKeys.length &&
         schemaItems.filter((item) => !hiddenKeys.has(item.key)).every((item) => visibleKeys.includes(item.key)),
       '普通与实验设置分组无重复遗漏',
     )
@@ -307,13 +328,18 @@ export default async function run(page, options) {
           '设置页无重复入口：' + group.title + '/' + item.key,
         )
     }
-    check(fields === 22, '22项普通设置均可访问')
+    check(fields === 23, '23项普通设置均可访问')
     check((await page.getByRole('button', { name: '实验性选项', exact: true }).count()) === 0, '实验入口默认隐藏')
     await page.getByRole('button', { name: '关于与诊断', exact: true }).click()
     const version = page.getByRole('button', { name: /^版本 / })
     for (let click = 0; click < 7; click++) await version.click()
     await page.getByRole('button', { name: '实验性选项', exact: true }).click()
     await page.getByRole('heading', { name: '实验性选项', exact: true }).waitFor()
+    const recognitionPicker = page.locator('[aria-label="发现识别方式"]')
+    await recognitionPicker.waitFor()
+    check((await recognitionPicker.count()) === 1 &&
+      (await page.locator('[data-config-key="发现识别方式"] + [data-config-key="发现识别模型"]').count()) === 1,
+    '发现识别方式仅有一个设置入口且与模型相邻')
     for (const key of experimentalKeys) {
       const label = {
         '镜头转向死区(度)': '转向容差（度）', '大地图校准间隔(秒)': '大地图复核间隔（秒）',
@@ -326,6 +352,13 @@ export default async function run(page, options) {
     }
     await page.locator(`article[data-config-key="${scaleRetryKey}"]`).waitFor()
     check(true, '14项实验与兼容设置解锁后可访问')
+    check((await page.locator('section[aria-labelledby="optimization-modules-title"] article[data-config-key]').count()) === 11 &&
+      (await page.locator(`[data-config-key="${smoothAltitudeKey}"]`).count()) === 0 &&
+      (await page.getByRole('switch', { name: '平滑升降', exact: true }).count()) === 0, '实验设置不再提供全局升降开关')
+    await nav('巡航')
+    await page.locator('[aria-label="导航选择"]').waitFor()
+    check((await recognitionPicker.count()) === 0, '实验解锁后巡航仍不显示发现识别选择')
+    await nav('设置')
     await page.getByRole('button', { name: '关于与诊断', exact: true }).click()
     await page.getByRole('button', { name: '关闭实验入口', exact: true }).click()
     check((await page.getByRole('button', { name: '实验性选项', exact: true }).count()) === 0, '实验入口可重新关闭')
@@ -379,6 +412,7 @@ export default async function run(page, options) {
 
     step = '草稿/取消/失败保存/重载'
     await nav('航线')
+    await page.getByRole('button', { name: '航线更多操作', exact: true }).click()
     await page.getByRole('button', { name: '复制', exact: true }).click()
     await page.getByText('草稿 · 未保存', { exact: true }).waitFor()
     await answer(false)
@@ -541,6 +575,7 @@ export default async function run(page, options) {
 
     step = '断线重连保留草稿'
     await nav('航线')
+    await page.getByRole('button', { name: '航线更多操作', exact: true }).click()
     await page.getByRole('button', { name: '复制', exact: true }).click()
     await page.getByText('草稿 · 未保存', { exact: true }).waitFor()
     offlinePhase = true

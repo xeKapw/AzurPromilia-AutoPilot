@@ -108,6 +108,22 @@ class DataRoots(unittest.TestCase):
         self.assertEqual(Path.cwd(),cwd)
         self.assertEqual(self.snapshot(),before)
 
+    def test_metadata_defaults_prefer_sprout_definition_but_use_only_present_original(self):
+        root = self.base / '默认地图数据'
+        for mid, name in (('felis', '弗利斯城邦'), ('sprout_valley', '新芽山谷')):
+            self.write(root, f'assets/map/{mid}.json', {'name': name, 'base_image': f'{mid}.png',
+                'boundary': [[0, 0], [20, 0], [20, 20], [0, 20]]})
+        with patch('src.image.detection_assets.read_image', side_effect=AssertionError('元数据不得解码')):
+            before = self.snapshot()
+            self.assertEqual(self.task(root).config['地图'], '新芽山谷')
+            self.assertEqual(self.snapshot(), before)
+            # 显示副本不是导航原图，也不应参与元数据的原图存在判断。
+            (root / 'assets/map/sprout_valley_display.png').write_bytes(b'fixture-display')
+            (root / 'assets/map/felis.png').write_bytes(b'fixture-original')
+            before = self.snapshot()
+            self.assertEqual(self.task(root).config['地图'], '弗利斯城邦')
+            self.assertEqual(self.snapshot(), before)
+
     def test_engine_boot_explicitly_wires_root_without_starting_runtime(self):
         import ast
         path=Path(__file__).resolve().parents[1]/'skibo/engine.py'

@@ -96,6 +96,20 @@ class CorridorImage:
         return (wx - self.ox) * self.scale, (self.oy - wy) * self.scale
 
     @classmethod
+    def recording_grid(cls, base, px_per_unit, world_side=8192):
+        """录制与输入回放必须使用同一整图重采样格、像素中心和瓦片边界。
+
+        TP 先验仅缩小查询范围，不能平移底图。先裁航线 bbox 再 resize
+        不等价：边缘的地形支持和 SIFT 投票簇均会改变。
+        """
+        side = round(world_side * px_per_unit)
+        if world_side != 8192 or not 512 <= side <= 4608 or base.shape[0] != base.shape[1]:
+            raise ValueError('录制小地图参考格不受支持')
+        scale = side / world_side
+        origin = world_side / 2 - .5 / scale
+        return cls(cv2.resize(base, (side, side), interpolation=cv2.INTER_AREA), scale, -origin, origin)
+
+    @classmethod
     def from_matcher(cls, matcher, base_image: np.ndarray | None = None) -> "CorridorImage":
         """复用 ``MinimapLocalMatcher`` 的走廊；给了底图则用 INTER_AREA 重新缩放（缩小更不易混叠）。"""
         scale, ox, oy = matcher.corridor_crop_affine()

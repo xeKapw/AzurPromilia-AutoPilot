@@ -24,9 +24,10 @@ SNAPSHOT = {
 
 
 class HudModelTests(unittest.TestCase):
-    def test_disabled_by_default_and_requires_explicit_boolean(self):
-        for config in (None, {}, [], {CONFIG_KEY: False}, {CONFIG_KEY: 'true'}, {CONFIG_KEY: 1}):
+    def test_enabled_by_default_and_preserves_explicit_false(self):
+        for config in (None, [], {CONFIG_KEY: False}, {CONFIG_KEY: 'true'}, {CONFIG_KEY: 1}):
             self.assertFalse(hud_enabled(config))
+        self.assertTrue(hud_enabled({}))
         self.assertTrue(hud_enabled({CONFIG_KEY: True}))
 
     def test_missing_values_are_unknown_and_not_zero(self):
@@ -233,7 +234,7 @@ class PatrolHudTests(unittest.TestCase):
                 window.close()
 
     def test_disabled_does_not_read_game_or_snapshot_or_construct_window(self):
-        self.config.return_value = {}
+        self.config.return_value = {CONFIG_KEY: False}
         self.assertFalse(self.hud._refresh())
         self.geometry.assert_not_called()
         self.snapshot.assert_not_called()
@@ -245,7 +246,18 @@ class PatrolHudTests(unittest.TestCase):
             self.geometry.return_value = geometry
             self.assertFalse(self.hud._refresh())
         self.factory.assert_not_called()
-        self.snapshot.assert_not_called()
+        self.assertEqual(self.snapshot.call_count, 2)  # 生命周期先隐藏 idle，再查窗口几何。
+
+    def test_idle_explicitly_hides_before_window_lookup_and_manual_has_no_hit_action(self):
+        self.snapshot.return_value={'hud_visible':False}
+        self.assertFalse(self.hud._refresh())
+        self.geometry.assert_not_called();self.factory.assert_not_called()
+        self.snapshot.return_value={'hud_visible':True,'manual_observation':{'status':'observing','stage':'按 M 打开地图','current':None}}
+        self.assertTrue(self.hud._refresh())
+        state=self.windows[-1].shows[-1][1]
+        self.assertEqual(state.action,'');self.assertTrue(state.coordinates_only)
+        self.windows[-1].on_action('')
+        self.start_callback.assert_not_called();self.stop_callback.assert_not_called()
 
     def test_show_publishes_exclusion_before_display_and_does_not_start(self):
         self.assertTrue(self.hud._refresh())
@@ -452,7 +464,7 @@ class PatrolHudTests(unittest.TestCase):
                 self.delays.append(delay)
                 self.stopped = True
 
-        self.config.return_value = {}
+        self.config.return_value = {CONFIG_KEY: False}
         stop = self.hud._stop = StopAfterWait()
         with patch.object(hud_module.time, 'monotonic', return_value=100):
             self.hud._loop()

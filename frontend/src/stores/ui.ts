@@ -1,4 +1,6 @@
-import type { AppearanceSettings, MapPointDetails } from '@/lib/types'
+import type { AppearanceSettings, MapPointDetails, UiPreferences } from '@/lib/types'
+import { isTaskActive } from '@/lib/patrol-state'
+import { useEngine } from './engine'
 import {
   cleanProfiles,
   mapViewFor,
@@ -7,7 +9,7 @@ import {
   type LayerProfiles,
   type MapViewPage,
 } from '@/lib/layer-profiles'
-import { confirmRouteLeave } from './routeDraft'
+import { confirmAllRouteLeave, useRouteDraft } from './routeDraft'
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
@@ -22,6 +24,16 @@ export type Theme = AppearanceSettings['theme']
 
 interface UiState {
   page: Page
+  routeMode: 'edit' | 'record'
+  setRouteMode: (mode: 'edit' | 'record', automatic?: boolean) => void
+  routeModeTouched: boolean
+  mapTouched: boolean
+  recordingGuide: boolean
+  setRecordingGuide: (open: boolean) => void
+  persistentCoordinates: boolean
+  lastRoutes: UiPreferences['last_routes']
+  preferencesReady: boolean
+  applyPreferences: (preferences: UiPreferences) => void
   settingsSection: string
   experimentalUnlocked: boolean
   setExperimentalUnlocked: (enabled: boolean) => void
@@ -69,6 +81,29 @@ export const useUi = create<UiState>()(
   persist(
     (set, get) => ({
       page: 'patrol',
+      routeMode: 'edit',
+      routeModeTouched: false,
+      mapTouched: false,
+      setRouteMode: (routeMode, automatic = false) => {
+        if (!useRouteDraft.getState().switchWorkspace(routeMode)) return
+        set({ routeMode, recordingGuide: false, ...(!automatic ? { routeModeTouched: true } : {}) })
+      },
+      recordingGuide: false,
+      setRecordingGuide: recordingGuide => {
+        if (!recordingGuide || (!useRouteDraft.getState().saving && !isTaskActive(useEngine.getState().snapshot))) set({ recordingGuide })
+      },
+      persistentCoordinates: false,
+      lastRoutes: {},
+      preferencesReady: false,
+      applyPreferences: preferences => {
+        const state = get()
+        const canRestoreMap = !state.preferencesReady && !state.mapTouched && !useRouteDraft.getState().anyDirty() &&
+          !isTaskActive(useEngine.getState().snapshot) && !useEngine.getState().snapshot.recording_active
+        if (canRestoreMap && preferences.last_map_id && preferences.last_map_id !== state.mapId) useRouteDraft.getState().clearAll()
+        set({ preferencesReady: true, persistentCoordinates: preferences.persistent_coordinates === true,
+          lastRoutes: preferences.last_routes ?? {},
+          ...(canRestoreMap && preferences.last_map_id ? { mapId: preferences.last_map_id } : {}) })
+      },
       settingsSection: 'base',
       experimentalUnlocked: false,
       setExperimentalUnlocked: (experimentalUnlocked) => set((state) => ({
@@ -83,7 +118,7 @@ export const useUi = create<UiState>()(
       reducedMotion: false,
       applyAppearance: (settings) =>
         set({ theme: settings.theme, palette: settings.palette, reducedMotion: settings.reduced_motion }),
-      mapId: 'felis',
+      mapId: 'sprout_valley',
       portraitSpecies: {},
       setPortraitSpecies: (mapId, species) => set((state) => ({
         portraitSpecies: { ...state.portraitSpecies, [mapId]: [...new Set(species)].slice(0, 16) },
@@ -102,7 +137,7 @@ export const useUi = create<UiState>()(
       selectMapPoint: (mapPoint) => set({ mapPoint, mapSearchOpen: Boolean(mapPoint) }),
       discoverySelection: null,
       selectDiscovery: async (discoverySelection) => {
-        if (get().page !== 'discoveries' && !(await confirmRouteLeave())) return
+        if (useRouteDraft.getState().saving) return
         const state = get()
         set({
           discoverySelection,
@@ -113,7 +148,7 @@ export const useUi = create<UiState>()(
         })
       },
       setPage: async (page) => {
-        if (page === get().page || (await confirmRouteLeave())) {
+        if (!useRouteDraft.getState().saving) {
           const state = get()
           const layerProfilePage = mapViewFor(page, state.layerProfilePage)
           set({
@@ -127,9 +162,11 @@ export const useUi = create<UiState>()(
       setSettingsSection: (settingsSection) => set({ settingsSection }),
       setPanelOpen: (panelOpen) => set({ panelOpen }),
       setTheme: (theme) => set({ theme }),
-      setMapId: async (mapId) => {
-        if (mapId === get().mapId || (await confirmRouteLeave()))
-          set({ mapId, runId: null, mapPoint: null, mapSearchOpen: false, discoverySelection: null })
+      setMapId: async mapId => {
+        if (mapId === get().mapId) return
+        if (isTaskActive(useEngine.getState().snapshot) || useEngine.getState().snapshot.recording_active) return
+        if (await confirmAllRouteLeave())
+          set({ mapId, runId: null, mapPoint: null, mapSearchOpen: false, discoverySelection: null, recordingGuide: false })
       },
       setRunId: (runId) => set({ runId }),
       setLayer: (key, on) =>
@@ -165,6 +202,9 @@ export const useUi = create<UiState>()(
           ...current,
           ...saved,
           experimentalUnlocked: false,
+          routeModeTouched: false,
+          mapTouched: false,
+          mapId: current.mapId,
           layerProfiles,
           layerProfilePage,
           layers: resolveLayers(layerProfilePage, current.layerDefaults, layerProfiles[layerProfilePage]),
@@ -176,7 +216,6 @@ export const useUi = create<UiState>()(
         theme: s.theme,
         palette: s.palette,
         reducedMotion: s.reducedMotion,
-        mapId: s.mapId,
         layerProfiles: s.layerProfiles,
         layerProfilePage: s.layerProfilePage,
       }),

@@ -105,6 +105,44 @@ def read_texts(ocr, frame, region, *, min_confidence: float = MIN_CONFIDENCE):
     return out
 
 
+ADVENTURE_TITLES = ('弗利斯城邦', '新芽山谷')
+
+
+def read_adventure_title(ocr, frame) -> str:
+    """只在屏幕顶部正中的同一行文字上判身份，不根据预选目标挑 OCR 框。"""
+    crop = _crop(frame, TOP_BANNER)
+    if crop is None or not crop.size:
+        return ''
+    h, w = frame.shape[:2]
+    left, top = int(w * TOP_BANNER[0]), int(h * TOP_BANNER[1])
+    pieces = []
+    try:
+        for b in ocr(crop) or ():
+            text = ''.join(str(b.name or '').split())
+            if not text or not MIN_CONFIDENCE <= float(b.confidence) <= 1.:
+                continue
+            x, y = (left + b.x + b.width / 2) / w, (top + b.y + b.height / 2) / h
+            if (.44 <= x <= .56 and .018 <= y <= .077 and 0 < b.width <= w * .14
+                    and 0 < b.height <= h * .065):
+                pieces.append((left + b.x, left + b.x + b.width, y, text))
+    except (TypeError, ValueError, AttributeError, ArithmeticError):
+        return ''
+    # 相邻拆字可拼接；侧边地名、另一行和间隔很大的字符不能拼成标题。
+    groups = []
+    for x0, x1, cy, text in sorted(pieces):
+        if (groups and abs(cy - groups[-1][2]) <= .009
+                and -.006 * w <= x0 - groups[-1][1] <= .012 * w):
+            groups[-1][1] = x1
+            groups[-1][3] += text
+        else:
+            groups.append([x0, x1, cy, text])
+    centered = [text for x0, x1, _, text in groups if abs((x0 + x1) / (2 * w) - .5) <= .024]
+    if len(centered) != 1:
+        return ''
+    matches = [name for name in ADVENTURE_TITLES if name_matches(centered[0], name)]
+    return matches[0] if len(matches) == 1 else ''
+
+
 def map_level_from_texts(texts) -> str | None:
     """左上角文本 -> 地图层级。全部转成字符串后做子串匹配。
 
@@ -214,11 +252,7 @@ class ScreenClassifier:
         if level is None:
             state = ScreenState("world", None, "", tuple(t for t, _ in texts), "ocr")
         else:
-            # 顶部横幅可能同时读出地名与旁边的等级/怪名（实测
-            # ``Lv.74环影猴`` + ``弗利斯城邦``），全部拼起来再交给匹配器
-            # 按字符计分，不要只取第一个 box。
-            banner = read_texts(ocr, frame, TOP_BANNER)
-            name = "".join(t for t, _ in banner)
+            name = read_adventure_title(ocr, frame) if level == ADVENTURE_MAP else ''
             state = ScreenState("bigmap", level, name,
                                 tuple(t for t, _ in texts), "ocr")
         self._remember(frame, state)

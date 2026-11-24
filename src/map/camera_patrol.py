@@ -14,6 +14,7 @@ from src.image.minimap_local import minimap_motion_sample, minimap_terrain_uncha
 from src.map.camera_navigation import (CameraNavConfig, CameraNavigation, NavAction, PositionFix,
                                        active_leg_aim, finite)
 from src.map.geometry import Point
+from src.map.patrol_routes import consume_departure
 from src.map.flight_speed_model import FlightSpeedModel
 from src.map.wasd_navigation import NavigationError
 
@@ -773,6 +774,7 @@ class CameraPatrolRunner:
                                   self.controller.heading,speed=old.speed,config=old.config,
                                   speed_model=old.speed_model)
         self.departure=measurement.position
+        self._departure_cursor=self.cursor
         self._visit_path=[]
         self._leg_cursor=None
         self.camera_report.setdefault('ground_legs',[]).append(
@@ -846,7 +848,7 @@ class CameraPatrolRunner:
                     or not entry.get('must_reach') and self.cursor<len(self.route)-1
                     and self.nav.arrival_pending(target,now=self.clock.perf_counter(),radius=radius)):
                 return 'arrival'  # 交回正常到点链路，不让恢复循环零派发耗尽。
-            start=self.departure if self.cursor<=1 else Point(self.route[self.cursor-1]['x'],self.route[self.cursor-1]['y'])
+            start=self._leg_start()
             destination=active_leg_aim(position,start,target,units=self.nav.config.units)
             if destination==position:
                 destination=target
@@ -1096,7 +1098,7 @@ class CameraPatrolRunner:
             self._recoveries[recovery_cursor]=(count+1,spent+self.clock.perf_counter()-started)
 
     def _leg_start(self):
-        if self.cursor==0 or self.cursor==1 and self.passed and self.passed[0]['kind']=='tp_departure':
+        if self.cursor==0 or self.cursor==getattr(self, '_departure_cursor', 0):
             return self.departure
         return Point(self.route[self.cursor-1]['x'],self.route[self.cursor-1]['y'])
 
@@ -1812,12 +1814,8 @@ class CameraPatrolRunner:
         self.task._camera_navigation_active=True
         self.task._camera_navigation_reader=self.reader
         try:
-            tp=self.report.get('teleport',{}).get('target',{})
-            if (not self.route[0].get('must_reach') and all(isinstance(tp.get(k),(int,float)) for k in ('x','y'))
-                    and math.dist((self.route[0]['x'],self.route[0]['y']),(tp['x'],tp['y']))<=2.):
-                self.task._patrol_waypoint_altitude(self.route[0],0,self.nav.estimate,brake=False)
-                self.passed.append(dict(point_id=self.route[0]['point_id'],kind='tp_departure'))
-                self.cursor=1
+            self.cursor=consume_departure(self.task,self.route,*self._origin,self.passed.append)
+            self._departure_cursor=self.cursor
             if self.leading_ground:
                 if self.cursor!=1:
                     raise NavigationError('开头陆行段要求航点 1 是本次传送的 TP 起点；未发送移动')
@@ -1857,8 +1855,7 @@ class CameraPatrolRunner:
                     continue
                 entry=self.route[self.cursor]
                 target=Point(entry['x'],entry['y'])
-                start=(self.departure if self.cursor==0 or self.cursor==1 and self.passed and self.passed[0]['kind']=='tp_departure' else
-                       Point(self.route[self.cursor-1]['x'],self.route[self.cursor-1]['y']))
+                start=self._leg_start()
                 position=self.nav.control_position(self.clock.perf_counter())
                 aim=active_leg_aim(position,start,target,units=self.nav.config.units,
                                    lookahead_m=self.LEG_LOOKAHEAD_M)

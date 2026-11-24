@@ -30,7 +30,6 @@ const hiddenKeys = [
   '启用旧版方案C', 'A大角快速转向', 'A跟随宽容恢复', 'B大角两阶段转向', 'B预测偏航恢复',
   '运行模式',
   '扫描方式',
-  '航线失败时自动跳至下一航线',
   '输出坐标清单',
   '输出标注图',
   '画调试框',
@@ -57,6 +56,7 @@ const hiddenKeys = [
   'AA报告发布', 'AA持键续期', 'AA转身控制', 'AA发现领取',
   'AA定位影子', 'AA图标掩膜影子', 'AA跳变隔离影子', 'AA蛋壳复核影子',
   'AA图标时序识别', 'AA固定站点绑定',
+  patrol.TAKEOFF_CONFIRMED_KEY,
 ]
 const visibleKeys = [
   '飞行速度(单位)',
@@ -65,7 +65,13 @@ const visibleKeys = [
   '_未来新增阈值',
   '未来未知参数',
   patrol.MINIMAP_MASK_KEY,
+  patrol.PATROL_FAILURE_POLICY_KEY,
 ]
+const failurePolicy = {
+  value: 'teleport', default: 'teleport', type: 'drop_down',
+  options: ['rejoin', 'teleport', 'defer'],
+  option_labels: { rejoin: '尝试接回', teleport: '起点传送', defer: '批次结束后手动处理' },
+}
 const item = (
   key,
   value = key === 'B转身点按时长倍率' ? 1.0 : !['B预测偏航恢复', 'B实测航迹镜头纠正'].includes(key),
@@ -77,6 +83,7 @@ const item = (
   options: [],
   type: key === 'B转身点按时长倍率' ? 'float' : 'bool',
   ...(key === 'B转身点按时长倍率' ? { min: 0.6, max: 1.6, step: 0.05 } : {}),
+  ...(key === patrol.PATROL_FAILURE_POLICY_KEY ? failurePolicy : {}),
 })
 const freeze = (value) => {
   if (value && typeof value === 'object') {
@@ -97,7 +104,7 @@ const schema = freeze({
 const original = structuredClone(schema)
 const categories = visibility.visibleConfigCategories(schema.categories, undefined, true)
 assert.equal(hiddenKeys.length, 44)
-assert.deepEqual(structuredClone(categories.map((category) => category.key)), ['flight', 'camera', 'localization', 'calibration', 'experimental'])
+assert.deepEqual(structuredClone(categories.map((category) => category.key)), ['flight', 'camera', 'localization', 'calibration', 'safety', 'experimental'])
 const mask = categories.find((category) => category.key === 'localization').items[0]
 assert.equal(mask.key, patrol.MINIMAP_MASK_KEY)
 assert.equal(visibility.isAdvancedConfig(mask.key), false)
@@ -129,6 +136,7 @@ for (const key of [...visibleKeys, '_检测间隔(秒)的新项', '前缀运行�
 
 let hookState
 const react = {
+  useCallback: (callback) => callback,
   useRef(initial) {
     const state = hookState
     const index = state.cursor++
@@ -310,6 +318,14 @@ const deferred = () => {
   assert.equal(writes.length, 5)
   assert.deepEqual(captureItem, originalCapture)
 
+  const policy = categories.find((category) => category.key === 'safety').items[0]
+  const policyControl = dropdown(policy)
+  assert.equal(policyControl.type, 'select', '较长的失败处理标签使用通用下拉组件')
+  assert.deepEqual(structuredClone(policyControl.props.options), Object.entries(failurePolicy.option_labels)
+    .map(([value, label]) => ({ value, label })))
+  policyControl.props.onValueChange('defer')
+  assert.deepEqual(structuredClone(writes.pop()), { key: patrol.PATROL_FAILURE_POLICY_KEY, value: 'defer' })
+
   const maskItem = { ...mask, value: false, default: false }
   const maskControl = instance()(ConfigControl, { item: maskItem })
   const maskValue = find(maskControl, (node) => typeof node.type === 'function')
@@ -360,7 +376,7 @@ async function fixture({
       modules: optimizationDefaults.map(([key, defaultValue, alternative], index) => ({
         id: key === 'AA图标时序识别' ? 'icon_tracking' : key === 'AA固定站点绑定' ? 'site_binding'
           : key === 'AA尺度定位备用' ? 'scale_retry' : `synthetic-${index}`,
-        key, label: key, default: defaultValue, mode: defaultValue === 'off' && key !== 'AA尺度定位备用' ? 'shadow' : 'live',
+        key, label: key, default: defaultValue, mode: defaultValue === 'off' && alternative !== 'guarded' ? 'shadow' : 'live',
         variants: [defaultValue, alternative].map((value) => ({
           value, label: value, version: `${value}-v1`, status: 'candidate', available: true,
           runtime_available: true, expected_score: 1, measured_score: null, measurement_scope: '合成样本',
@@ -536,6 +552,8 @@ async function fixture({
     readMapExploration: unexpectedExploration('GET'),
     useMapExplorationSet: () => ({ mutateAsync: unexpectedExploration('POST'), error: null }),
     useEngineCommand: () => command,
+    useRecordedFollow: () => ({ mutateAsync: async () => { throw new Error('此夹具不应启动录制跟飞') } }),
+    useRecordedFollowPending: () => false,
   }
   const qc = {
     getQueryState: ([key]) => {
@@ -580,6 +598,7 @@ async function fixture({
     '@/components/ui/button': { Button: 'button' },
     '@/components/ui/tooltip': { Tip: 'tip' },
     '@/components/ui/switch': { Switch: 'switch' },
+    '@/components/ui/checkbox': { Checkbox: 'checkbox' },
     '@/components/ui/segmented': { Segmented: 'segmented' },
     '@/components/ui/select': { Select: 'select' },
     '@tanstack/react-query': { useQueryClient: () => qc },
@@ -856,7 +875,7 @@ const preservedSelection = (f) => {
 
 const controlModes = [patrol.PATROL_CAMERA, patrol.PATROL_WASD]
 const assertControlsLocked = (view, locked) => {
-  for (const label of ['转向控制', '导航选择', '发现识别方式']) {
+  for (const label of ['转向控制', '导航选择']) {
     const control = segment(view, label)
     if (control && locked) assert.ok(control.props.options.every((option) => option.disabled))
   }
@@ -1190,26 +1209,32 @@ for (const phase of startPhases) {
 }
 console.log('首轮无探索偏好直接启动且零探索请求；跨校准写入、起飞弹窗和起飞保存的上下文往返仍取消')
 
-// 发现识别保持导航身份；仅 A 下启用实验，保存必须是用户选择且只修改对应字段。
+// 解锁也不在巡航提供选择；保存的试验仍由启动门控判断，可显式切回且不重置导航或模型。
 for (const steer of controlModes) {
-  const f = await fixture({ ...normalOptions, steer, scheme: patrol.PATROL_SCHEME_DEFAULT })
+  const f = await fixture({ ...normalOptions, steer, scheme: patrol.PATROL_SCHEME_DEFAULT, experimentalUnlocked: true,
+    perception: 'shadow', model: 'synthetic-model' })
   let view = f.render()
-  const recognition = segment(view, '发现识别方式')
-  assert.deepEqual(Array.from(recognition.props.options, (option) => option.label), ['标准识别', '同帧对照', '蛋模型试用'])
-  assert.ok(recognition.props.options.every((option) => !option.disabled))
-  assert.equal(recognition.props.value, 'existing')
+  assert.equal(segment(view, '发现识别方式'), undefined)
+  assert.match(text(view.mode), /在设置的实验性选项中管理/)
   assert.equal(f.requests.length, 0)
-  recognition.props.onValueChange('shadow')
-  assert.equal(f.requests.length, 1)
-  assert.equal(f.requests[0].change.key, patrol.PERCEPTION_MODE_KEY)
+  for (const key of ['enabled', 'running', 'paused', 'preparing']) {
+    f.snapshot[key] = true
+    const restore = button(f.render().mode, '切换到标准识别')
+    assert.equal(restore.props.disabled, true)
+    restore.props.onClick()
+    assert.equal(f.requests.length, 0)
+    f.snapshot[key] = false
+  }
+  button(f.render().mode, '切换到标准识别').props.onClick()
+  assert.deepEqual(structuredClone(f.requests[0].change), { kind: 'set', key: patrol.PERCEPTION_MODE_KEY, value: 'existing' })
   f.requests[0].resolve({ ok: true })
   await setImmediate()
   view = f.render()
-  assert.match(text(view.mode), /同帧对照.*记录差异/)
-  assert.match(text(view.mode), /本地模型与文件状态/)
+  assert.equal(segment(view, '发现识别方式'), undefined)
+  assert.equal(button(view.mode, '切换到标准识别'), undefined)
   assert.equal(f.value(patrol.PATROL_SCHEME_KEY), patrol.PATROL_SCHEME_DEFAULT)
-  assert.equal(f.value(patrol.PERCEPTION_MODEL_KEY), '')
-  assertStart(view, true)
+  assert.equal(f.value(patrol.PERCEPTION_MODEL_KEY), 'synthetic-model')
+  assertStart(view, false)
   preservedSelection(f)
 }
 // 同步 QueryClient 观察指纹与状态；中途变化再恢复，也不得继续旧点击。
@@ -1275,7 +1300,7 @@ console.log('发现识别：默认零写、导航隔离、模型指纹与状态�
   assert.match(text(view.mode), /前台镜头转向/)
   assert.match(text(view.mode), /前台镜头转向/)
   assert.match(text(view.mode), /前台镜头转向/)
-  assert.ok(segment(view, '发现识别方式').props.options.every((option) => !option.disabled))
+  assert.equal(segment(view, '发现识别方式'), undefined)
   assert.equal(f.value(patrol.PERCEPTION_MODE_KEY), 'existing')
   assert.equal(f.value(patrol.PERCEPTION_MODEL_KEY), '')
   assert.equal(f.value('B实测航迹镜头纠正'), true)

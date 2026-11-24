@@ -151,9 +151,10 @@ class StartOriginTests(unittest.TestCase):
     def test_other_map_skips_localization_for_route_mode(self):
         observe = Mock()
         task = origin_task('新芽山谷', observe=observe)
+        task._patrol_budget = Mock()
         self.assertEqual(SpecialKiboScanTask._patrol_start_origin(task, required=False), (None, None))
         observe.assert_not_called()
-        self.assertEqual(task._first_report['start_origin']['current_map'], '新芽山谷')
+        self.assertEqual(task._first_report['start_origin']['skipped'], 'authored_route_uses_tp_origin')
 
     def test_other_map_is_an_error_when_position_is_required(self):
         task = origin_task('新芽山谷', observe=Mock())
@@ -161,16 +162,29 @@ class StartOriginTests(unittest.TestCase):
             SpecialKiboScanTask._patrol_start_origin(task, required=True)
         self.assertIn('新芽山谷', str(caught.exception))
 
+    def test_unreadable_title_does_not_authorize_position_on_an_unknown_map(self):
+        task = origin_task('', observe=Mock())
+        task.sleep = Mock()
+        task._patrol_budget = Mock()
+        self.assertEqual(SpecialKiboScanTask._patrol_start_origin(task, required=False), (None, None))
+        self.assertEqual(task.sleep.call_count, 0)
+        self.assertEqual(task._first_report['start_origin']['skipped'], 'authored_route_uses_tp_origin')
+        task._patrol_observe_with_retry.assert_not_called()
+        with self.assertRaisesRegex(NavigationError, '顶部冒险地图标题'):
+            SpecialKiboScanTask._patrol_start_origin(task, required=True)
+
     def test_target_map_localizes_normally(self):
         observe = Mock(return_value=('origin', 3.))
         task = origin_task('弗利斯城邦', observe=observe)
         self.assertEqual(SpecialKiboScanTask._patrol_start_origin(task, required=True), ('origin', 3.))
         observe.assert_called_once_with('ground_origin', leave_map_open=True)
 
-    def test_route_mode_tolerates_recognition_rejection_only(self):
-        task = origin_task('弗利斯城邦', observe=Mock(side_effect=NavigationError('单帧角色标记或同帧仿射配准被拒绝')))
+    def test_route_mode_checks_budget_without_unused_origin_measurement(self):
+        task = origin_task('弗利斯城邦', observe=Mock(side_effect=NavigationError('配准被拒绝')))
+        task._patrol_budget = Mock()
         self.assertEqual(SpecialKiboScanTask._patrol_start_origin(task, required=False), (None, None))
-        task = origin_task('弗利斯城邦', observe=Mock(side_effect=NavigationError('巡航已暂停/停止')))
+        task._patrol_observe_with_retry.assert_not_called()
+        task._patrol_budget.side_effect = NavigationError('巡航已暂停/停止')
         with self.assertRaises(NavigationError):
             SpecialKiboScanTask._patrol_start_origin(task, required=False)
         task = origin_task('弗利斯城邦', observe=Mock(side_effect=NavigationError('单帧角色标记或同帧仿射配准被拒绝')))

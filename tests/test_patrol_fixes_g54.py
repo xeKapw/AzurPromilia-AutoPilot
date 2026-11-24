@@ -275,8 +275,10 @@ class CameraLeadingGroundTests(unittest.TestCase):
         """镜头模式曾在分派前不读校准策略，陆行段沿用构造期“仅大地图”默认而误报需要小地图。"""
         from unittest.mock import patch
         from src.tasks.onetime import special_kibo_scan_task as module
+        from src.autopilot import SCHEME_CONFIG_KEY, SCHEME_LEGACY
         seen = {}
-        task = SimpleNamespace(_patrol_control_settings={'mode': module.PATROL_CONTROL_CAMERA},
+        task = SimpleNamespace(config={SCHEME_CONFIG_KEY: SCHEME_LEGACY},
+                               _patrol_control_settings={'mode': module.PATROL_CONTROL_CAMERA},
                                _patrol_strategy_cfg={'strategy': module.CALIBRATION_STRATEGY_BIGMAP_ONLY},
                                _patrol_strategy_config=lambda: {'strategy': module.CALIBRATION_STRATEGY_HYBRID})
 

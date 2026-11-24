@@ -8,20 +8,19 @@ from pathlib import Path
 from unittest import mock
 
 from src.map import patrol_routes
-from src.map.map_data import load_map
+from src.map.map_data import _parse_map
 from viewer.cache import JsonFileCache
 
 ROOT = Path(__file__).resolve().parents[1]
 STORE = ROOT / 'out/live-test-v2-20261026/special_kibo_outputs/patrol_routes.json'
 
 
-@unittest.skipUnless(STORE.is_file(), 'needs the live-test route store')
 class RouteListCacheTests(unittest.TestCase):
     def setUp(self):
-        self.map = load_map(ROOT / 'assets/map/felis.json')
-        source = json.loads(STORE.read_text(encoding='utf-8'))
-        felis = source['maps'][patrol_routes.map_identity(self.map)]
-        keep = {rid: felis['routes'][rid] for rid in ('212', '208')}
+        self.map = _parse_map(dict(name='缓存测试图', boundary=[[-100, -100], [100, -100], [100, 100], [-100, 100]],
+            minimap={}, teleports=[], bosses=[]), Path('cache-test.json'))
+        keep = {rid: dict(id=rid, name=f'线路{rid}', waypoints=[dict(id='a', x=0., y=0.),
+            dict(id='b', x=10., y=float(i))]) for i, rid in enumerate(('212', '208'))}
         data = {'schema_version': 1, 'maps': {patrol_routes.map_identity(self.map):
                 {'active_route_id': '212', 'routes': keep}}}
         self.tmp = tempfile.TemporaryDirectory()

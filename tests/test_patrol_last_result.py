@@ -70,6 +70,20 @@ class PatrolLastResultTests(unittest.TestCase):
                 self.seed(**updates)
                 self.assertEqual(self.result()['outcome'], expected)
 
+    def test_recorded_follow_terminal_reason_and_empty_waypoint_receipts(self):
+        source = dict(kind='recorded_follow', route_ids=['recorded'])
+        follow = dict(route_id='recorded', mode='recorded_follow', status='complete', progress_m=60.)
+        self.seed(route_source=source, routes_completed=[dict(route_id='recorded', status='complete', passed=[])],
+                  input_track_runs=[follow])
+        self.assertEqual(self.result()['outcome'], 'success')
+        self.seed(route_source=source, status='ReplayDenied: 跟飞已停止',
+                  input_track_runs=[dict(follow, status='rejected', reason='缺少新鲜位置', release_error='Ctrl')])
+        result = self.result()
+        self.assertEqual(result['outcome'], 'failure')
+        self.assertEqual(result['status'], 'ReplayDenied: 跟飞已停止')
+        self.assertIn('缺少新鲜位置', result['reason'])
+        self.assertIn('松键未确认: Ctrl', result['reason'])
+
     def test_setup_running_paused_and_incomplete_marker_do_not_replace(self):
         self.seed()
         for status in ('setup', 'running', 'paused', 'complete', 'route 0 done: complete'):

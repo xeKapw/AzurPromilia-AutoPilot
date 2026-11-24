@@ -30,6 +30,14 @@ assert.equal(await confirmDesktopClose({ ...state, dirty: true, active: true }, 
 assert.equal(await confirmDesktopClose({ ...state, dirty: true, active: true }, dialogs([true, true])), true)
 assert.equal(await confirmDesktopClose({ ...state, connected: false }, dialogs([false])), false)
 assert.equal(await confirmDesktopClose({ ...state, connected: false }, dialogs([true])), true)
+for (const recording of ['recording', 'stopped']) {
+  asked = []
+  assert.equal(await confirmDesktopClose({ ...state, recording }, dialogs([false])), false)
+  assert.equal(await confirmDesktopClose({ ...state, recording }, dialogs([true])), true)
+  assert.equal(asked.length, 2)
+  assert.match(asked[0], /手飞录制/)
+  assert.doesNotMatch(asked[0], /暂停/)
+}
 // 桥接直接使用不可变草稿快照，保留选点、编辑模式与撤销历史。
 function fixture(initial = state, inert = false) {
   let currentState = { ...initial }
@@ -176,4 +184,10 @@ changingState = { ...changingState, active: true }
 approveChanged(true)
 assert.equal(await changingCheck, false)
 assert.equal(changingPage.inert, false)
-console.log('异步关闭：等待期间草稿/任务状态变化必须重试确认')
+changingState = { ...state, dirty: true }
+const recordingDuringClose = changingBridge.check()
+changingState = { ...changingState, recording: 'recording' }
+approveChanged(true)
+assert.equal(await recordingDuringClose, false)
+assert.equal(changingPage.inert, false)
+console.log('异步关闭：等待期间草稿/巡航/手飞录制状态变化必须重试确认')

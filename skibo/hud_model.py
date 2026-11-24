@@ -4,10 +4,12 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 import math
+import time
 
 CONFIG_KEY = '游戏内巡航HUD'
 HUD_WIDTH, HUD_HEIGHT, HUD_MARGIN = 280, 140, 12
 MINIMAP_RECT = (8, 32, 164, 100)
+GUIDED_MINIMAP_RECT = (8, 32, 164, 72)
 BUTTON_RECT = (228, 8, 44, 20)
 MISSING = '—'
 ESTIMATING = '估算中'
@@ -16,8 +18,8 @@ Rect = tuple[int, int, int, int]
 
 
 def hud_enabled(config) -> bool:
-    """只接受显式布尔开关，缺失/字符串/异常配置均不启用实验功能。"""
-    return isinstance(config, Mapping) and config.get(CONFIG_KEY, False) is True
+    """缺少旧配置字段时沿用默认开启；显式关闭与异常值保持关闭。"""
+    return isinstance(config, Mapping) and config.get(CONFIG_KEY, True) is True
 
 
 def _number(value) -> float | None:
@@ -105,14 +107,26 @@ class HudState:
     points: tuple[Point | None, ...] = ()
     position: Point | None = None
     cursor: int | None = None
+    recording_id: str = ''
+    heading: float | None = None
+    coordinates_only: bool = False
+    guide: str = ''
+    guide_phase: str = ''
+    guide_substep: str = ''
 
     @property
     def action(self) -> str:
+        if self.coordinates_only:
+            return ''
+        if self.recording_id:
+            return '' if self.guide_phase == 'finishing' else 'record-stop:' + self.recording_id
         # 已启用、暂停或状态不可读时仍可急停，不伪造 running。
         return 'stop' if self.running or self.paused or self.enabled or self.stop_only else 'start'
 
     @property
     def button_text(self) -> str:
+        if self.recording_id:
+            return '停录'
         return '结束' if self.action == 'stop' else '开始'
 
     @property
@@ -127,8 +141,36 @@ class HudState:
         return f'{self.route_id} · {name}'
 
     @property
+    def point_metric(self):
+        return f'{self.passed_waypoints} 点' if self.recording_id else f'{self.passed_waypoints}/{self.total_waypoints}'
+
+    @property
+    def route_metric(self):
+        return f'{self.remaining_routes} 动作' if self.recording_id else f'{self.remaining_routes}/{self.total_routes}'
+
+    @property
     def height(self) -> int:
         return HUD_HEIGHT
+
+    @property
+    def coordinate_text(self):
+        return f'{self.position[0]:.1f}, {self.position[1]:.1f}' if self.position is not None else '等待定位'
+
+    @property
+    def minimap_rect(self):
+        return GUIDED_MINIMAP_RECT if self.recording_id or self.coordinates_only else MINIMAP_RECT
+
+
+def _current_pose(value):
+    if not isinstance(value, Mapping):
+        return None, None
+    stamp, expires = _number(value.get('captured_at')), _number(value.get('expires'))
+    deadline = _number(value.get('expires_at_ms'))
+    now = time.perf_counter()
+    if (stamp is None or expires is None or not stamp <= now < expires
+            or deadline is None or time.time() * 1000 >= deadline):
+        return None, None
+    return _point((value.get('x'), value.get('y'))), _number(value.get('heading'))
 
 
 def project_snapshot(snapshot) -> HudState:
@@ -160,6 +202,35 @@ def project_snapshot(snapshot) -> HudState:
         passed_waypoints = None
     appearance = data.get('appearance')
     appearance = appearance if isinstance(appearance, Mapping) else {}
+    manual = data.get('manual_observation')
+    if isinstance(manual, Mapping) and manual.get('status') == 'observing':
+        position, heading = _current_pose(manual.get('current'))
+        return HudState(theme='light' if appearance.get('theme') == 'light' else 'dark',
+                        palette='neutral' if appearance.get('palette') == 'neutral' else 'sprout',
+                        coordinates_only=True, route_name='常驻坐标', position=position, heading=heading,
+                        status='只读观察', guide=_text(manual.get('stage')))
+    recording = data.get('recording')
+    if (isinstance(recording, Mapping) and recording.get('status') == 'recording'
+            and isinstance(recording.get('session_id'), str) and recording['session_id']):
+        samples = recording.get('points') or []
+        trace, previous_segment = [], None
+        for sample in samples[-240:]:  # HUD 只绘最近一段窗口；完整轨迹留在工作台。
+            segment = sample.get('segment')
+            if previous_segment is not None and segment != previous_segment:
+                trace.append(None)
+            trace.append(_point((sample.get('x'), sample.get('y'))))
+            previous_segment = segment
+        position, heading = _current_pose(recording.get('current'))
+        guide = recording.get('guide')
+        guide = guide if isinstance(guide, Mapping) else {}
+        return HudState(theme='light' if appearance.get('theme') == 'light' else 'dark',
+                        palette='neutral' if appearance.get('palette') == 'neutral' else 'sprout',
+                        recording_id=recording['session_id'], route_name='手飞录制',
+                        status='停录收尾' if guide.get('phase') == 'finishing' else _text(recording.get('stage')), running=True,
+                        passed_waypoints=str(len(samples)), remaining_routes=str(len(recording.get('actions') or [])),
+                        task_eta=duration_text(recording.get('elapsed')), points=tuple(trace),
+                        position=position, heading=heading, guide=_text(guide.get('text')) if guide else '',
+                        guide_phase=str(guide.get('phase') or ''), guide_substep=str(guide.get('substep') or ''))
     return HudState(
         theme='light' if appearance.get('theme') == 'light' else 'dark',
         palette='neutral' if appearance.get('palette') == 'neutral' else 'sprout',
@@ -172,7 +243,7 @@ def project_snapshot(snapshot) -> HudState:
         total_routes=str(total) if total is not None else MISSING,
         passed_waypoints=str(passed_waypoints) if passed_waypoints is not None else MISSING,
         total_waypoints=str(total_waypoints) if total_waypoints is not None else MISSING,
-        points=points, position=_point(patrol.get('position')), cursor=cursor,
+        points=points, position=_point(patrol.get('position')), cursor=cursor, heading=_number(patrol.get('heading')),
     )
 
 
@@ -229,6 +300,16 @@ class Minimap:
     paths: tuple[tuple[tuple[int, int], ...], ...] = ()
     position: tuple[int, int] | None = None
     target: tuple[int, int] | None = None
+
+
+def heading_chevron(position, heading):
+    if position is None or heading is None:
+        return ()
+    x, y = position
+    angle = math.radians(heading)
+    dx, dy = math.cos(angle), -math.sin(angle)
+    return tuple((round(x + a*dx - b*dy), round(y + a*dy + b*dx))
+                 for a, b in ((-3, -3), (6, 0), (-3, 3)))
 
 
 def project_minimap(state: HudState, rect: Rect = MINIMAP_RECT) -> Minimap:

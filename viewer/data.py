@@ -21,17 +21,19 @@ import time
 from urllib.parse import quote
 
 from viewer.cache import JsonFileCache, indexed_json_files
-from viewer.result import project_result
+from viewer.result import (project_result, published_waypoints, recorded_follow_attempt,
+                           recorded_follow_stop_reason)
 from viewer.archive import RunArchiveStore, safe_index_path
 from src.core.file_util import atomic_write_json
 
+from src.map.altitude_diagnostics import ALTITUDE_INTERRUPTION_REASONS
 from src.map.boss_sites import boss_sites
 from src.map.map_data import load_map, load_maps, MapDataError
 from src.map.daily_patrol import SCAN_RADIUS_METERS, kibo_day, map_identity, load_patrol_points
 from src.map.patrol_drafts import generate_drafts, landmark_tp_names
 from src.map.patrol_routes import (_LOCK, list_routes, save_route, set_active_route,
                                    baseline_path, delete_route, reset_route,
-                                   reset_default_routes, DEFAULT_ROUTE_IDS, validate_route)
+                                   reset_default_routes, DEFAULT_ROUTE_IDS, is_recorded_path, validate_route)
 
 ROOT = Path(__file__).resolve().parents[1]
 _LIVE_UNSET = object()
@@ -194,6 +196,86 @@ def _is_preflight_trajectory_record(record, evidence_stem=None):
         return True
     return any(isinstance(label, str) and re.fullmatch(r'ground_origin(?:_\d+)?', label)
                for label in (record.get('label'), evidence_stem))
+
+
+def _native_display_connection(previous, point):
+    """同源短缺口只用于显示连接；帧拒绝与按键换代本身不等于传送/暂停。"""
+    if not previous or previous.get('kind') != 'input_track_fix' or point.get('kind') != 'input_track_fix':
+        return False
+    identity = ('run_id', 'map_id', 'route_id', 'source', 'phase', 'capture_clock', 'frame_clock')
+    if (point.get('source') != 'input_track_sift' or point.get('capture_clock') != 'perf_counter'
+            or point.get('frame_clock') != 'perf_counter'
+            or not all(isinstance(point.get(key), str) and point[key]
+                       and point[key] == previous.get(key) for key in identity)):
+        return False
+    stamp, old_stamp = point.get('capture_timestamp'), previous.get('capture_timestamp')
+    frame, old_frame = point.get('frame_seq'), previous.get('frame_seq')
+    return (finite_number(stamp) and finite_number(old_stamp) and 0 < stamp - old_stamp < .45
+            and type(frame) is int and type(old_frame) is int and frame > old_frame)
+
+
+def display_trajectory(records, map_id, *, run_id=None, route_id=None):
+    """历史与增量共用只读投影；保留每个原始点和来源，断段不充定位/访问。"""
+    points, previous = [], None
+    for row in records:
+        if (not isinstance(row, dict) or _is_preflight_trajectory_record(row) or not xy(row)
+                or row.get('kind') not in ('verified', 'estimated', 'input_track_fix')
+                or row.get('map_id', map_id) != map_id
+                or run_id is not None and row.get('run_id', run_id) != run_id):
+            previous = None
+            continue
+        point = dict(row)
+        point.setdefault('segment_id', 0)
+        point.setdefault('map_id', map_id)
+        if run_id is not None:
+            point.setdefault('run_id', run_id)
+        if route_id is not None:
+            point.setdefault('route_id', route_id)
+        point.setdefault('source', 'input_track_sift' if point['kind'] == 'input_track_fix' else
+                         'fused_estimate' if str(point.get('label', '')).startswith('autopilot:') else
+                         'navigation_estimate' if point['kind'] == 'estimated' else 'verified_observation')
+        stamp, error, frame_seq = (point.get(k) for k in ('capture_timestamp', 'uncertainty_world', 'frame_seq'))
+        if point['kind'] == 'input_track_fix':
+            tagged = any(k in row for k in ('source', 'map_id', 'route_id', 'frame_seq'))
+            if (not finite_number(stamp) or stamp <= 0 or not finite_number(error) or error < 0
+                    or tagged and (point['source'] != 'input_track_sift' or not point.get('route_id')
+                                   or type(frame_seq) is not int or frame_seq < 1)):
+                previous = None
+                continue
+        reasons = list(point.get('break_reasons') or [])
+        if point.get('break_before'):
+            reasons.append('explicit')
+        if previous is None:
+            reasons.append('start_or_invalid')
+        else:
+            native_connection = _native_display_connection(previous, point)
+            for key, reason in (('kind', 'kind'), ('source', 'source'), ('segment_id', 'segment'),
+                                ('run_id', 'run'), ('map_id', 'map'), ('route_id', 'route'),
+                                ('pause_epoch', 'pause'), ('anchor_epoch', 'reanchor'),
+                                ('resume_epoch', 'resume'), ('phase', 'phase'), ('action_epoch', 'action'),
+                                ('capture_clock', 'capture_clock'), ('frame_clock', 'frame_clock')):
+                if point.get(key) != previous.get(key) and not (key == 'action_epoch' and native_connection):
+                    reasons.append(reason)
+            old_stamp = previous.get('capture_timestamp')
+            if finite_number(stamp) and finite_number(old_stamp):
+                if not 0 < stamp - old_stamp < (.45 if point['kind'] == 'input_track_fix' else 2.):
+                    reasons.append('frame_clock_gap')
+            elif point['kind'] != 'verified' and previous['kind'] == point['kind']:
+                reasons.append('missing_clock')
+            if point['kind'] == 'input_track_fix' and previous['kind'] == point['kind']:
+                old_seq = previous.get('frame_seq')
+                if (frame_seq is not None or old_seq is not None) and not native_connection and (
+                        frame_seq is None or old_seq is None or frame_seq != old_seq + 1):
+                    reasons.append('frame_sequence_gap')
+            if 'seq' in point and 'seq' in previous and point['seq'] != previous['seq'] + 1:
+                reasons.append('sequence_gap')
+        if point['kind'] == 'verified':
+            reasons.append('verified_point')
+        if reasons:
+            point.update(break_before=True, break_reasons=list(dict.fromkeys(reasons)))
+        previous = point
+        points.append(point)
+    return points
 
 
 def finite_number(value):
@@ -703,9 +785,11 @@ def report_route_ids(report, mid=None):
     add(source.get('route_id'))
     for key, value in (('route_ids', source.get('route_ids')),
                        ('routes_completed', report.get('routes_completed')),
+                       ('routes_failed', report.get('routes_failed')),
                        ('skipped_routes', report.get('skipped_routes'))):
         for item in ([value] if isinstance(value, str) else route_items(value)):
             add(item)
+    add(recorded_follow_attempt(report)[0])
     return ids
 
 
@@ -725,11 +809,14 @@ def read_planned_routes(report, store_routes, mid=None):
     groups = []
     seen = set()
 
-    def append(rid, name, points, source):
+    def append(rid, name, points, source, mode=None, document=None):
         if not points or rid in seen:
             return
         seen.add(rid)
         groups.append({'route_id': rid, 'name': name or f'航线 {rid}',
+                       **({'follow_mode': mode} if mode is not None else {}),
+                       **({key: deepcopy(document[key]) for key in ('input_track', 'actions_version', 'recorded_edit', 'recorded_vertical')
+                           if document and key in document}),
                        'waypoints': points, 'geometry_source': source})
 
     for key in ('planned_routes', 'planned_route'):
@@ -740,7 +827,7 @@ def read_planned_routes(report, store_routes, mid=None):
             rid = normalize_route_id(item.get('route_id') or item.get('id'), mid)
             if points:
                 rid = rid or f'report_snapshot_{len(groups)}'
-                append(rid, item.get('name'), points, 'report_snapshot')
+                append(rid, item.get('name'), points, 'report_snapshot', item.get('follow_mode'), item)
     plan = route_items(report.get('planned_route'))
     direct = {}
     for item in plan:
@@ -780,7 +867,7 @@ def read_planned_routes(report, store_routes, mid=None):
             missing.append(rid)
             continue
         append(rid, route.get('name'), points,
-               'spatial_inference' if inferred else 'current_route_store')
+               'spatial_inference' if inferred else 'current_route_store', route.get('follow_mode'))
     sources = list(dict.fromkeys(g['geometry_source'] for g in groups))
     notes = {'report_snapshot': '报告航线快照',
              'current_route_store': '当前航线库补全（非当时坐标）',
@@ -796,62 +883,53 @@ def read_planned_routes(report, store_routes, mid=None):
 
 def annotate_route_execution(planned_routes, report, mid=None):
     """根据历史巡航报告标注每条规划航线及其航点的实际到达/跳过/未执行状态。"""
-    routes_completed = report.get('routes_completed') or []
-    completed_by_id = {
-        normalize_route_id(c.get('route_id'), mid): c
-        for c in routes_completed if isinstance(c, dict) and c.get('route_id')
-    }
-    current_route = report.get('current_route') or {}
-    cur_rid = normalize_route_id(current_route.get('route_id') if isinstance(current_route, dict) else current_route, mid)
+    route_attempts = [row for key in ('routes_completed', 'routes_failed')
+                      for row in (report.get(key) or []) if isinstance(row, dict)]
+    def route_id(row):
+        return normalize_route_id((row.get('route_id') or row.get('id')) if isinstance(row, dict) else row, mid)
+
+    completed_by_id = {route_id(c): c for c in route_attempts if route_id(c)}
+    cur_rid = route_id(report.get('current_route'))
+    published_rid = route_id(mapping(report.get('autopilot')).get('route_id'))
     route_cursor = report.get('route_cursor')
-    run_passed = report.get('run_passed') or []
-    status_str = str(report.get('status', ''))
-    is_overall_complete = status_str.startswith('full map configured routes complete') or status_str == 'complete'
+    run_passed = report.get('run_passed')
 
     total_wps = 0
     reached_wps = 0
     unreached_wps = 0
+    unconfirmed_wps = 0
+    follow_rid = route_id(recorded_follow_attempt(report)[0])
 
-    for r_idx, r in enumerate(planned_routes):
-        rid = normalize_route_id(r.get('route_id') or r.get('id'), mid)
+    for r in planned_routes:
+        rid = route_id(r)
+        is_follow = bool(follow_rid and rid == follow_rid)
         wps = r.get('waypoints') or []
         completed = completed_by_id.get(rid)
-
-        # 确定本航线的 passed 记录列表与状态
-        if completed is not None:
-            passed_list = completed.get('passed') or []
-            route_exec_status = completed.get('status', 'complete')
-        elif rid and rid == cur_rid:
-            passed_list = run_passed
-            route_exec_status = report.get('status', 'in_progress')
-        elif not completed_by_id and r_idx == 0 and run_passed:
-            passed_list = run_passed
-            route_exec_status = report.get('status', 'complete' if is_overall_complete else 'in_progress')
-        else:
-            passed_list = []
-            route_exec_status = 'complete' if is_overall_complete else 'unreached'
-
-        passed_by_pid = {}
-        for item in passed_list:
-            if isinstance(item, dict):
-                pid = item.get('point_id') or item.get('id')
-                if pid:
-                    passed_by_pid[str(pid)] = item
+        # 切线时当前目标可能已换而公开清单仍属上条线。不把无归属记录分给多线首项。
+        live_matches = (not published_rid or published_rid == rid) and (not cur_rid or cur_rid == rid) and (
+            bool(published_rid or cur_rid) or (len(planned_routes) == 1 and not completed_by_id))
+        rows = completed.get('passed') if completed is not None else run_passed if live_matches else None
+        # 早期失败归档只存恢复 ID；仅当同一执行线仍有公开清单时可恢复显示，不能猜测历史。
+        if (completed is not None and completed in (report.get('routes_failed') or [])
+                and cur_rid == published_rid == rid and isinstance(rows, list)
+                and all(isinstance(item, str) for item in rows) and isinstance(run_passed, list)):
+            rows = run_passed
+        # 跟飞按位置进度控制，没有旧逐序号航点回执；仅接受明确绑定航点的记录。
+        matches = published_waypoints(wps, rows, rid, allow_legacy=not is_follow)
 
         r_reached = 0
         r_unreached = 0
+        r_unconfirmed = 0
 
         for wp_idx, wp in enumerate(wps):
             total_wps += 1
-            pid = str(wp.get('point_id') or wp.get('id') or f'wp-{wp_idx}')
-            passed_item = passed_by_pid.get(pid)
-            if passed_item is None and wp_idx < len(passed_list) and isinstance(passed_list[wp_idx], dict):
-                passed_item = passed_list[wp_idx]
-
-            if passed_item is not None:
+            wp.pop('arrival_evidence', None)
+            if is_follow:
+                wp.pop('skip_reason', None)
+            if wp_idx in matches:
+                status, passed_item = matches[wp_idx]
                 p_kind = str(passed_item.get('kind', ''))
-                p_status = str(passed_item.get('status', ''))
-                if p_kind == 'skipped' or p_status == 'skipped' or 'unreachable' in p_kind:
+                if status == 'skipped':
                     wp['reached'] = False
                     wp['status'] = 'skipped'
                     wp['skip_reason'] = passed_item.get('reason', '航点被跳过')
@@ -861,8 +939,16 @@ def annotate_route_execution(planned_routes, report, mid=None):
                     wp['reached'] = True
                     wp['status'] = 'reached'
                     wp['kind'] = p_kind
+                    if (p_kind == 'minimap_navigation_arrival'
+                            and passed_item.get('arrival_evidence') == 'native_sift_ordered_cross_section'):
+                        wp['arrival_evidence'] = passed_item['arrival_evidence']
                     r_reached += 1
                     reached_wps += 1
+            elif is_follow:
+                wp.pop('reached', None)
+                wp['status'] = 'unconfirmed'
+                r_unconfirmed += 1
+                unconfirmed_wps += 1
             else:
                 wp['reached'] = False
                 if rid and rid == cur_rid and route_cursor is not None and wp_idx == route_cursor:
@@ -872,16 +958,183 @@ def annotate_route_execution(planned_routes, report, mid=None):
                 r_unreached += 1
                 unreached_wps += 1
 
+        r['attempted'] = completed is not None or bool(cur_rid and cur_rid == rid)
         r['total_waypoints'] = len(wps)
         r['reached_count'] = r_reached
         r['unreached_count'] = r_unreached
-        r['execution_status'] = 'completed' if r_unreached == 0 else ('partially_completed' if r_reached > 0 else 'unreached')
+        if is_follow:
+            r['unconfirmed_count'] = r_unconfirmed
+        r['execution_status'] = ('unconfirmed' if r_unconfirmed else 'completed' if r_unreached == 0
+                                 else 'partially_completed' if r_reached > 0 else 'unreached')
 
     return {
         'total_planned_waypoints': total_wps,
         'total_reached_waypoints': reached_wps,
         'total_unreached_waypoints': unreached_wps,
+        **({'total_unconfirmed_waypoints': unconfirmed_wps} if follow_rid else {}),
     }
+
+
+def recorded_follow_history(report, mid):
+    rid, row = recorded_follow_attempt(report)
+    if not rid:
+        return None
+    row = row or {}
+
+    def nonnegative(value):
+        return value if finite_number(value) and value >= 0 else None
+
+    def diagnostic(key):
+        value = row.get(key)
+        return value.strip()[:300] if isinstance(value, str) and value.strip() else None
+
+    # released / brake_confirmed 是执行器取得松键回执后才写入的标记。
+    releases = [dict(key=action['key'], held_seconds=nonnegative(action.get('held_seconds')))
+                for action in route_items(row.get('vertical_actions'))
+                if isinstance(action, dict) and action.get('key') in ('Space', 'Ctrl')
+                and action.get('released') is True]
+    if row.get('brake_confirmed') is True:
+        releases.append(dict(key='S', held_seconds=None))
+    return dict(route_id=normalize_route_id(rid, mid), status=diagnostic('status'),
+                stop_reason=recorded_follow_stop_reason(row), progress_m=nonnegative(row.get('progress_m')),
+                confirmed_releases=releases, release_error=diagnostic('release_error'),
+                cleanup_error=diagnostic('cleanup_error'), raw=row or None)
+
+
+_STOP_REASONS = {
+    'point_not_eligible': '航点类型或状态不支持平滑升降', 'duration_not_eligible': '升降时长超出平滑范围',
+    'not_stable_flight': '没有稳定直航和新鲜飞行证据', 'next_action_or_ground': '当前或下一段为陆行',
+    'approach_ended': '到点取证窗口已结束', 'not_straight': '航向或转弯空间不满足要求',
+    'arrival_not_verified': '缺少可靠的到点定位', 'no_stopping_room': '下一航段未留出足够安全停车距离',
+    'dispatch_not_admitted': '导航未许可平滑升降', 'dispatch_not_fresh': '派发前飞行条件已变化',
+    'no_dispatch': '平滑升降未发出', 'legacy_turn': '当前转身方式不支持平滑升降',
+    'smooth_disabled': '航点指定停车升降',
+    'hold_not_owned': '未保持同一次 W 持键', 'hold_not_settled': '前进起步或转向尚未稳定',
+    'flight_guard': '缺少新鲜的世界飞行画面', 'frame_stale': '当前控制帧已过期',
+    'current_arrow_missing': '本帧角色箭头未通过识别', 'arrow_support_lost': '到点窗口内未及时重获箭头',
+    'before_approach': '尚未进入升降动作区', 'native_fix_missing': '缺少原生小地图到点定位',
+    'navigation_interrupted': '定位或当前动作被中断', 'watchdog_denied': '前进键安全截止未确认',
+}
+_POLICY_REASONS = {
+    '航点指定停车升降', '起飞或陆行交接点须停车升降', '当前导航无法在此前进段同持升降',
+    '未选择平滑升降，按原方式停车升降', '基础转身控制不支持平滑升降，按原方式停车升降',
+}
+_SPEED_VETO = {'startup': '刚开始复飞', 'gap_or_ground': '录制缺口或陆行段', 'fix': '缺少新鲜定位',
+               'arrow_or_guard': '箭头或飞行条件未确认', 'flight_guard': '世界飞行状态未确认',
+               'current_arrow_missing': '当前帧未读到角色朝向', 'arrow_sigma': '当前箭头精度不足',
+               'phase': '当前阶段不适合测速',
+               'not_cruising': '尚未稳定巡航', 'no_stable_window': '尚无稳定测速区间'}
+
+
+def _confirmed_w_overlap(actions, events):
+    """只配对同一航线、同一方向代次、同一 monotonic 时钟的已结束回执；不从位置或航点设置推断。"""
+    windows = {}
+    for event in events:
+        if (not isinstance(event, dict) or event.get('event') != 'W_motion_receipt'
+                or event.get('clock') != 'monotonic' or type(event.get('epoch')) is not int
+                or event.get('release_confirmed') is not True):
+            continue
+        start, end, up = (event.get(k) for k in ('pressed_at', 'ended_at', 'released_at'))
+        if all(finite_number(v) for v in (start, end, up)) and start <= end <= up:
+            windows.setdefault(event['epoch'], []).append((start, end))
+    counts = {'ascend': 0, 'descend': 0, 'unproven': 0}
+    for action in actions:
+        if action.get('actual_mode') != 'smooth':
+            continue
+        receipt = mapping(action.get('hold_receipt'))
+        epoch, direction = receipt.get('direction_epoch'), receipt.get('direction')
+        down, up, requested = (receipt.get(k) for k in ('dispatch_started_at', 'released_at', 'requested_seconds'))
+        pressed = receipt.get('pressed_at')
+        if (action.get('status') == 'completed' and direction in ('ascend', 'descend')
+                and receipt.get('key') == ('space' if direction == 'ascend' else 'ctrl')
+                and receipt.get('down_confirmed') is True and receipt.get('release_confirmed') is True
+                and type(epoch) is int and all(finite_number(v) for v in (down, pressed, up, requested))
+                and down <= pressed <= up and requested > 0 and up-pressed+1e-6 >= requested
+                and any(a <= down <= up <= b for a,b in windows.get(epoch, ()))):
+            counts[direction] += 1
+        else:
+            counts['unproven'] += 1
+    return counts
+
+
+def _vertical_interruption(actions):
+    for action in reversed(actions):
+        if action.get('actual_mode') != 'smooth' or action.get('status') != 'interrupted':
+            continue
+        code = action.get('interruption_reason')
+        text = ALTITUDE_INTERRUPTION_REASONS.get(code) if isinstance(code, str) else None
+        if not text:
+            text = '该记录未区分具体中断原因'
+        index = action.get('waypoint_index')
+        return dict(waypoint=index+1 if type(index) is int and index >= 0 else None, reason=text)
+    return None
+
+
+def annotate_recorded_playback(routes, report):
+    """仅向本次报告中同 ID 的航线附上小摘要，不读取现库配置或返回采样明细。"""
+    by_id = {r['route_id']: r for r in routes}
+    for row in route_items(report.get('input_track_runs')):
+        if not isinstance(row, dict) or row.get('mode') != 'input_track_v1' or not isinstance(rid := row.get('route_id'), str) or rid not in by_id:
+            continue
+        count = row.get('dispatched')
+        summary = dict(processed=count if type(count) is int and count >= 0 else None,
+                       reason=row['reason'][:220] if isinstance(row.get('reason'), str) else None)
+        failure = mapping(mapping(row.get('dispatch_diagnostics')).get('first_failure'))
+        seq, batch_seq, late = (failure.get(k) for k in ('seq','same_time_seq','late_ms'))
+        if (type(seq) is int and seq > 0 and type(batch_seq) is int and 0 < batch_seq <= seq
+                and failure.get('kind') in ('down','up','turn')
+                and failure.get('state') in ('sent','not_sent','unconfirmed')):
+            summary['failure'] = dict(seq=seq, same_time_seq=batch_seq, kind=failure['kind'], state=failure['state'],
+                                      late_ms=late if finite_number(late) and late >= 0 else None)
+        by_id[rid]['dispatch_summary'] = summary
+    latest = {}
+    for row in (*route_items(report.get('autopilot_routes')), report.get('autopilot')):
+        if isinstance(row, dict) and isinstance(rid := row.get('route_id'), str) and rid in by_id:
+            latest[rid] = row
+    actions = report.get('altitude_actions')
+    counts, reasons, by_route = {}, {}, {}
+    for action in actions if isinstance(actions, list) else ():
+        if not isinstance(action, dict) or not isinstance(rid := action.get('route_id'), str) or rid not in by_id:
+            continue
+        mode = action.get('actual_mode')
+        if mode not in ('stopped', 'smooth'):
+            continue
+        by_route.setdefault(rid, []).append(action)
+        counts.setdefault(rid, {'stopped': 0, 'smooth': 0})[mode] += 1
+        if mode == 'stopped':
+            code, text = action.get('fallback_reason'), action.get('mode_reason')
+            if isinstance(code, str) and code in _STOP_REASONS:
+                reasons[rid] = _STOP_REASONS[code]  # 优先最近一次实际回退，而非指定停车。
+            elif isinstance(text, str) and text in _POLICY_REASONS:
+                reasons.setdefault(rid, text)
+
+    for rid, route in by_id.items():
+        auto = latest.get(rid, {})
+        plan = mapping(auto.get('recorded_planning'))
+        snapshot_mode = route.get('follow_mode') if route.get('geometry_source') == 'report_snapshot' else None
+        if not plan and not (is_recorded_path(rid, snapshot_mode) and (auto or rid in counts)):
+            continue
+
+        def speed(key):
+            value = plan.get(key)
+            return value if finite_number(value) and value > 0 else None
+
+        observed = (speed('last_sift_m_s') if type(plan.get('windows')) is int and plan['windows'] > 0
+                    and finite_number(plan.get('captured_at')) else None)
+        source = plan.get('source')
+        source = source if source in ('prior', 'prior_or_vo', 'native_sift') else None
+        if source == 'native_sift' and (observed is None or plan.get('veto')):
+            source = None
+        veto = plan.get('veto')
+        route['recorded_playback'] = dict(prior_m_s=speed('prior_m_s'), planning_m_s=speed('planning_m_s'),
+            observed_m_s=observed, source=source, speed_note=_SPEED_VETO.get(veto) if isinstance(veto, str) else None,
+            counts=counts.get(rid, {'stopped': 0, 'smooth': 0}) if isinstance(actions, list) else None,
+            w_overlap=_confirmed_w_overlap(by_route.get(rid, ()), route_items(auto.get('events')))
+                if isinstance(actions, list) and isinstance(auto.get('events'), list) else None,
+            stop_reason=reasons.get(rid), arrow_wait=(mapping(auto.get('altitude_resume_failure')).get('stage')
+                == 'waiting_fresh_arrow' or mapping(auto.get('altitude_resume')).get('reason') == 'waiting_fresh_arrow'))
+        if interrupted := _vertical_interruption(by_route.get(rid, ())):
+            route['recorded_playback']['interruption'] = interrupted
 
 
 class ViewerData:
@@ -1056,9 +1309,18 @@ class ViewerData:
                 'height': info['height'], 'path': str(out_path)}
 
     def _fresh_route_draft(self, mid, route, name):
-        from src.map.patrol_routes import parse_route_document
-        points = [{**point, 'id': f'wp-{uuid4().hex}'} for point in route['waypoints']]
-        return parse_route_document({'id': f'custom-{uuid4().hex}', 'name': str(name)[:160],
+        from src.map.patrol_routes import is_recorded_path, parse_route_document
+        recorded = bool(route.get('input_track')) or is_recorded_path(route.get('route_id') or route.get('id') or '', route.get('follow_mode'))
+        points = []
+        for point in route['waypoints']:
+            source_id = point.get('id') or point.get('point_id') or point.get('waypoint_id')
+            # 航点 ID 只在所属航线内唯一。录制首样本 w1 的身份不能在复制时丢失。
+            pid = source_id if recorded and source_id else f'wp-{uuid4().hex}'
+            points.append({**point, 'id': pid})
+        return parse_route_document({'id': f'{"r" if recorded else "custom"}-{uuid4().hex}', 'name': str(name)[:160],
+                                     **({'follow_mode': 'recorded_path'} if recorded else {}),
+                                     **({key: deepcopy(route[key]) for key in ('input_track', 'actions_version', 'recorded_edit', 'recorded_vertical')
+                                         if key in route}),
                                      'waypoints': points}, mid, self.maps[mid])
 
     def generate_route_previews(self, mid, scope='pending', units_per_meter=None):
@@ -1296,20 +1558,19 @@ class ViewerData:
                           pulse_count=report.get('pulse_count', len(report.get('pulses', []))))
             result.update(read_planned_routes(report, store_routes, mid))
             result.update(annotate_route_execution(result.get('planned_routes', []), report, mid))
+            annotate_recorded_playback(result['planned_routes'], report)
+            if follow := recorded_follow_history(report, mid):
+                result['recorded_follow'] = follow
             result['routes_completed'] = report.get('routes_completed', [])
             result['current_route'] = report.get('current_route')
 
             trajectory = report.get('trajectory', [])
             if trajectory:
-                parsed_traj = []
-                for p in trajectory:
-                    if (isinstance(p, dict) and not _is_preflight_trajectory_record(p)
-                            and xy(p) and p.get('kind') in ('verified', 'estimated')):
-                        pt_copy = dict(p)
-                        if 'segment_id' not in pt_copy:
-                            pt_copy['segment_id'] = 0
-                        parsed_traj.append(pt_copy)
-                result['trajectory'] = parsed_traj
+                from skibo.live_trajectory import single_route
+                result['trajectory'] = display_trajectory(
+                    [dict(row, seq=index) if isinstance(row, dict) else row
+                     for index, row in enumerate(trajectory, 1)], mid,
+                    run_id=path.parent.name, route_id=single_route(report))
             else:
                 # Old reports: explicit verified endpoint observations only; never derive positions from pulses.
                 segment = 0
@@ -1371,7 +1632,24 @@ class ViewerData:
         result['report_coverage'] = ({'radius_units': report_radius,
                                       'radius_m': report_radius / result['units_per_meter']}
                                      if finite_number(report_radius) and report_radius > 0 else None)
-        result['tp_profiles'] = self._read_json(self.root / 'special_kibo_outputs/tp_observations.json', {})
+        from skibo.live_trajectory import PROJECTION, trajectory_sweep
+        result['projection_version'] = PROJECTION
+        result['trajectory_sweep'] = trajectory_sweep(selected[1], result['trajectory']) if selected else None
+        result['tp_profiles'] = deepcopy(self._read_json(self.root / 'special_kibo_outputs/tp_observations.json', {}))
+        from src.map.tp_baseline import SAMPLES, VERSION
+        profiles = result['tp_profiles']
+        if not isinstance(profiles, dict) or profiles.get('schema_version', 1) != 1:
+            profiles = result['tp_profiles'] = {}
+        invalidations = profiles.get('baseline_invalidations', {})
+        for map_id, entries in SAMPLES.items():
+            for identity, sample in entries.items():
+                if invalidations.get(map_id, {}).get(identity) == VERSION:
+                    continue
+                teleporters = profiles.setdefault('maps', {}).setdefault(map_id, dict(map_id=map_id)).setdefault('teleporters', {})
+                if identity not in teleporters:
+                    teleporters[identity] = dict(tp_id=identity, tp_xy=[float(v) for v in identity.split(',')],
+                        samples=[deepcopy(sample)], session_count=1, consistent=False, verification_required=True,
+                        reuse_policy='historical prior; current minimap evidence required')
         if selected:
             report = selected[1]
             result['tp_observations'] = report.get('tp_observations', [])

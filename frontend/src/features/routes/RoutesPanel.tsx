@@ -1,25 +1,18 @@
-import { ApiError } from '@/lib/api'
-import { RouteProblems } from './RouteProblems'
-import { numericKey, type NumericField } from '@/lib/numeric-edit'
-import { departureAltitudeWarnings } from '@/lib/route-departure'
-import { hasDialog, confirmAction } from '@/lib/dialogs'
-import { MapReadinessPanel } from '@/components/shell/MapReadinessPanel'
-import { useMapReadiness } from '@/lib/queries'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import {
-  Download,
-  Ellipsis,
-  Footprints,
-  LocateFixed,
-  ListChecks,
-  Plane,
-  Plus,
-  RotateCcw,
-  Save,
-  Trash2,
-  Upload,
-} from 'lucide-react'
+import { Copy, Download, Ellipsis, Footprints, ListChecks, LocateFixed, Plane, Plus, RotateCcw, Save, Trash2, Upload, Video } from 'lucide-react'
+import { ApiError } from '@/lib/api'
+import { hasDialog, confirmAction } from '@/lib/dialogs'
+import { departureAltitudeWarnings, isRecordedRoute } from '@/lib/route-departure'
+import { isTaskActive } from '@/lib/patrol-state'
+import { numericKey, type NumericField } from '@/lib/numeric-edit'
+import { checkPlayback, useGeometry, useHealth, useMapReadiness, useRecordedEdit, useRecordedFollowPending, useRecordedVerticalPending, useRouteImport, useRoutes, useRouteWrite, useRouteCheck } from '@/lib/queries'
+import type { RouteDocument, Route } from '@/lib/types'
+import { confirmRouteLeave, copyRoute, newId, numericProblems, useRouteDraft, type MapTool } from '@/stores/routeDraft'
+import { deleteRecordedPoints, routeDocumentVersion, sameRecordedVertical } from '@/lib/recorded-edit'
+import { useUi } from '@/stores/ui'
+import { useEngine } from '@/stores/engine'
 import { Panel, Section } from '@/components/shell/Panel'
+import { MapReadinessPanel } from '@/components/shell/MapReadinessPanel'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
@@ -27,634 +20,240 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Segmented } from '@/components/ui/segmented'
 import { WaypointTimeline } from './WaypointTimeline'
 import { WaypointProperties } from './WaypointProperties'
-import { mapController } from '@/features/map/controller'
-import { useGeometry, useHealth, useRouteImport, useRoutes, useRouteWrite, useRouteCheck } from '@/lib/queries'
-import type { RouteDocument, Route } from '@/lib/types'
-import { confirmRouteLeave, newId, numericProblems, useRouteDraft, type MapTool } from '@/stores/routeDraft'
-import { useUi } from '@/stores/ui'
 import { WaypointTools } from './WaypointTools'
+import { RouteProblems } from './RouteProblems'
 import { RouteSources } from './RouteSources'
+import { RecordingPanel } from './RecordingPanel'
+import { RecordedTrackEditor } from './RecordedTrackEditor'
+import { RecordedRouteBadge, routeLibraryOption } from './RecordedRouteBadge'
+import { mapController } from '@/features/map/controller'
 
-/** 起飞点升降提醒最多列出的可点击航点号；其余只计数。 */
-const DEPARTURE_WARNING_LINKS = 8
-
+/** 两个编辑工作台共享地图；采集引导只由＋打开，不占用普通线路草稿。 */
 export function RoutesPanel() {
-  const mid = useUi((s) => s.mapId)
-  const mapContext = useMapReadiness(mid)
-  const routes = useRoutes(mid)
-  const health = useHealth()
-  const geometry = useGeometry(mid)
-  const write = useRouteWrite(mid)
-  const importer = useRouteImport(mid)
-  const inspection = useRouteCheck(mid)
-  const draft = useRouteDraft()
+  const mid = useUi(s => s.mapId), routeMode = useUi(s => s.routeMode), guide = useUi(s => s.recordingGuide)
+  const preferencesReady = useUi(s => s.preferencesReady), modeTouched = useUi(s => s.routeModeTouched)
+  const lastRoute = useUi(s => s.lastRoutes[mid]?.route_id)
+  const mapContext = useMapReadiness(mid), routes = useRoutes(mid), health = useHealth(), geometry = useGeometry(mid)
+  const write = useRouteWrite(mid), importer = useRouteImport(mid), inspection = useRouteCheck(mid), recordedEdit = useRecordedEdit(mid)
+  const draft = useRouteDraft(), route = draft.route
+  const taskLocked = useEngine(s => isTaskActive(s.snapshot) || s.snapshot.recording_active === true)
   const file = useRef<HTMLInputElement>(null)
-  const [message, setMessage] = useState('')
-  const [moreOpen, setMoreOpen] = useState(false)
-  const library = useMemo(() => routes.data?.route_store?.routes ?? [], [routes.data])
-  const inputProblems = numericProblems(draft.numericEdits)
-  const route = draft.route
-  // 起飞点升降提醒：不阻止保存，但只要草稿里还有就一直红字显示。
-  const departureWarnings = useMemo(() => departureAltitudeWarnings(route?.waypoints ?? []), [route])
-  const point = route?.waypoints.find((p) => p.id === draft.selected)
-  const busy = write.isPending || importer.isPending || inspection.isPending || draft.saving
-  const fingerprint = useMemo(() => JSON.stringify(route), [route])
-  const saveError =
-    write.variables?.action === 'save' && JSON.stringify(write.variables.route) !== fingerprint ? null : write.error
-  const checkError =
-    inspection.variables && JSON.stringify(inspection.variables) !== fingerprint ? null : inspection.error
-  const error = saveError ?? importer.error ?? checkError ?? routes.error
-  const validation =
-    draft.validation?.mapId === mid && draft.validation.revision === geometry.data?.revision ? draft.validation : null
+  const [message, setMessage] = useState(''), [moreOpen, setMoreOpen] = useState(false), [newOpen, setNewOpen] = useState(false)
+  const [legacyPointEditor, setLegacyPointEditor] = useState(false)
+  const allLibrary = useMemo(() => routes.data?.route_store?.routes ?? [], [routes.data])
+  const library = useMemo(() => allLibrary.filter(r => isRecordedRoute(r) === (routeMode === 'record')), [allLibrary, routeMode])
+  const readonly = health.data?.readonly !== false || routes.data?.readonly !== false
+  const followPending = useRecordedFollowPending()
+  const verticalPending = useRecordedVerticalPending()
+  const pending = write.isPending || importer.isPending || inspection.isPending || recordedEdit.isPending || draft.saving
+  const busy = pending || taskLocked || followPending || verticalPending
+  const inputProblems = numericProblems(draft.numericEdits, route)
+  const recorded = !!route && isRecordedRoute(route), point = route?.waypoints.find(p => p.id === draft.selected)
+  const departureWarnings = useMemo(() => route?.input_track ? [] : departureAltitudeWarnings(route?.waypoints ?? [], route ?? undefined), [route])
+  const fingerprint = JSON.stringify(route)
+  const validation = draft.validation?.mapId === mid && draft.validation.revision === geometry.data?.revision ? draft.validation : null
+  const error = (write.variables?.action === 'save' && JSON.stringify(write.variables.route) !== fingerprint ? null : write.error) ?? importer.error ?? recordedEdit.error ?? routes.error
+
+  useEffect(() => {
+    const current = useRouteDraft.getState()
+    if (!preferencesReady || current.saving || taskLocked || useUi.getState().recordingGuide) return
+    // 最近实际执行可能在录制库；仅首次恢复，用户手动选过工作台或有脏草稿时不抢占。
+    const recent = allLibrary.find(r => r.id === lastRoute)
+    const recentMode = recent && (isRecordedRoute(recent) ? 'record' : 'edit')
+    if (recent && !modeTouched && !current.anyDirty()) {
+      if (routeMode !== recentMode) { useUi.getState().setRouteMode(recentMode!, true); return }
+      if (current.route?.id !== recent.id) { current.install(recent); return }
+    }
+    if (current.route || current.workspace !== routeMode) return
+    const initial = library.find(r => r.id === lastRoute) ?? library.find(r => r.id === routes.data?.route_store?.active_route_id) ?? library[0]
+    if (initial) current.install(initial)
+  }, [library, allLibrary, lastRoute, routes.data, routeMode, draft.saving, preferencesReady, modeTouched, taskLocked])
+  useEffect(() => {
+    if (route && !guide) return mapController.onReady(() => mapController.fitPoints(route.waypoints.map(p => [p.x, p.y])))
+    // 拖点和数字编辑不抢走视口。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [route?.id, routeMode, guide])
+  useEffect(() => {
+    const keydown = (event: KeyboardEvent) => {
+      const state = useRouteDraft.getState(), ui = useUi.getState(), snapshot = useEngine.getState().snapshot
+      if (ui.page !== 'routes' || ui.recordingGuide || event.defaultPrevented || hasDialog() || state.saving || isTaskActive(snapshot) || snapshot.recording_active) return
+      const target = event.target as HTMLElement
+      if (target?.isContentEditable || target?.closest('input, textarea, select')) return
+      if (event.key === 'Delete' && state.mapEditing && !state.route?.input_track) { event.preventDefault(); state.removeSelected() }
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.isComposing) {
+        const key = event.key.toLowerCase()
+        if (key === 'z' || (key === 'y' && !event.shiftKey)) { event.preventDefault(); if (event.shiftKey || key === 'y') state.redo(); else state.undo() }
+      }
+    }
+    window.addEventListener('keydown', keydown)
+    return () => window.removeEventListener('keydown', keydown)
+  }, [])
+
   const validate = async (current: Route) => {
     draft.clearValidation()
-    const fingerprint = JSON.stringify(current)
     const result = await inspection.mutateAsync(current)
-    if (!draft.setValidation({ mapId: mid, revision: result.map_revision, fingerprint, issues: result.issues }))
-      throw new Error('航线已变化，本次检查结果已过期。')
+    if (!draft.setValidation({ mapId: mid, revision: result.map_revision, fingerprint: JSON.stringify(current), issues: result.issues })) throw new Error('草稿已变化，请重新检查。')
     return result.valid
   }
   const inspect = async () => {
     if (busy || !draft.commitNumeric()) return
     const current = useRouteDraft.getState().route
     if (!current) return
-    draft.setSaving(true)
-    setMessage('')
+    draft.setSaving(true); setMessage('')
     try {
-      await validate(current)
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : '检查未完成，请重试。')
-    } finally {
-      draft.setSaving(false)
-    }
+      if (await validate(current) && current.input_track) {
+        const result = await checkPlayback(mid, current, new AbortController().signal)
+        const mode = result.mode === 'derived_feedback' ? '旧版编辑后跟线' : '原始按键回放'
+        setMessage(`${mode}：${result.valid ? '检查通过，尚未验证现场通行。' : result.issues.join('；')}「按路线跟飞」会在启动时另行检查。`)
+      }
+    } catch (error) { setMessage(error instanceof Error ? error.message : '检查未完成。') }
+    finally { draft.setSaving(false) }
   }
-  const visibleMessage =
-    message ||
-    (validation
-      ? validation.issues.length
-        ? '检查发现首个阻断问题；修正后可继续检查，尚未保存。'
-        : '几何与动作校验通过；未验证实际通行，也未保存。'
-      : '')
   const locateProblem = (id: string, field?: string) => {
-    const point = useRouteDraft.getState().route?.waypoints.find((item) => item.id === id)
-    if (!point) return
-    draft.select(id)
-    if (Number.isFinite(point.x) && Number.isFinite(point.y)) mapController.flyTo(point.x, point.y)
-    // 选中后属性区要等下一次渲染才展开；最多等几帧，找到目标输入框再聚焦。
-    const focusField = (frames: number) => {
-      const candidates = [...document.querySelectorAll<HTMLInputElement>('input[data-waypoint-input]')]
-      const input = candidates.find(
-        (item) =>
-          item.dataset.waypointInput ===
-          numericKey(
-            id,
-            field && ['x', 'y', 'altitude_seconds', 'landing_seconds'].includes(field) ? (field as NumericField) : 'x',
-          ),
-      )
-      if (input) input.focus({ preventScroll: true })
-      else if (frames > 0) window.requestAnimationFrame(() => focusField(frames - 1))
-    }
-    window.requestAnimationFrame(() => focusField(5))
+    const current = useRouteDraft.getState().route?.waypoints.find(p => p.id === id)
+    if (!current) return
+    draft.select(id); mapController.flyTo(current.x, current.y)
+    window.requestAnimationFrame(() => document.querySelector<HTMLInputElement>(`input[data-waypoint-input='${numericKey(id, field && ['x', 'y', 'altitude_seconds', 'landing_seconds'].includes(field) ? field as NumericField : 'x')}']`)?.focus({ preventScroll: true }))
   }
-
-  useEffect(() => {
-    if (!useRouteDraft.getState().route && !useRouteDraft.getState().saving) {
-      const initial = library.find((r) => r.id === routes.data?.route_store?.active_route_id) ?? library[0]
-      if (initial) useRouteDraft.getState().install(initial)
-    }
-  }, [library, routes.data, draft.saving])
-  useEffect(() => {
-    if (route) return mapController.onReady(() => mapController.fitPoints(route.waypoints.map((p) => [p.x, p.y])))
-    // 只在切换航线时聚焦；拖动航点不抢占视口。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [route?.id])
-  useEffect(() => {
-    const leave = (event: BeforeUnloadEvent) => {
-      if (useRouteDraft.getState().dirty || useRouteDraft.getState().saving) {
-        event.preventDefault()
-        event.returnValue = ''
-      }
-    }
-    const keydown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || hasDialog()) return
-      const target = event.target as HTMLElement
-      if (target?.isContentEditable || target?.closest('input, textarea, select')) return
-      if (event.key === 'Delete' && useRouteDraft.getState().mapEditing) {
-        event.preventDefault()
-        useRouteDraft.getState().removeSelected()
-      }
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.isComposing) {
-        const key = event.key.toLowerCase()
-        if (key === 'z' || (key === 'y' && !event.shiftKey)) {
-          event.preventDefault()
-          if (event.shiftKey || key === 'y') useRouteDraft.getState().redo()
-          else useRouteDraft.getState().undo()
-        }
-      }
-    }
-    window.addEventListener('beforeunload', leave)
-    window.addEventListener('keydown', keydown)
-    return () => {
-      window.removeEventListener('beforeunload', leave)
-      window.removeEventListener('keydown', keydown)
-    }
-  }, [])
   const choose = async (id: string) => {
-    const target = library.find((r) => r.id === id)
-    if (target && (await confirmRouteLeave())) draft.install(target)
+    if (busy) return
+    const target = library.find(r => r.id === id)
+    if (target && await confirmRouteLeave()) { useUi.setState({ routeModeTouched: true }); draft.install(target); setMessage(''); setLegacyPointEditor(false) }
   }
-  const create = async (copy = false) => {
-    const original = route
+  const create = async (kind: 'flight' | 'ground' | 'copy') => {
+    if (busy) return
+    const original = useRouteDraft.getState().route
+    if (kind !== 'copy' && useUi.getState().routeMode !== 'edit') useUi.getState().setRouteMode('edit')
     if (!(await confirmRouteLeave())) return
-    draft.install(
-      {
-        id: newId('custom'),
-        name: copy && original ? `${original.name} · 副本` : '新建航线',
-        waypoints: copy && original ? original.waypoints.map((p) => ({ ...p, id: newId('wp') })) : [],
-      },
-      true,
-    )
-    if (!copy) draft.setAdding(true)
-    setMessage(copy ? '副本尚未保存。' : '点击地图添加航点，至少需要两个点。')
+    const next = kind === 'copy' && original ? { ...copyRoute(original), name: `${original.name} · 副本` } : { id: newId('custom'), name: kind === 'ground' ? '新建路线' : '新建航线', actions_version: 1 as const, waypoints: [] }
+    if (kind === 'copy' && !original) return
+    draft.install(next, true)
+    if (kind !== 'copy') { draft.setNewLegMode(kind === 'ground'); draft.setMapTool('edit') }
+    setNewOpen(false); setMessage(kind === 'copy' ? '副本尚未保存。' : '点击空白追加点，点击线段插点，直接拖动点调整。')
   }
   const run = async (operation: Parameters<typeof write.mutateAsync>[0]) => {
+    if (busy || readonly) return
     if (operation.action === 'save') {
       if (!draft.commitNumeric()) return
       const current = useRouteDraft.getState().route
       if (!current) return
       operation = { ...operation, route: current }
     }
-    const currentId = useRouteDraft.getState().route?.id
-    if (operation.action === 'reset' || operation.action === 'delete') {
-      if (!(await confirmAction('确认执行？当前草稿修改将被丢弃，原始运行记录不会被改写。'))) return
-    }
-    draft.setSaving(true)
+    if ((operation.action === 'reset' || operation.action === 'delete') && !(await confirmAction('确认执行？当前工作台草稿将被替换，原始运行记录保留。'))) return
+    const currentId = useRouteDraft.getState().route?.id, knownIds = new Set(allLibrary.map(r => r.id))
+    draft.setSaving(true); setMessage('')
     try {
-      if (operation.action === 'save' && !(await validate(operation.route))) {
-        setMessage('')
-        return
-      }
+      if (operation.action === 'save' && !(await validate(operation.route))) return
       const result = await write.mutateAsync(operation)
-      if (result.readonly) {
-        setMessage('演示模式：未写盘，草稿仍未保存。')
-        return
+      if (result.readonly) { setMessage('只读会话：未保存，草稿仍保留。'); return }
+      const saved = operation.action === 'save'
+        ? result.route_store?.routes.find(r => r.id === operation.route.id)
+        : result.route_store?.routes.find(r => r.id === result.route_id) ?? result.route_store?.routes.find(r => r.id === currentId) ?? result.route_store?.routes.find(r => !knownIds.has(r.id)) ?? result.route_store?.routes.find(r => isRecordedRoute(r) === (routeMode === 'record'))
+      if (operation.action === 'save' && (result.ok !== true || !saved || (operation.route.input_track && !saved.input_track) ||
+          !sameRecordedVertical(operation.route.recorded_vertical, saved.recorded_vertical))) {
+        setMessage('后端未确认保存当前线路，草稿仍保留。'); return
       }
-      const saved = result.route_store?.routes.find((r) => r.id === currentId) ?? result.route_store?.routes[0]
       if (saved) {
         const selected = useRouteDraft.getState().selected
         draft.install(saved)
-        if (operation.action === 'save' && saved.waypoints.some((point) => point.id === selected))
-          draft.select(selected)
+        if (operation.action === 'save' && saved.waypoints.some(p => p.id === selected)) draft.select(selected)
       } else draft.clear()
-      setMessage(
-        operation.action === 'save'
-          ? departureAltitudeWarnings(operation.route.waypoints).length
-            ? '航线已保存，但起飞点升降未填写，见下方红字。'
-            : '航线已保存。'
-          : '航线库已更新。',
-      )
+      setMessage(operation.action === 'save' ? (saved?.input_track ? '录制路线已保存。可在巡航页勾选此航线并切换到「按路线跟飞」。' : '线路已保存。') : '线路库已更新。'); setMoreOpen(false)
     } catch (error) {
-      if (error instanceof ApiError && error.issues.length && operation.action === 'save')
-        draft.setValidation({
-          mapId: mid,
-          revision: geometry.data?.revision ?? '',
-          fingerprint: JSON.stringify(operation.route),
-          issues: error.issues,
-        })
-      /* mutation错误显示在面板，不清除草稿。 */
-    } finally {
-      draft.setSaving(false)
-    }
+      if (error instanceof ApiError && error.issues.length && operation.action === 'save') draft.setValidation({ mapId: mid, revision: geometry.data?.revision ?? '', fingerprint: JSON.stringify(operation.route), issues: error.issues })
+      else setMessage(error instanceof Error ? error.message : '操作失败，草稿已保留。')
+    } finally { draft.setSaving(false) }
   }
-  const importFile = async (selected: File | undefined) => {
-    if (!selected || useRouteDraft.getState().saving) return
-    draft.setSaving(true)
-    setMessage('')
+  const importFile = async (selected?: File) => {
+    if (!selected || busy) return
+    draft.setSaving(true); setMessage('')
     try {
-      if (selected.size > 512 * 1024) throw new Error('路线 JSON 不能超过 512 KiB。')
+      if (selected.size > 4 * 1024 * 1024) throw new Error('线路 JSON 不能超过 4 MiB。')
       const result = await importer.mutateAsync(JSON.parse(await selected.text()))
       draft.setSaving(false)
+      const mode = isRecordedRoute(result.route) ? 'record' : 'edit'
+      if (mode !== useUi.getState().routeMode) useUi.getState().setRouteMode(mode)
       if (!(await confirmRouteLeave(false))) return
-      draft.install(result.route, true)
-      setMessage('已导入并校验草稿，尚未保存。')
-      setMoreOpen(false)
-    } catch (error) {
-      setMessage(`导入失败，原草稿已保留：${error instanceof Error ? error.message : '未知错误'}`)
-    } finally {
-      draft.setSaving(false)
-      if (file.current) file.current.value = ''
-    }
+      draft.install(result.route, true); setMessage('已导入草稿，尚未保存。'); setMoreOpen(false)
+    } catch (error) { setMessage(`导入失败，草稿已保留：${error instanceof Error ? error.message : '未知错误'}`) }
+    finally { draft.setSaving(false); if (file.current) file.current.value = '' }
   }
   const exportFile = async () => {
-    if (draft.saving || !draft.commitNumeric()) return
-    const route = useRouteDraft.getState().route
-    if (!route) return
+    if (busy || !draft.commitNumeric()) return
+    const current = useRouteDraft.getState().route
+    if (!current) return
     draft.setSaving(true)
+    const isDraft = useRouteDraft.getState().dirty
     try {
-      const checked = await importer.mutateAsync({ schema_version: 1, map_id: mid, route })
-      const document: RouteDocument = { schema_version: 1, map_id: mid, route: checked.route }
-      const url = URL.createObjectURL(new Blob([JSON.stringify(document, null, 2)], { type: 'application/json' }))
-      const anchor = window.document.createElement('a')
-      anchor.href = url
-      anchor.download = `patrol-route-${route.id}.json`
-      anchor.click()
-      setTimeout(() => URL.revokeObjectURL(url), 1000)
-      setMessage('航线已校验并导出，草稿未改写。')
-    } catch (error) {
-      setMessage(`导出失败，草稿已保留：${error instanceof Error ? error.message : '未知错误'}`)
-    } finally {
-      draft.setSaving(false)
-    }
+      const version = routeDocumentVersion(current)
+      const checked = await importer.mutateAsync({ schema_version: version, map_id: mid, route: current })
+      if (!sameRecordedVertical(current.recorded_vertical, checked.route.recorded_vertical)) throw new Error('后端未确认升降编辑，未导出。')
+      const doc: RouteDocument = { schema_version: version, map_id: mid, route: checked.route }
+      const url = URL.createObjectURL(new Blob([JSON.stringify(doc, null, current.input_track ? undefined : 2)], { type: 'application/json' }))
+      const anchor = document.createElement('a'); anchor.href = url; anchor.download = `patrol-route-${current.id}.json`; anchor.click()
+      setTimeout(() => URL.revokeObjectURL(url), 1000); setMessage(isDraft ? '当前草稿已校验并导出，未写入航线库。' : '已保存线路已校验并导出。')
+    } catch (error) { setMessage(`导出失败：${error instanceof Error ? error.message : '未知错误'}`) }
+    finally { draft.setSaving(false) }
   }
-  const reorder = (from: number, to: number) =>
-    draft.edit((r) => {
-      if (to < 0 || to >= r.waypoints.length || from === to) return
-      const [p] = r.waypoints.splice(from, 1)
-      r.waypoints.splice(to, 0, p)
-    })
-  const tool: MapTool = !draft.mapEditing ? 'browse' : draft.adding ? 'add' : draft.inserting ? 'insert' : 'drag'
-  const selectedIndex = route?.waypoints.findIndex((item) => item.id === draft.selected) ?? -1
-  const tools = [
-    { value: 'browse', label: '浏览', hint: '浏览/选点，不拖动航点或点击加点。' },
-    { value: 'drag', label: '拖点', hint: '在地图上拖动航点；Delete删除当前点，Ctrl+Z撤销。' },
-    { value: 'add', label: '加点', hint: '点击地图向航线末尾追加航点。' },
-    {
-      value: 'insert',
-      label: '插点',
-      hint: '在线段附近出现＋后点击，在航段内部插入。',
-      disabled: !route || route.waypoints.length < 2,
-    },
-  ]
-  if (!mapContext.ready)
-    return (
-      <MapReadinessPanel title="航线" context={mapContext}>
-        {draft.dirty && <p className="mt-3 text-xs text-warning">未保存草稿仍保留；恢复目录后可以继续编辑。</p>}
-      </MapReadinessPanel>
-    )
-
-  return (
-    <div data-route-workbench className="h-full">
-      <Panel
-        title="航线"
-        subtitle={draft.dirty ? '草稿 · 未保存' : '航线库'}
-        scrollBody={false}
-        headerClassName="px-4 pt-3 pb-2"
-        footerClassName="p-0"
-        actions={
-          <Popover open={moreOpen} onOpenChange={setMoreOpen}>
-            <PopoverTrigger asChild>
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                aria-label="航线更多操作"
-                title="航线设置、来源与管理"
-                disabled={busy}
-              >
-                <Ellipsis />
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent
-              aria-label="航线管理"
-              onInteractOutside={(event) => {
-                if (hasDialog()) event.preventDefault()
-              }}
-              className="max-h-[75vh] w-[360px] overflow-y-auto p-4"
-            >
-              <h2 className="mb-3 text-sm font-semibold">航线管理</h2>
-              <fieldset disabled={busy}>
-                <label className="text-xs text-muted-foreground">
-                  航线名称
-                  <Input
-                    aria-label="航线名称"
-                    className="mt-1.5"
-                    maxLength={160}
-                    value={route?.name ?? ''}
-                    disabled={!route}
-                    onFocus={() => draft.beginEdit('route:name')}
-                    onBlur={() => draft.endEdit('route:name')}
-                    onChange={(event) =>
-                      draft.edit((current) => {
-                        current.name = event.target.value
-                      }, 'route:name')
-                    }
-                  />
-                </label>
-                {route && (
-                  <p className="mt-2 truncate font-mono text-[10px] text-muted-foreground" title={route.id}>
-                    ID：{route.id}
-                  </p>
-                )}
-                <div className="mt-3 grid grid-cols-2 gap-2">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={!route || route.waypoints.length < 2}
-                    onClick={() => {
-                      draft.setAllLegs(false)
-                      setMoreOpen(false)
-                    }}
-                  >
-                    <Plane />
-                    整条飞行
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={!route || route.waypoints.length < 2}
-                    onClick={() => {
-                      draft.setAllLegs(true)
-                      setMoreOpen(false)
-                    }}
-                  >
-                    <Footprints />
-                    整条陆行
-                  </Button>
-                </div>
-                <p className="mt-2 text-[11px] text-muted-foreground">只改移动方式，不改坐标/升降/必达，支持撤销。</p>
-                <RouteSources key={mid} mid={mid} onAdopt={() => setMoreOpen(false)} />
-                <Section title="导入导出" className="border-t pt-3">
-                  <div className="flex flex-wrap gap-2">
-                    <Button size="sm" variant="outline" onClick={() => file.current?.click()}>
-                      <Upload />
-                      导入
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={!route || route.waypoints.length < 2 || inputProblems.length > 0}
-                      onClick={() => void exportFile()}
-                    >
-                      <Download />
-                      导出
-                    </Button>
-                    <input
-                      ref={file}
-                      type="file"
-                      accept=".json,application/json"
-                      aria-label="导入航线 JSON"
-                      className="hidden"
-                      onChange={(event) => void importFile(event.target.files?.[0])}
-                    />
-                  </div>
-                </Section>
-                <Section title="清空与重置" className="border-t pt-3">
-                  <div className="flex flex-wrap gap-2">
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={!route?.waypoints.length}
-                      onClick={async () => {
-                        if (await confirmAction('清空当前草稿的全部航点？可撤销，保存前不影响航线库。')) {
-                          draft.clearPoints()
-                          setMoreOpen(false)
-                        }
-                      }}
-                    >
-                      清空航点
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={!route?.is_default}
-                      onClick={() => route && void run({ action: 'reset', rid: route.id })}
-                    >
-                      重置本条
-                    </Button>
-                    <Button size="sm" variant="ghost" onClick={() => void run({ action: 'reset', rid: null })}>
-                      <RotateCcw />
-                      恢复出厂
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="text-destructive"
-                      disabled={!route || route.is_default || !library.some((item) => item.id === route.id)}
-                      onClick={() => route && void run({ action: 'delete', rid: route.id })}
-                    >
-                      删除航线
-                    </Button>
-                  </div>
-                </Section>
-              </fieldset>
-            </PopoverContent>
-          </Popover>
-        }
-        footer={
-          <fieldset disabled={busy} data-route-edit-dock data-map-tool={tool} className="space-y-2 px-4 py-3">
-            <div className="flex items-center gap-2">
-              <Segmented
-                aria-label="地图工具"
-                className="min-w-0 flex-1 gap-0.5 p-0.5 [&_button]:h-7 [&_button]:px-2 [&_button]:text-xs"
-                value={tool}
-                onValueChange={(value) => draft.setMapTool(value as MapTool)}
-                options={tools.map((item) => ({ ...item, disabled: !route || item.disabled }))}
-              />
-              <WaypointTools key={mid} geometry={geometry.data} disabled={busy} />
-            </div>
-            <div
-              role="group"
-              aria-label="当前航点操作"
-              data-selected-waypoint={point?.id ?? ''}
-              data-selected-index={selectedIndex + 1}
-              className="flex min-w-0 items-center gap-1"
-            >
-              <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={point?.name}>
-                {point ? (
-                  <>
-                    已选 <span className="font-mono text-primary">{selectedIndex + 1}</span> ·{' '}
-                    {point.name || '未命名航点'}
-                  </>
-                ) : (
-                  '未选择航点'
-                )}
-              </span>
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                aria-label="定位选中航点"
-                disabled={!point}
-                onClick={() => {
-                  if (point) {
-                    draft.select(point.id)
-                    mapController.flyTo(point.x, point.y)
-                  }
-                }}
-              >
-                <LocateFixed />
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                className="h-7 px-2 text-xs text-destructive"
-                aria-label="删除选中航点"
-                disabled={!point}
-                onClick={draft.removeSelected}
-              >
-                <Trash2 />
-                删除
-              </Button>
-            </div>
-            <div className="flex items-center gap-3 border-t pt-2">
-              <p className="min-w-0 flex-1 text-[11px] text-muted-foreground">
-                {route?.waypoints.length ?? 0} 个航点 ·{' '}
-                {inputProblems.length
-                  ? '输入待修正'
-                  : health.data?.readonly
-                    ? '演示模式不写盘'
-                    : draft.dirty
-                      ? '未保存'
-                      : '已保存'}
-              </p>
-              <Button
-                size="sm"
-                disabled={busy || !route || route.waypoints.length < 2 || !draft.dirty || inputProblems.length > 0}
-                onClick={() => route && void run({ action: 'save', route })}
-              >
-                <Save />
-                保存航线
-              </Button>
-            </div>
-          </fieldset>
-        }
-      >
-        {(error || visibleMessage || departureWarnings.length > 0) && (
-          <div className="max-h-28 shrink-0 overflow-y-auto px-4 pb-2">
-            {error && (
-              <p role="alert" className="text-xs text-destructive">
-                {error.message}
-              </p>
-            )}
-            {departureWarnings.length === 1 && (
-              <p role="alert" data-route-warning="departure_altitude" className="text-xs text-destructive">
-                <button
-                  type="button"
-                  className="text-left underline-offset-2 hover:underline"
-                  onClick={() => locateProblem(departureWarnings[0].pointId, 'altitude_seconds')}
-                >
-                  {departureWarnings[0].message}
-                </button>
-              </p>
-            )}
-            {departureWarnings.length > 1 && (
-              // 多个起飞点合并成一行：逐条整句会把提示区撑出第二个滚动条（30点合成航线有10条）。
-              <p role="alert" data-route-warning="departure_altitude" className="text-xs text-destructive">
-                {departureWarnings.length} 个起飞点升降为 0，起飞后不爬升，请填写爬升秒数：航点
-                {departureWarnings.slice(0, DEPARTURE_WARNING_LINKS).map((warning) => (
-                  <button
-                    key={warning.pointId}
-                    type="button"
-                    title={warning.message}
-                    aria-label={`定位航点 ${warning.index + 1} 的升降`}
-                    className="ml-1 underline underline-offset-2"
-                    onClick={() => locateProblem(warning.pointId, 'altitude_seconds')}
-                  >
-                    {warning.index + 1}
-                  </button>
-                ))}
-                {departureWarnings.length > DEPARTURE_WARNING_LINKS &&
-                  ` 等（另 ${departureWarnings.length - DEPARTURE_WARNING_LINKS} 个）`}
-              </p>
-            )}
-            {visibleMessage && (
-              <p role="status" className="text-xs text-primary">
-                {visibleMessage}
-              </p>
-            )}
-          </div>
-        )}
-        <fieldset disabled={busy} className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <div className="flex shrink-0 items-center gap-2 px-4 pb-2">
-            <Select
-              aria-label="航线库"
-              className="min-w-0 flex-1"
-              value={route?.id ?? ''}
-              onValueChange={choose}
-              disabled={busy}
-              options={[
-                ...library.map((item) => ({ value: item.id, label: item.name || item.id })),
-                ...(route && !library.some((item) => item.id === route.id)
-                  ? [{ value: route.id, label: `${route.name}（草稿）` }]
-                  : []),
-              ]}
-            />
-            <Button size="sm" variant="outline" className="px-2" onClick={() => create()}>
-              <Plus />
-              新建
-            </Button>
-            <Button size="sm" variant="ghost" className="px-2" disabled={!route} onClick={() => create(true)}>
-              复制
-            </Button>
-          </div>
-          <div className="flex shrink-0 items-center justify-between border-t px-4 py-1.5">
-            <RouteProblems route={route} issues={validation?.issues ?? []} locate={locateProblem} />
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              className={validation && !validation.issues.length ? 'size-7 text-primary' : 'size-7'}
-              aria-label="检查航线"
-              title="检查几何边界与动作字段，不代表实际地形可通行"
-              disabled={busy || !route || inputProblems.length > 0}
-              onClick={() => void inspect()}
-            >
-              <ListChecks />
-            </Button>
-            <h2 className="text-xs text-muted-foreground">
-              航点与移动方式 <span className="ml-1 font-mono">{route?.waypoints.length ?? 0}</span>
-            </h2>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="h-7 px-2 text-xs"
-              disabled={!draft.history.length && !Object.keys(draft.numericEdits).length}
-              onClick={draft.undo}
-            >
-              撤销
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="h-7 px-2 text-xs"
-              disabled={!draft.future.length || Object.keys(draft.numericEdits).length > 0}
-              onClick={draft.redo}
-            >
-              重做
-            </Button>
-          </div>
-          {route ? (
-            <WaypointTimeline
-              route={route}
-              selected={draft.selected}
-              selectionRevision={draft.selectionRevision}
-              select={(selected) => {
-                draft.select(selected.id)
-                mapController.flyTo(selected.x, selected.y)
-              }}
-              reorder={reorder}
-              insert={(before) => draft.insertBetween(before)}
-              mode={draft.setLegMode}
-              properties={(selected, index) => (
-                <WaypointProperties
-                  point={selected}
-                  index={index}
-                  change={(patch, groupKey) =>
-                    draft.edit((current) => {
-                      const target = current.waypoints.find((item) => item.id === selected.id)
-                      if (target) Object.assign(target, patch)
-                    }, groupKey)
-                  }
-                />
-              )}
-            />
-          ) : (
-            <p className="px-4 py-6 text-sm text-muted-foreground">尚无航线，可新建或从更多操作载入。</p>
-          )}
-          {route?.waypoints.length === 0 && (
-            <p className="shrink-0 px-4 py-3 text-xs text-muted-foreground">
-              点击下方加点工具后在地图追加，或从更多地图工具输入坐标。
-            </p>
-          )}
-        </fieldset>
-      </Panel>
-    </div>
-  )
+  const remove = async () => {
+    if (busy || !route || !point) return
+    if (!route.input_track) { draft.removeSelected(); return }
+    try { await recordedEdit.mutateAsync({ route, candidate: deleteRecordedPoints(route, [point.id], route.recorded_edit?.source_digest ?? '') }); setMessage('已删除选中点并派生跟线，可撤销。') }
+    catch (error) { setMessage(error instanceof Error ? error.message : '删点失败，原草稿已保留。') }
+  }
+  const reorder = (from: number, to: number) => draft.edit(r => {
+    if (to < 0 || to >= r.waypoints.length || from === to) return
+    const [p] = r.waypoints.splice(from, 1); r.waypoints.splice(to, 0, p)
+  })
+  const tool: MapTool = draft.mapEditing ? 'edit' : 'browse'
+  const selectedIndex = route?.waypoints.findIndex(p => p.id === draft.selected) ?? -1
+  const switches = <div className="flex shrink-0 justify-center border-b px-3 py-2" data-route-workspace-tabs><Segmented aria-label="线路工作台" className="mx-auto w-fit [&_button]:px-5" value={routeMode} onValueChange={value => { setMoreOpen(false); setNewOpen(false); useUi.getState().setRouteMode(value === 'record' ? 'record' : 'edit') }} options={[{ value: 'edit', label: '普通线路', disabled: busy }, { value: 'record', label: '手动录制', disabled: busy }]} /></div>
+  if (guide) return <div className="flex h-full flex-col">{switches}<div className="min-h-0 flex-1"><RecordingPanel key={mid} mid={mid} ready={mapContext.ready} modeSwitch={<Button size="sm" variant="ghost" disabled={pending} onClick={() => useUi.getState().setRecordingGuide(false)}>返回编辑</Button>} adopt={(recordedRoute, issues) => {
+    if (useRouteDraft.getState().workspace !== 'record') useUi.getState().setRouteMode('record')
+    draft.install(recordedRoute, true); setMessage(['已载入本次录制，尚未保存。', ...issues].join(' ')); useUi.getState().setRecordingGuide(false)
+  }} /></div></div>
+  if (!mapContext.ready) return <div className="flex h-full flex-col">{switches}<MapReadinessPanel title="线路" context={mapContext}>{draft.anyDirty() && <p className="mt-3 text-xs text-warning">两份编辑草稿保留，地图就绪后可继续。</p>}</MapReadinessPanel></div>
+  return <div data-route-workbench data-route-workspace={routeMode} className="flex h-full flex-col">
+    {switches}
+    <div className="min-h-0 flex-1"><Panel title={routeMode === 'record' ? '录制编辑' : '线路编辑'} subtitle={<div className="flex flex-wrap items-center gap-2"><span>{!route ? '选择或新建' : draft.dirty ? '草稿 · 未保存' : '已保存'}</span><RecordedRouteBadge route={route} /></div>} scrollBody={false} headerClassName="px-4 pt-3 pb-2" footerClassName="p-0" actions={<>
+      <Popover open={newOpen} onOpenChange={setNewOpen}><PopoverTrigger asChild><Button size="icon-sm" variant="outline" aria-label="新建线路" disabled={busy}><Plus /></Button></PopoverTrigger><PopoverContent aria-label="新建线路菜单" className="w-56 space-y-1 p-2">
+        <Button size="sm" variant="ghost" className="w-full justify-start" onClick={() => void create('flight')}><Plane />新建飞机航线</Button>
+        <Button size="sm" variant="ghost" className="w-full justify-start" onClick={() => void create('ground')}><Footprints />新建脚印路线</Button>
+        <Button size="sm" variant="ghost" className="w-full justify-start" onClick={() => { useUi.getState().setRouteMode('record'); useUi.getState().setRecordingGuide(true); setNewOpen(false) }}><Video />新建手动录制</Button>
+        <Button size="sm" variant="ghost" className="w-full justify-start" disabled={!route} onClick={() => void create('copy')}><Copy />复制当前线路</Button>
+      </PopoverContent></Popover>
+      <Popover open={moreOpen} onOpenChange={setMoreOpen}><PopoverTrigger asChild><Button size="icon-sm" variant="ghost" aria-label="线路更多操作" disabled={busy}><Ellipsis /></Button></PopoverTrigger><PopoverContent aria-label="线路管理" onInteractOutside={event => { if (hasDialog()) event.preventDefault() }} className="max-h-[75vh] w-[min(360px,calc(100vw-20px))] overflow-y-auto p-4">
+        <h2 className="mb-3 text-sm font-semibold">线路管理</h2><fieldset disabled={busy}>
+          <RouteSources key={mid} mid={mid} onAdopt={() => setMoreOpen(false)} />
+          <Section title="导入导出" className="border-t pt-3"><div className="flex gap-2"><Button size="sm" variant="outline" onClick={() => file.current?.click()}><Upload />导入</Button><Button size="sm" variant="outline" disabled={!route || route.waypoints.length < 2 || !!inputProblems.length} onClick={() => void exportFile()}><Download />导出</Button><input ref={file} type="file" accept=".json,application/json" aria-label="导入线路 JSON" className="hidden" onChange={event => void importFile(event.target.files?.[0])} /></div></Section>
+          <Section title="清除与重置" className="border-t pt-3"><div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="ghost" disabled={recorded || !route?.waypoints.length} onClick={async () => { if (await confirmAction('清空当前草稿航点？可撤销，保存前不影响线路库。')) { draft.clearPoints(); setMoreOpen(false) } }}>清空航点</Button>
+            <Button size="sm" variant="ghost" disabled={readonly || !route?.is_default} onClick={() => route && void run({ action: 'reset', rid: route.id })}>重置本条</Button>
+            <Button size="sm" variant="ghost" disabled={readonly} onClick={() => void run({ action: 'reset', rid: null })}><RotateCcw />恢复出厂</Button>
+            <Button size="sm" variant="ghost" className="text-destructive" disabled={readonly || !route || route.is_default || !allLibrary.some(r => r.id === route.id)} onClick={() => route && void run({ action: 'delete', rid: route.id })}>删除线路</Button>
+          </div></Section>
+        </fieldset></PopoverContent></Popover>
+    </>} footer={<fieldset disabled={busy} data-route-edit-dock data-map-tool={tool} className="space-y-2 px-4 py-3">
+      <div className="flex items-center gap-2"><Segmented aria-label="地图状态" className="w-fit [&_button]:h-7 [&_button]:px-4 [&_button]:text-xs" value={tool} options={[{ value: 'browse', label: '浏览', disabled: !route }, { value: 'edit', label: '编辑', disabled: !route }]} onValueChange={value => draft.setMapTool(value as MapTool)} />
+        {!recorded && <Segmented aria-label="新绘制默认移动方式" className="ml-auto w-fit [&_button]:h-7 [&_button]:px-2" value={draft.newLegGround ? 'ground' : 'flight'} options={[{ value: 'flight', label: <Plane aria-label="飞机航线" /> }, { value: 'ground', label: <Footprints aria-label="脚印路线" /> }]} onValueChange={value => draft.setNewLegMode(value === 'ground')} />}
+      </div>
+      <div role="group" aria-label="当前航点操作" data-selected-waypoint={point?.id ?? ''} data-selected-index={selectedIndex + 1} className="flex min-w-0 items-center gap-1"><span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{point ? `已选 ${selectedIndex + 1} · ${point.name || '未命名点'}` : '未选择航点'}</span><Button size="icon-sm" variant="ghost" aria-label="定位选中航点" disabled={!point} onClick={() => { if (point) { draft.select(point.id); mapController.flyTo(point.x, point.y) } }}><LocateFixed /></Button><Button size="sm" variant="ghost" className="h-7 px-2 text-xs text-destructive" aria-label="删除选中航点" disabled={!point} onClick={() => void remove()}><Trash2 />删除</Button></div>
+      <p className="text-[10px] text-muted-foreground">{draft.mapEditing ? recorded ? '直接拖动点调整；删点和拖点生成编辑后跟线，可撤销。' : '直接拖点 · 点线段插点 · 点空白追加' : '浏览地图和选点；切到编辑可改线。'}</p>
+    </fieldset>}>
+      {(error || message || validation || departureWarnings.length > 0 || taskLocked) && <div className="max-h-24 shrink-0 overflow-y-auto px-4 pb-2 text-xs">
+        {taskLocked && <p role="status" className="text-warning">任务运行或录制采集中，编辑已锁定；停止后继续。</p>}
+        {error && <p role="alert" className="text-destructive">{error.message}</p>}
+        {!!departureWarnings.length && <p className="text-destructive">{departureWarnings.length} 个旧起飞点未设爬升。请在到达后动作中添加上升。</p>}
+        {(message || validation) && <p role="status" className="text-primary">{message || (validation?.issues.length ? '检查发现问题，尚未保存。' : '几何与动作校验通过，尚未验证实际通行。')}</p>}
+      </div>}
+      <fieldset disabled={busy} className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div className="flex shrink-0 items-center gap-2 px-4 pb-2"><Select aria-label={routeMode === 'record' ? '录制线路库' : '普通线路库'} className="min-w-0 flex-1" value={route?.id ?? ''} onValueChange={id => void choose(id)} options={[...library.map(r => routeLibraryOption(r)), ...(route && !library.some(r => r.id === route.id) ? [routeLibraryOption(route, true)] : [])]} placeholder="选择线路" /><Button size="sm" disabled={readonly || !route || route.waypoints.length < 2 || !draft.dirty || !!inputProblems.length} title={readonly ? '只读会话不写入线路库' : undefined} onClick={() => route && void run({ action: 'save', route })}><Save />保存</Button></div>
+        {route && <div className="shrink-0 px-4 pb-2"><WaypointTools key={`${mid}/${route.id}`} geometry={geometry.data} disabled={busy} /><div className="mt-2 flex items-center gap-2"><Input aria-label="线路名称" className="h-8 min-w-0 flex-1 text-sm" maxLength={160} value={route.name} onFocus={() => draft.beginEdit('route:name')} onBlur={() => draft.endEdit('route:name')} onChange={event => draft.edit(r => { r.name = event.target.value }, 'route:name')} /><span className="max-w-28 shrink-0 truncate font-mono text-[10px] text-muted-foreground" title={route.id}>ID {route.id}</span></div></div>}
+        <div className="flex shrink-0 items-center justify-between border-t px-4 py-1.5"><RouteProblems route={route} issues={validation?.issues ?? []} locate={locateProblem} /><Button size="icon-sm" variant="ghost" className="size-7" aria-label="检查线路" title="检查几何和动作" disabled={!route || !!inputProblems.length} onClick={() => void inspect()}><ListChecks /></Button><h2 className="text-xs text-muted-foreground">{recorded ? '录制点' : '航点'} <span className="font-mono">{route?.waypoints.length ?? 0}</span></h2><Button size="sm" variant="ghost" className="h-7 px-2 text-xs" disabled={!draft.history.length && !Object.keys(draft.numericEdits).length} onClick={draft.undo}>撤销</Button><Button size="sm" variant="ghost" className="h-7 px-2 text-xs" disabled={!draft.future.length || !!Object.keys(draft.numericEdits).length} onClick={draft.redo}>重做</Button></div>
+        {route && recorded && !route.input_track && <Button size="sm" variant="ghost" onClick={() => setLegacyPointEditor(value => !value)}>{legacyPointEditor ? '返回录制编辑' : '编辑旧格式动作'}</Button>}
+        {route && recorded && (route.input_track || !legacyPointEditor) ? <RecordedTrackEditor key={route.id} route={route} mid={mid} validate={async candidate => (await inspection.mutateAsync(candidate)).valid} /> : route ? <WaypointTimeline route={route} selected={draft.selected} selectionRevision={draft.selectionRevision} select={selected => { draft.select(selected.id); mapController.flyTo(selected.x, selected.y) }} reorder={reorder} insert={before => { draft.insertBetween(before) }} mode={draft.setLegMode} properties={(selected, index) => <WaypointProperties route={route} point={selected} index={index} change={(patch, groupKey) => draft.edit(current => { const target = current.waypoints.find(p => p.id === selected.id); if (target) Object.assign(target, patch) }, groupKey)} />} /> : <p className="px-4 py-6 text-sm text-muted-foreground">{routeMode === 'record' ? '从＋新建手动录制，完成采集后在此编辑。' : '从＋新建飞机航线或脚印路线。'}</p>}
+        {route?.waypoints.length === 0 && <p className="shrink-0 px-4 py-3 text-xs text-muted-foreground">编辑已开启，点击地图开始绘制；也可先设置 TP 出发点。</p>}
+      </fieldset>
+    </Panel></div>
+  </div>
 }

@@ -16,7 +16,7 @@ export function RouteProblems({
   locate: (id: string, field?: string) => void
 }) {
   const edits = useRouteDraft((state) => state.numericEdits)
-  const pending = numericProblems(edits)
+  const pending = numericProblems(edits, route)
   const [open, setOpen] = useState(false)
   // 定位时焦点要落到问题输入框；关闭浮层时不能再被 Radix 还给触发按钮。
   const locating = useRef(false)

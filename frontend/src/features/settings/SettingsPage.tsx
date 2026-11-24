@@ -5,15 +5,62 @@ import { TriangleAlert } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Select } from '@/components/ui/select'
+import { Segmented } from '@/components/ui/segmented'
 import { Badge } from '@/components/ui/badge'
 import { ConfigRow } from '@/features/config/ConfigField'
-import { useConfigPending, useConfigSchema, useConfigSet, useMapPending, usePerceptionModels } from '@/lib/queries'
+import { useConfigPending, useConfigSchema, useConfigSet, useHealth, useMapPending, usePerceptionModels } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { useUi } from '@/stores/ui'
 import { useEngine } from '@/stores/engine'
-import { isTaskActive, PERCEPTION_MODEL_KEY } from '@/lib/patrol-state'
+import {
+  isTaskActive, perceptionControlOptions, PATROL_SCHEME_KEY,
+  PERCEPTION_MODE_KEY, PERCEPTION_MODEL_KEY, PERCEPTION_EXISTING, PERCEPTION_SHADOW, PERCEPTION_EGG_TRIAL,
+} from '@/lib/patrol-state'
 import type { ConfigItem } from '@/lib/types'
 import { applicabilityLabels, configApplicability, isAdvancedConfig, visibleConfigCategories } from '@/lib/config-visibility'
+
+/* 只保存用户明确选择的识别方式；模型、导航与启动门控保持独立。 */
+function PerceptionModeControl({ item, scheme, locked }: { item: ConfigItem; scheme: unknown; locked: boolean }) {
+  const health = useHealth()
+  const save = useConfigSet()
+  const configPending = useConfigPending()
+  const mapPending = useMapPending()
+  const inFlight = useRef(false)
+  const [sessionOnly, setSessionOnly] = useState(false)
+  const [saveError, setSaveError] = useState('')
+  const disabled = locked || configPending || mapPending || save.isPending
+  const options = perceptionControlOptions(item, scheme)
+  const change = async (value: string) => {
+    if (disabled || inFlight.current || value === item.value || !options.some((option) => option.value === value && !option.disabled)) return
+    inFlight.current = true
+    setSessionOnly(false)
+    setSaveError('')
+    try {
+      const result = await save.mutateAsync({ key: PERCEPTION_MODE_KEY, value })
+      setSessionOnly(health.data?.readonly === true || result.readonly === true)
+    } catch (error) {
+      setSaveError(`配置保存失败：${error instanceof Error ? error.message : '请重试'}`)
+    } finally {
+      inFlight.current = false
+    }
+  }
+  return (
+    <div data-config-key={item.key} className="space-y-2 border-b border-border/60 py-4">
+      <h3 className="text-sm font-medium">发现识别方式 <span className="text-xs font-normal text-warning">实验性</span></h3>
+      <Segmented
+        aria-label="发现识别方式"
+        value={String(item.value)}
+        options={options.map((option) => ({ ...option, disabled: disabled || option.disabled }))}
+        onValueChange={(value) => void change(value)}
+      />
+      {item.value === PERCEPTION_EXISTING && <p className="text-xs text-muted-foreground">标准识别无需选择模型。</p>}
+      {item.value === PERCEPTION_SHADOW && <p className="text-xs text-warning">同帧对照仅记录差异，发现结果仍使用标准识别。</p>}
+      {item.value === PERCEPTION_EGG_TRIAL && <p className="text-xs text-warning">蛋模型试用只增强蛋识别；推荐导航的连续识别按同一原帧融合规则，不重复计票。模型失败会明确降级到规则识别，仍须通过多帧与坐标检查；效果待验证。</p>}
+      {sessionOnly && <p role="status" className="text-xs text-muted-foreground">只读模式：已确认的配置仅对当前会话生效，未写盘。</p>}
+      {saveError && <p role="alert" className="text-xs text-destructive">{saveError}</p>}
+    </div>
+  )
+}
 
 /* 文件目录与策略的只读状态；加载页面不补写选择，也不执行推理预热。 */
 function PerceptionModelControl({ item, locked }: { item: ConfigItem; locked: boolean }) {
@@ -74,7 +121,7 @@ function PerceptionModelControl({ item, locked }: { item: ConfigItem; locked: bo
       <p role={models.error ? 'alert' : 'status'} className="text-xs leading-relaxed text-muted-foreground">{status}</p>
       {selected && <p className="text-xs text-muted-foreground">{selected.backend} · {selected.device} · 策略 {selected.policy_version}</p>}
       {selected?.development && <p className="text-xs text-warning">开发模型：尚未完成校准，分数仅供参考。</p>}
-      <p className="text-xs leading-relaxed text-muted-foreground">固定 OpenVINO CPU 后端与试验策略。巡航页选择“同帧对照”或“蛋模型试用”后才使用模型；恢复默认仅清空模型选择。</p>
+      <p className="text-xs leading-relaxed text-muted-foreground">固定 OpenVINO CPU 后端与试验策略。上方选择“同帧对照”或“蛋模型试用”后才使用模型；恢复默认仅清空模型选择。</p>
       {sessionOnly && <p role="status" className="text-xs text-muted-foreground">只读模式：选择仅对当前会话生效，未写盘。</p>}
       {saveError && <p role="alert" className="text-xs text-destructive">{saveError}</p>}
     </div>
@@ -97,6 +144,9 @@ export function SettingsPage() {
   const commonItems = current?.items.filter((item) => experimental || !isAdvancedConfig(item.key)) ?? []
   const advancedItems = current?.items.filter((item) => !experimental && isAdvancedConfig(item.key)) ?? []
   const rawItems = schema.data?.categories?.flatMap((category) => category.items) ?? []
+  const perceptionMode = experimental ? rawItems.find((item) => item.key === PERCEPTION_MODE_KEY) : undefined
+  const perceptionModel = experimental ? commonItems.find((item) => item.key === PERCEPTION_MODEL_KEY) : undefined
+  const patrolScheme = rawItems.find((item) => item.key === PATROL_SCHEME_KEY)?.value
 
   return (
     <div className="flex h-full">
@@ -177,10 +227,10 @@ export function SettingsPage() {
                 </>
               )}
               <fieldset disabled={locked} className={cn('mt-3', locked && 'opacity-60')}>
-                {commonItems.map((item) => (
-                  item.key === PERCEPTION_MODEL_KEY
-                    ? <PerceptionModelControl key={item.key} item={item} locked={locked} />
-                    : <ConfigRow key={item.key} item={item} />
+                {perceptionMode && <PerceptionModeControl item={perceptionMode} scheme={patrolScheme} locked={locked} />}
+                {perceptionModel && <PerceptionModelControl item={perceptionModel} locked={locked} />}
+                {commonItems.filter((item) => item !== perceptionModel).map((item) => (
+                  <ConfigRow key={item.key} item={item} />
                 ))}
               </fieldset>
               {advancedItems.length > 0 && (

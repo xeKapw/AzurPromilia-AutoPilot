@@ -16,10 +16,12 @@ import {
   useHealth,
   useLayerDefs,
   useMaps,
+  useUiPreferences,
+  useUiPreferencesSet,
 } from '@/lib/queries'
 import { useUi } from '@/stores/ui'
 import { useEngine } from '@/stores/engine'
-import { confirmRouteLeave } from '@/stores/routeDraft'
+import { confirmAllRouteLeave } from '@/stores/routeDraft'
 import { isTaskActive } from '@/lib/patrol-state'
 import { mapController } from './controller'
 import { glass, pill } from './overlay-style'
@@ -76,6 +78,19 @@ export function MapOverlay() {
   )
 }
 
+/** 游戏坐标显示是稳定偏好；关闭时释放后台观察，地图光标读数不受影响。 */
+export function CoordinatesPreference() {
+  const query = useUiPreferences(), write = useUiPreferencesSet(), health = useHealth()
+  const checked = useUi(s => s.persistentCoordinates)
+  const active = useEngine(s => isTaskActive(s.snapshot) || s.snapshot.recording_active === true)
+  const disabled = active || write.isPending || health.data?.readonly !== false || !query.data || query.data.readonly
+  return <footer className="flex h-8 shrink-0 items-center gap-3 border-t bg-chrome px-4 text-[11px] text-muted-foreground">
+    <label className="flex items-center gap-2"><Checkbox aria-label="常驻坐标" checked={checked} disabled={disabled} onCheckedChange={value => write.mutate({ persistent_coordinates: value === true })} />常驻坐标</label>
+    <span>{checked ? '在游戏内持续显示当前坐标' : '默认关闭，开启后持续观察当前位置'}</span>
+    {(write.error || query.error) && <span role="alert" className="truncate text-destructive">{write.error?.message ?? query.error?.message}</span>}
+  </footer>
+}
+
 /** 巡航跟随开关：开启后地图视图中心自动追着玩家走；拖动地图会临时关闭。 */
 function FollowButton() {
   const follow = useUi((s) => s.followPlayer)
@@ -98,18 +113,24 @@ function FollowButton() {
 }
 
 function MapSwitcher() {
-  const { mapId, setMapId } = useUi()
+  const { mapId } = useUi()
   const maps = useMaps()
-  const active = useEngine((state) => isTaskActive(state.snapshot))
+  const active = useEngine(state => isTaskActive(state.snapshot) || state.snapshot.recording_active === true)
   const taskMap = useConfigItem('地图')
   const write = useConfigSet()
   const pending = useConfigPending()
   const mapPending = useMapPending()
+  const preferences = useUiPreferencesSet()
+  const health = useHealth()
   const select = async (mid: string) => {
-    if (active) return setMapId(mid)
-    const map = maps.data?.find((item) => item.id === mid)
-    if (!map || !(await confirmRouteLeave(false))) return
-    write.mutate({ key: '地图', value: map.name })
+    if (active || useEngine.getState().snapshot.recording_active) return
+    const map = maps.data?.find(item => item.id === mid)
+    if (!map || !(await confirmAllRouteLeave(false))) return
+    useUi.setState({ mapTouched: true })
+    try {
+      const result = await write.mutateAsync({ key: '地图', value: map.name })
+      if (!result.readonly && health.data?.readonly === false) await preferences.mutateAsync({ last_map_id: mid })
+    } catch { /* 错误在地图切换控件下显示。 */ }
   }
   return (
     <div className={`p-0.5 ${glass}`}>
@@ -117,7 +138,7 @@ function MapSwitcher() {
         aria-label="地图"
         className="h-9 w-40 rounded-xl border-0 bg-transparent font-medium"
         value={mapId}
-        disabled={pending || mapPending}
+        disabled={active || pending || mapPending || preferences.isPending}
         onValueChange={select}
         options={(maps.data ?? []).map((m) => ({ value: m.id, label: m.name }))}
       />
@@ -129,7 +150,7 @@ function MapSwitcher() {
             size="sm"
             variant="ghost"
             className="h-7 w-full text-xs"
-            disabled={pending || mapPending}
+            disabled={active || pending || mapPending || preferences.isPending}
             onClick={() => select(mapId)}
           >
             设为执行地图
@@ -137,12 +158,12 @@ function MapSwitcher() {
         )}
       {active && (
         <p className="px-2 pb-1 text-[10px] text-muted-foreground">
-          执行：{String(taskMap?.value ?? '未知')} · 切换仅浏览
+          执行：{String(taskMap?.value ?? '未知')} · 停止后可切图
         </p>
       )}
-      {write.error && (
+      {(write.error || preferences.error) && (
         <p role="alert" className="max-w-60 px-2 pb-1 text-xs text-destructive">
-          切换失败：{write.error.message}
+          切换失败：{write.error?.message ?? preferences.error?.message}
         </p>
       )}
     </div>

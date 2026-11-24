@@ -1,6 +1,16 @@
 import { useEffect } from 'react'
 import { useUi } from '@/stores/ui'
-import { useAppearance } from './queries'
+import { useAppearance, useUiPreferences } from './queries'
+
+/** 后端稳定偏好优先于 WebView 的临时缓存；最近路线只接受真实执行回执。 */
+export function useUiPreferencesSync() {
+  const query = useUiPreferences()
+  const apply = useUi(s => s.applyPreferences)
+  useEffect(() => {
+    if (query.data) apply(query.data.preferences)
+    else if (query.isError) useUi.setState({ preferencesReady: true })
+  }, [query.data, query.isError, apply])
+}
 
 /** localStorage 只在首帧作缓存；后端返回后以其设置覆盖。 */
 export function useAppearanceSync() {

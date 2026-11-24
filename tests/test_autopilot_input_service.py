@@ -9,6 +9,7 @@ with patch.dict('sys.modules', {'win32gui': Mock()}):
     from src.interaction import flight
 
 from src.autopilot.actuator import ActuatorError
+from src.autopilot.brain import Command
 from tests.test_autopilot_runtime import make_runner, wp
 
 
@@ -48,7 +49,7 @@ class HistoricalHoldCadenceTests(unittest.TestCase):
 
     @staticmethod
     def command(*, hold=True, yaw=0):
-        return SimpleNamespace(hold=hold, yaw_pixels=yaw, brake=False, request=None)
+        return Command(hold=hold, yaw_pixels=yaw)
 
     def watchdog_tick(self):
         with patch.object(self.controller, '_done', Mock(wait=Mock(side_effect=[False, True]))):

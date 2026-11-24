@@ -32,7 +32,7 @@ class ExperimentApiTests(unittest.TestCase):
         self.api._meta_ready.set()
         self.api._vd=Mock(return_value=SimpleNamespace())
 
-    def test_schema_has_catalog_and_task_has_81_defaults_without_runtime_imports(self):
+    def test_schema_has_catalog_and_task_defaults_without_runtime_imports(self):
         original=builtins.__import__
         def guarded(name,*args,**kwargs):
             self.assertFalse(name.startswith(('cv2','openvino','src.autopilot.aa_shadow','src.perception.icons')))
@@ -42,10 +42,13 @@ class ExperimentApiTests(unittest.TestCase):
         self.assertEqual(schema['experiments']['version'],registry.VERSION)
         shell=next(m for m in schema['experiments']['modules'] if m['id']=='shell_shadow')
         self.assertFalse(next(v for v in shell['variants'] if v['value']=='local')['runtime_available'])
-        self.assertEqual(len([item for cat in schema['categories'] for item in cat['items']]),13)
+        self.assertEqual(len([item for cat in schema['categories'] for item in cat['items']]),len(registry.DEFAULTS)+2)
         from src.tasks.onetime.special_kibo_scan_task import SpecialKiboScanTask
         task=SpecialKiboScanTask(metadata_only=True,data_root=self.root,ui_icons=False)
-        self.assertEqual(len(task.default_config),81)
+        # 输入轨的独立地速不是 AA 实验开关，默认 0 表示尚未提供。
+        self.assertEqual(task.default_config['地面速度(单位)'],0)
+        self.assertNotIn('地面速度(单位)',registry.DEFAULTS)
+        self.assertEqual(len(task.default_config),71+len(registry.DEFAULTS))
         for key,value in registry.DEFAULTS.items():
             self.assertEqual(task.default_config[key],value)
 

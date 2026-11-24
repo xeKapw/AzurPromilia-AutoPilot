@@ -16,7 +16,10 @@ import time
 from collections import deque
 from dataclasses import asdict, dataclass, replace
 
+from src.interaction.flight import game_input_allowed
 from src.map.geometry import Point
+from src.map.patrol_routes import consume_departure
+from src.map.patrol_recovery import FailureCode, RouteExecutionFailure
 from src.map.wasd_navigation import NavigationError
 
 from . import (SCHEME_B, SCHEME_C, SCHEME_DEFAULT, SCHEME_LEGACY, SCHEME_CONFIG_KEY,
@@ -47,6 +50,7 @@ PHASES = {"align": "对准镜头", "pivot": "原地转身", "cruise": "持 W 巡
           "stopped": "停稳判定", "anchor": "大地图重锚", "action": "航点动作", "skip": "跳过航点",
           "done": "完成", "failed": "失败"}
 REASONS = {"lost": "定位丢失", "stall": "长时间无进展", "stuck": "持 W 但小地图不动（疑似撞墙）",
+           "blind_window_ended": "短时续航未重获可信定位",
            "envelope_uncertainty": "贴边且定位误差过大", "skip_fallback": "跳过后重锚",
            "must_reach_confirmation": "必达点确认", "route_end_confirmation": "终点确认"}
 QUIET_EVENTS = {"camera_update_rejected", "fix_rejected", "turn_rate_sample"}
@@ -129,7 +133,16 @@ class AutopilotPatrolRunner:
     def __init__(self, task, controller, route, origin, error, *, start_counter, clock=None,
                  localizer=None, reader=None, odometry=None, pipeline_factory=None,
                  recorder_factory=None, flight_status=None, input_allowed=None, pointer_io=None):
-        self.task, self.controller, self.route = task, controller, list(route)
+        self.task, self.controller = task, controller
+        self.route = [dict(entry) for entry in route]
+        for entry in self.route:
+            actions = entry.get('actions', ())
+            if (entry.get('_actions_version') == 1 and len(actions) == 1
+                    and actions[0]['kind'] in ('ascend', 'descend')):
+                action = actions[0]
+                entry['altitude_seconds'] = action['seconds'] * (1 if action['kind'] == 'ascend' else -1)
+                entry['altitude_mode'] = action.get('mode')
+                entry['_single_vertical_action'] = action['id']
         self.flight = task._flight
         self.clock = clock or time
         self.scheme = task.config.get(SCHEME_CONFIG_KEY, SCHEME_DEFAULT)
@@ -149,9 +162,9 @@ class AutopilotPatrolRunner:
         while (1 + self.leading_ground < len(self.route)
                and self.route[1 + self.leading_ground].get("ground_arrival")):
             self.leading_ground += 1
-        if self.route[0].get("ground_arrival") or any(
-                p.get("ground_arrival") for p in self.route[1 + self.leading_ground:]):
-            raise NavigationError(f"{self.scheme_label} 只支持开头陆行段（TP 后先步行再起飞）；中途陆行请使用固定镜头 WASD")
+        if self.route[0].get("ground_arrival"):
+            raise NavigationError("首点没有入段，不能标记陆行到达")
+        self.mixed_ground = any(p.get('ground_arrival') for p in self.route[1 + self.leading_ground:])
         matcher = getattr(task, "_minimap_matcher", None)
         if matcher is None and localizer is None:
             raise NavigationError(f"{self.scheme_label} 缺少本航线的小地图走廊（匹配器构造失败），未发送任何移动")
@@ -222,7 +235,8 @@ class AutopilotPatrolRunner:
             must = bool(entry.get("must_reach"))
             radius = task._patrol_must_reach_radius() if must else task._patrol_waypoint_radius(entry)
             self.waypoints.append(Waypoint(float(entry["x"]), float(entry["y"]), float(radius), must_reach=must,
-                                           has_action=bool(seconds),
+                                           has_action=bool(seconds or entry.get('actions') or (
+                                               i + 1 < len(self.route) and self.route[i + 1].get('ground_arrival'))),
                                            point_id=str(entry.get("point_id") or f"wp-{i + 1}"),
                                            final=i == len(self.route) - 1))
         if self.backend == "loftr":
@@ -341,13 +355,13 @@ class AutopilotPatrolRunner:
                        endpoint_local_reasons={}, endpoint_global_reasons={}, endpoint_reasons={},
                        endpoint_timeouts=0, endpoint_stale_tokens=0))
         self.report.setdefault("autopilot_routes", []).append(self.auto_report)
-        self.report["autopilot"] = self.auto_report
+        # 切线时一并发布归属和新清单，不让 HUD 在中间状态用新路线解释旧点。
+        self.report.update(autopilot=self.auto_report, run_passed=self.passed)
         self.report["control_mode"] = self.settings.get("mode")
         self.report["control_settings"] = self.settings
         self.report["navigation_scheme"] = self.scheme  # 保留历史持久值，只新增显示版本与稳定身份。
         self.report.update(scheme_id=scheme_id(self.scheme), scheme_label=self.scheme_label,
                            label_version=SCHEME_LABEL_VERSION)
-        self.report["run_passed"] = self.passed
         self.report["calibration_strategy"] = dict(
             strategy=self.strategy, minimap_matcher=matcher is not None, localizer_backend=self.backend,
             icon_mask_enabled=self.icon_mask_enabled,
@@ -406,16 +420,13 @@ class AutopilotPatrolRunner:
         task, U = self.task, self.units
         measurement, error = self.origin, self.origin_error
         departure = measurement.position.as_tuple()
-        tp = self.report.get("teleport", {}).get("target", {})
-        first = self.route[0]
-        if (not first.get("must_reach") and all(isinstance(tp.get(k), (int, float)) for k in ("x", "y"))
-                and math.dist((first["x"], first["y"]), (tp["x"], tp["y"])) <= 2.0):
-            task._patrol_waypoint_altitude(first, 0, measurement.position, brake=False)
-            self._record_pass(dict(point_id=self.waypoints[0].point_id, kind="tp_departure"))
-            self.cursor = 1
+        if self.route[0].get('_actions_version') == 1 and self.route[0].get('actions'):
+            task._patrol_waypoint_altitude(dict(self.route[0], _action_trigger='departure_before_first_leg'),
+                                           0, measurement.position, brake=False)
+        self.cursor = consume_departure(task, self.route, measurement, error, self._record_pass)
         if self.leading_ground:
-            if self.cursor != 1:
-                raise NavigationError("开头陆行段要求航点 1 是本次传送的 TP 起点；未发送移动")
+            if self.cursor not in (0, 1):
+                raise NavigationError("开头陆行段起点游标无效；未发送移动")
             measurement, error = self._walk_ground(measurement, error)
             departure = measurement.position.as_tuple()
         position = measurement.position.as_tuple()
@@ -425,25 +436,111 @@ class AutopilotPatrolRunner:
         task = self.task
         task._patrol_last_fix = (measurement, error)
         task._patrol_approach = None
-        for _ in range(self.leading_ground):
+        count = self.leading_ground + (1 if self.cursor == 0 else 0)
+        for _ in range(count):
             entry = self.route[self.cursor]
+            self._before_ground_leg(self.cursor)
             task._first_stage(f"autopilot ground leg {self.cursor}/{len(self.route)}: walking to {entry['point_id']}")
             self.flight.release_all()
             measurement, error = task._patrol_walk_leg(self.controller, None, self.route, self.cursor,
                                                        measurement, error)
             task._patrol_last_fix = (measurement, error)
             self._record_pass(dict(point_id=self.waypoints[self.cursor].point_id, kind="ground_walk"))
+            if entry.get('_actions_version') == 1:
+                task._patrol_waypoint_altitude(entry, self.cursor, measurement.position, brake=False)
             task._patrol_approach = None
             self.cursor += 1
         if self.cursor < len(self.route):
             walked = self.route[self.cursor - 1]
-            task._first_stage("ground leg complete; takeoff, then this waypoint altitude")
-            task._patrol_takeoff()
+            task._first_stage("ground leg complete; departure actions")
+            if walked.get('_actions_version') != 1:
+                self._takeoff_after_ground(walked, self.cursor - 1, measurement)
             task._patrol_record(measurement, error, "ground_walk_takeoff")
             task._patrol_waypoint_altitude(walked, self.cursor - 1, measurement.position, brake=False)
         self.auto_report["ground_legs"] = dict(walked=self.leading_ground, end_x=measurement.position.x,
                                                end_y=measurement.position.y, uncertainty_world=float(error))
         return measurement, error
+
+    def _before_ground_leg(self, index):
+        pass
+
+    def _takeoff_after_ground(self, entry, index, measurement):
+        self.task._patrol_takeoff()
+
+    def _ground_handoff(self):
+        """在同一执行器里交接；游标、报告和动作账本不重建，不重复消费TP。"""
+        from src.map.wasd_navigation import Measurement
+        task = self.task
+        self._halt()
+        now = self.clock.perf_counter()
+        state = self.est.state(now)
+        self.controller.heading = state.camera_yaw
+        measurement = Measurement(Point(*state.position), now, f'ground-handoff-{self.cursor}',
+                                  self._context, False, source='dead_reckoning')
+        error = state.position_sigma
+        first = self.cursor
+        while self.cursor < len(self.route) and self.route[self.cursor].get('ground_arrival'):
+            task._patrol_budget()
+            self._before_ground_leg(self.cursor)
+            measurement, error = task._patrol_walk_leg(self.controller, None, self.route,
+                                                       self.cursor, measurement, error)
+            entry = self.route[self.cursor]
+            self._record_pass(dict(point_id=entry['point_id'], kind='ground_walk', cursor=self.cursor))
+            if entry.get('_actions_version') == 1:
+                task._patrol_waypoint_altitude(entry, self.cursor, measurement.position, brake=False)
+            self.cursor += 1
+        task._patrol_last_fix = measurement, error
+        self.auto_report.setdefault('ground_handoffs', []).append(dict(start_cursor=first, end_cursor=self.cursor,
+            tp_consumed=False, camera_heading_source='preserved_camera_prior',
+            at=self.clock.perf_counter(), x=measurement.position.x, y=measurement.position.y))
+        if self.cursor >= len(self.route):
+            self.brain.cursor = self.cursor
+            return self._result('complete')
+        if self.route[self.cursor - 1].get('_actions_version') != 1:
+            self._takeoff_after_ground(self.route[self.cursor - 1], self.cursor - 1, measurement)
+            task._patrol_waypoint_altitude(self.route[self.cursor - 1], self.cursor - 1,
+                                           measurement.position, brake=False)
+        elif not task._patrol_flight_state('ground_handoff_explicit_takeoff'):
+            raise NavigationError('陆行结束后缺少起飞动作；请在出发点添加起飞')
+        fix, arrow = self._handoff_observation(measurement.position.as_tuple())
+        now = self.clock.perf_counter()
+        self.est.observe_anchor(fix.position, max(fix.sigma, 2. * self.units), fix.captured_at,
+                                source='ground_handoff')
+        self.est.observe_arrow(arrow, fix.captured_at)
+        self.brain.cursor = self.cursor
+        self.brain._leg_start[self.cursor] = fix.position
+        self.brain.on_anchor(now, fix.position, fix.sigma, confirm=False)
+        if hasattr(self.brain, '_alignment_cursor'):
+            self.brain._alignment_cursor = self.cursor
+            self.brain._alignment_deadline = None
+            self.brain._alignment_origin = None
+            self.brain._recovery_deadline = self.brain._reconfirm = None
+            self.brain._post_altitude = None
+        self._brain_passed_seen = len(self.brain.passed)
+        self._raw_fixes.clear()
+        self._stage = None
+        self._resume()
+        return None
+
+    def _handoff_observation(self, prior):
+        deadline = self.clock.perf_counter() + 4.
+        previous = self._frame_stamp
+        while self.clock.perf_counter() < deadline:
+            self.task._patrol_budget()
+            frame = self.task.next_frame()
+            stamp = self.task._first_capture(frame, previous)
+            previous = stamp
+            if self.task._diagnostic_screen(frame) != 'world':
+                self.clock.sleep(.05)
+                continue
+            fix = self.localizer.locate(frame, stamp, prior=prior, search_radius=60. * self.units)
+            arrow = self.reader.read_frame(frame)
+            if (fix.accepted and fix.backend == 'sift' and arrow.accepted
+                    and self.clock.perf_counter() - stamp <= .6):
+                self._frame_stamp = stamp
+                return fix, arrow
+            self.clock.sleep(.1)
+        raise NavigationError('地空交接后未取得新鲜小地图位置与方向；已松键')
 
     def _start(self, position, sigma, departure):
         now = self.clock.perf_counter()
@@ -568,7 +665,11 @@ class AutopilotPatrolRunner:
             return capped
         self._timed("drain", self._drain)
         self._sync_hold(now)
+        if self.brain.cursor < len(self.route) and self.route[self.brain.cursor].get('ground_arrival'):
+            self.cursor = self.brain.cursor
+            return self._ground_handoff()
         frame, stamp = self._timed("capture", self._capture, now)
+        self._control_frame_stamp = stamp if frame is not None else None
         if frame is not None:
             self._perceive(frame, stamp)
         self._timed("collect", self._collect)
@@ -578,7 +679,7 @@ class AutopilotPatrolRunner:
         if self.brain.phase == 'cruise' and self.act.holding and self.guard.fresh_positive():
             self.est.sync_camera_course(now)
         st = self.est.state(now)
-        cmd = self._timed("brain", self.brain.tick, now, st, list(self.est.recent_fixes))
+        cmd = self._timed("brain", self._decide, now, st)
         cmd = self._timed("safety", self._safety, now, st, cmd)
         self._timed("actuate", self._actuate, now, st, cmd)
         self._sync_brain(now)
@@ -587,6 +688,9 @@ class AutopilotPatrolRunner:
         if cmd.request:
             return self._timed(f"request_{cmd.request}", self._request, cmd)
         return None
+
+    def _decide(self, now, st):
+        return self.brain.tick(now, st, list(self.est.recent_fixes))
 
     def _check_mask_config(self):
         # 构造时冻结，准备/运行时变化均拒绝，不能在 worker 中热切换掩膜。
@@ -633,6 +737,13 @@ class AutopilotPatrolRunner:
 
     def _freeze(self, status):
         """与方案 A 相同：首个终态时冻结失败截图快照（只冻结内存快照，写盘由任务在松键后做）。"""
+        frames = getattr(self, '_altitude_frames', None)
+        if (frames is not None and frames.cursor is not None and getattr(self.task, '_patrol_failure_evidence', None) is not None
+                and self.cursor in (frames.cursor, frames.cursor+1) and 'altitude_frame_window' not in self.auto_report):
+            try:
+                self.auto_report['altitude_frame_window'] = frames.evidence()
+            except Exception as exc:
+                self.auto_report['altitude_frame_error'] = type(exc).__name__
         freeze = getattr(self.task, "_patrol_freeze_failure", None)
         if callable(freeze):
             try:
@@ -704,6 +815,15 @@ class AutopilotPatrolRunner:
             self._miss(now, text.split(";")[0])
             return None, None
         self._frame_stamp = stamp
+        # 只读显示元数据：不额外截图/配准，不向控制状态写回任何投影坐标。
+        getter = getattr(self.task, 'metadata_for_frame', None)
+        try:
+            metadata = getter(frame) if callable(getter) else None
+            self._display_source_frame = (dict(frame_clock='perf_counter', frame_timestamp=metadata.timestamp,
+                frame_seq=metadata.sequence) if metadata is not None and metadata.timestamp == stamp
+                else dict(frame_clock='unknown'))
+        except Exception:
+            self._display_source_frame = dict(frame_clock='unknown')  # 显示元数据缺失不改变导航结果。
         self._last_frame_at = self.clock.perf_counter()
         self.auto_report["stats"]["frames"] += 1
         return frame, stamp
@@ -720,10 +840,64 @@ class AutopilotPatrolRunner:
 
     # ── 感知 ──
 
+    def _altitude_arrow_window(self, stamp, now):
+        """当前动作的额外读数只取当帧；普通过点、地面和其他方案仍用原箭头。"""
+        brain = self.brain
+        if (getattr(brain, 'recorded_context', None) is None or stamp is None or not 0 <= now-stamp <= .3
+                or stamp != self._control_frame_stamp or stamp <= self._resumed_at):
+            return None
+        if brain._post_altitude is not None:
+            cursor, after = brain._post_altitude
+            # 已派发 W 不等于转身已完成；原恢复硬限内的 pivot 仍属于这次交接。
+            restarting = (brain.phase in ('align', 'pivot') or
+                          (brain.phase == 'cruise' and self._altitude_resume == cursor))
+            if cursor == brain.cursor and 0 < stamp-after <= brain.RECOVERY_MAX_S and restarting:
+                return 'resume', cursor-1, max(after, self._resumed_at)
+        if brain.phase != 'cruise' or self._blind is not None or not self.act.holding:
+            return None
+        if self._vertical is not None:
+            return 'approach', self._vertical['cursor'], max(self._resumed_at, self._vertical['proof'])
+        wp = brain.target
+        if wp is None or wp.final or wp.must_reach or not wp.has_action or brain.cursor <= self.leading_ground:
+            return None
+        from src.map.patrol_routes import effective_altitude_mode
+        entry = self.route[brain.cursor]
+        if entry.get('ground_arrival') or effective_altitude_mode(entry.get('altitude_seconds', 0.), entry.get('altitude_mode')) != 'smooth':
+            return None
+        # 仅在接近动作圈时启用；此粗筛只限制读取范围，不提供任何移动或升降授权。
+        pos, _ = self.est.pos.state_at(stamp)
+        if math.dist(pos[:2], wp.xy) > wp.radius + 1.5*self.speed:
+            return None
+        return 'approach', brain.cursor, max(self._resumed_at, brain._cursor_at)
+
+    def _read_current_arrow(self, frame, stamp, now):
+        scope = self._altitude_arrow_window(stamp, now)
+        if scope is None:
+            return self.reader.read_frame(frame)
+        phase, index, after = scope
+        getter = getattr(self.task, 'metadata_for_frame', None)
+        meta = getter(frame) if callable(getter) else None
+        if (meta is None or meta.timestamp != stamp or type(meta.sequence) is not int
+                or stamp <= after or self._world_airborne() is None):
+            return self.reader.read_frame(frame)
+        narrow_read = getattr(self.reader, 'read_altitude_frame', None)
+        reading = (narrow_read(frame, captured_at=stamp, not_before=after) if callable(narrow_read)
+                   else self.reader.read_frame(frame))
+        if getattr(self.task, '_patrol_failure_evidence', None) is not None:
+            try:
+                if getattr(self, '_altitude_frames', None) is None:
+                    from .altitude_frames import AltitudeFrameWindow
+                    self._altitude_frames = AltitudeFrameWindow()
+                self._altitude_frames.observe(frame, stamp=stamp, sequence=meta.sequence, action_cursor=index,
+                                              phase=phase, reading=reading)
+            except Exception as exc:  # 与导航分离；不因调试图失败改变控制结果。
+                self.auto_report['altitude_frame_error'] = type(exc).__name__
+        return reading
+
     def _perceive(self, frame, stamp):
         started = self.clock.perf_counter()
         stats = self.auto_report["stats"]
-        reading = self.reader.read_frame(frame)
+        reading = self._read_current_arrow(frame, stamp, started)
         self._tick_arrow = reading
         stats["arrow_reads"] += 1
         if reading.accepted:
@@ -1365,6 +1539,9 @@ class AutopilotPatrolRunner:
                              cursor=self.brain.cursor, tapped=tapped, retried_after_release=retry_brake,
                              timestamp_basis="dispatch_call_bounds"))
         elif cmd.hold:
+            if cmd.continue_only:
+                self.act.hold(self.clock.perf_counter(), allow_start=False)
+                return
             if self.act.hold(self.clock.perf_counter()) and not holding:
                 pressed = self.clock.perf_counter()
                 self.est.on_hold(True, pressed)
@@ -1452,8 +1629,9 @@ class AutopilotPatrolRunner:
                 self._stage = stage
                 task._first_stage(f"{self.scheme_label}：{stage}（航点 {min(self.cursor + 1, len(self.route))}/{len(self.route)}）")
             position = Point(*st.position)
+            from skibo.live_trajectory import runner_metadata
             task._patrol_trace(position, st.position_sigma, "estimated", label=f"autopilot:{self.cursor}",
-                               captured_at=now)
+                               captured_at=now, input_frame=runner_metadata(self, now, st))
             self._visit_path.append(position)
             self._visit_uncertainty = max(self._visit_uncertainty, st.position_sigma)
             if self._visit_flushed_at is None:
@@ -1534,7 +1712,15 @@ class AutopilotPatrolRunner:
         if cmd.request == "done":
             return self._result("complete")
         if cmd.request == "fail":
-            raise NavigationError(f"{self.scheme_label} 安全停止：" + (cmd.reason or "未知原因"))
+            message = f"{self.scheme_label} 安全停止：" + (cmd.reason or "未知原因")
+            if (cmd.route_failure is FailureCode.RECONFIRM_TIMEOUT and self.act.keys_released()
+                    and not self.act.cancelled() and game_input_allowed(self.task)):
+                confirmed = tuple(row['point_id'] for row in self.passed
+                                  if row.get('kind') in ('minimap_endpoint_confirmed', 'bigmap_confirmed')
+                                  and row.get('point_id'))
+                raise RouteExecutionFailure(message, code=cmd.route_failure, cursor=self.brain.cursor,
+                                            confirmed=confirmed, pulses=self.counter, report=self.auto_report)
+            raise NavigationError(message)
         if cmd.request == "skip":
             self._skip(cmd.reason)
         elif cmd.request == "anchor":

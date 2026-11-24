@@ -218,7 +218,7 @@ export default async function routeWorkbench(page, options, { check, until, nav,
     await page.screenshot({ path: options.media + `-workbench-${count}-minimum.png` })
     await layout(count, '地图选点后')
     if (count === 100) {
-      await page.getByRole('button', { name: '更多地图工具', exact: true }).click()
+      await page.getByRole('button', { name: /^设置出发点：/ }).click()
       const precise = page.getByRole('dialog', { name: '起点与精确加点', exact: true })
       await precise.getByRole('spinbutton', { name: '新增航点X', exact: true }).fill('60')
       await precise.getByRole('spinbutton', { name: '新增航点Y', exact: true }).fill('70')

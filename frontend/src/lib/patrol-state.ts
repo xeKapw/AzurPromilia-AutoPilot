@@ -53,6 +53,7 @@ export const MAP_EXPLORATION_KEY = '地图探索偏好'
 export const MINIMAP_MASK_KEY = '小地图图标遮挡掩膜'
 export const TAKEOFF_MODE_KEY = '起飞方式'
 export const TAKEOFF_CONFIRMED_KEY = '_起飞方式已确认'
+export const PATROL_FAILURE_POLICY_KEY = '航线失败处理'
 export const SCHEME_LABELS: Record<string, string> = {
   [PATROL_SCHEME_DEFAULT]: '基准导航',
   [PATROL_PRODUCT_DEFAULT]: '推荐导航',
@@ -168,11 +169,37 @@ export function perceptionStartProblem(mode: unknown, reference: unknown, scheme
   return ''
 }
 
+export function patrolPerceptionState(schema?: ConfigSchema, models?: StartQuery<PerceptionModelsResponse>) {
+  const items = schema?.categories?.flatMap(category => category.items) ?? []
+  const item = items.find(entry => entry.key === PERCEPTION_MODE_KEY)
+  const mode = item ? item.value : PERCEPTION_EXISTING
+  const reference = items.find(entry => entry.key === PERCEPTION_MODEL_KEY)?.value
+  const scheme = items.find(entry => entry.key === PATROL_SCHEME_KEY)?.value
+  return {
+    mode, reference, scheme,
+    problem: perceptionStartProblem(mode, reference, scheme, models),
+    fingerprint: mode !== PERCEPTION_EXISTING ? models?.data?.selected.fingerprint ?? null : null,
+  }
+}
+
+export type PatrolFlightMode = 'legacy' | 'recorded_follow'
+
+/** 跟飞不从空勾选、全库或录制编辑草稿推断目标。 */
+export function selectedRecordedFollowRoute(selected: unknown, stored: Route[]) {
+  if (!Array.isArray(selected) || selected.length !== 1 || typeof selected[0] !== 'string' || !selected[0])
+    return { problem: '跟飞需要明确勾选一条已保存的录制航线（这里只能选一条）' }
+  const route = stored.find(entry => entry.id === selected[0])
+  if (!route) return { problem: '所选航线不在当前已保存的航线库中，请重新选择' }
+  if (!route.input_track) return { problem: '所选航线没有完整录制输入轨，不能跟飞' }
+  return { route, problem: '' }
+}
+
 export interface PatrolStartContext {
-  snapshot: Pick<Snapshot, 'enabled' | 'running' | 'paused' | 'preparing'>
+  snapshot: Pick<Snapshot, 'enabled' | 'running' | 'paused' | 'preparing' | 'recording_active' | 'recovery' | 'recovery_reason'>
   connected: boolean
   mapId: string
   page?: string
+  flightMode?: PatrolFlightMode
   schema: StartQuery<ConfigSchema>
   health: StartQuery<HealthStatus>
   maps: StartQuery<MapSummary[]>
@@ -198,8 +225,7 @@ export function patrolStartState(context: PatrolStartContext, ownWrites: Record<
   const item = (key: string) => items.find((entry) => entry.key === key)
   const calibration = item(PATROL_CALIBRATION_KEY)
   const aaSelected = item(PATROL_SCHEME_KEY)?.value === PATROL_SCHEME_AA
-  const perceptionItem = item(PERCEPTION_MODE_KEY)
-  const perceptionMode = perceptionItem ? perceptionItem.value : PERCEPTION_EXISTING
+  const { problem: perceptionProblem, fingerprint: perceptionFingerprint } = patrolPerceptionState(schema.data, context.perceptionModels)
   const optimizationModules = aaSelected ? (schema.data?.experiments?.modules ?? []).map((module) => ({
     module,
     variant: module.variants.find((variant) => variant.value === item(module.key)?.value),
@@ -214,10 +240,6 @@ export function patrolStartState(context: PatrolStartContext, ownWrites: Record<
   })()
   const requiredCalibration = aaSelected
     ? String(calibration?.value ?? '') : PATROL_HYBRID
-  const perceptionProblem = perceptionStartProblem(perceptionMode, item(PERCEPTION_MODEL_KEY)?.value,
-    item(PATROL_SCHEME_KEY)?.value, context.perceptionModels)
-  const perceptionFingerprint = perceptionMode !== PERCEPTION_EXISTING
-    ? context.perceptionModels?.data?.selected.fingerprint ?? null : null
   const map = maps.data?.find((entry) => entry.id === mapId)
   const configuredMap = item('地图')?.value
   const mode = runtimePresentation(health.data?.simulate)
@@ -228,7 +250,10 @@ export function patrolStartState(context: PatrolStartContext, ownWrites: Record<
     item('巡航航线')?.value,
     routes.data?.route_store?.routes ?? [],
   )
+  const following = context.flightMode === 'recorded_follow'
+  const follow = following ? selectedRecordedFollowRoute(item('巡航航线')?.value, routes.data?.route_store?.routes ?? []) : undefined
   const problem = (() => {
+    if (snapshot.recording_active) return '手飞录制进行中，请先到航线页停止录制，再开始巡航'
     if (isTaskActive(snapshot)) return '任务已启用，请停止后再开始'
     if (context.page && context.page !== 'patrol') return '页面已切换，请返回巡航页重新开始'
     if (context.conversionProblem) return context.conversionProblem
@@ -250,7 +275,14 @@ export function patrolStartState(context: PatrolStartContext, ownWrites: Record<
     if (routes.isPending) return '正在读取当前航线库'
     if (routes.error) return `航线库读取失败：${routes.error.message}`
     if (schema.data.route_options_error) return `航线选项读取失败：${schema.data.route_options_error}`
-    if (selection.error) return selection.error
+    if (following) {
+      if (mode.kind === 'real' && health.data?.readonly === true) return '只读模式不能启动录制跟飞'
+      if (routes.data?.ok !== true) return '已保存的航线库尚未确认'
+      if (item('运行模式')?.value !== '全地图巡航' || item('扫描方式')?.value !== '航点位巡航')
+        return '录制跟飞只支持全地图的航点位巡航模式，请先切换为航线巡航'
+      if (item(PATROL_BACKGROUND_KEY)?.value === true) return '录制跟飞只支持前台，请关闭后台运行'
+      if (follow?.problem) return follow.problem
+    } else if (selection.error) return selection.error
     const navigationProblem = patrolNavigationProblem(item(PATROL_STEER_KEY), item(PATROL_SCHEME_KEY), item(PATROL_LEGACY_KEY)?.value === true,
       { background: item(PATROL_BACKGROUND_KEY)?.value, twoStage: item(PATROL_TWO_STAGE_KEY)?.value,
         recovery: item(PATROL_RECOVERY_KEY)?.value, calibration })
@@ -266,8 +298,10 @@ export function patrolStartState(context: PatrolStartContext, ownWrites: Record<
   const token = JSON.stringify({
     connected,
     active: isTaskActive(snapshot),
+    recording: snapshot.recording_active === true,
     mapId,
     page: context.page,
+    flightMode: context.flightMode,
     map,
     taskMap: schema.data?.map_id,
     simulate: health.data?.simulate,
@@ -291,7 +325,30 @@ export function patrolStartState(context: PatrolStartContext, ownWrites: Record<
     routes: routes.data?.route_store,
     gates: gates.data?.rows,
   })
-  return { problem, token, calibration, requiredCalibration, selection, mode, perceptionProblem, perceptionFingerprint }
+  return { problem, token, calibration, requiredCalibration, selection, followRoute: follow?.route, mode, perceptionProblem, perceptionFingerprint }
+}
+
+/** 失败恢复只认本次会话的引擎快照，不从已选航线或上次结果推断。 */
+export function patrolRecoveryState(context: PatrolStartContext, mode: ReturnType<typeof runtimePresentation>['kind']) {
+  const { snapshot, schema, mapId } = context
+  const recovery = snapshot.recovery
+  const item = schema.data?.categories?.flatMap((category) => category.items)
+    .find((entry) => entry.key === PATROL_FAILURE_POLICY_KEY)
+  const problem = (() => {
+    if (mode === 'demo') return '界面演示不支持失败航线恢复'
+    if (!context.connected || mode !== 'real') return '等待后端确认可恢复的航线'
+    if (snapshot.recovery_reason) return snapshot.recovery_reason
+    if (!recovery?.token) return '本次会话没有可安全重试的失败航线'
+    if (recovery.map_id !== mapId) return '失败航线不在当前查看的地图，切回对应地图后再试'
+    if (item && item.value !== recovery.policy) return '航线失败处理已变化，等待恢复状态刷新'
+    if (recovery.execution !== 'teleport') return '当前恢复方式不受支持'
+    return ''
+  })()
+  const key = recovery && JSON.stringify([
+    recovery.token, recovery.map_id, recovery.route_id, recovery.policy, recovery.execution,
+    recovery.waypoint, recovery.skipped_altitudes,
+  ])
+  return { recovery, problem, key }
 }
 
 /** 旧配置仍由后端兼容；新界面只允许用户明确切换后启动航线巡航。 */

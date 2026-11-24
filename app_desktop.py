@@ -506,7 +506,23 @@ def main(args, startup):
                             pass
                         close_guard.force_mock_test_close()
 
-                window.events.loaded += verify_close_guard if args.smoke_case == 'close-guard' else verify_window
+                def verify_native_window():
+                    # 请求 edgechromium 不等于实际使用它；验收已载入页面的真实宿主及控件。
+                    try:
+                        from System.Windows.Forms import Form
+                        from Microsoft.Web.WebView2.WinForms import WebView2
+                        form = window.native
+                        smoke.update(renderer=webview.renderer, clr_backend=desktop_runtime['backend'])
+                        if webview.renderer != 'edgechromium' or not isinstance(form, Form) or not isinstance(form.webview, WebView2):
+                            raise RuntimeError('窗口不是 WinForms / WebView2，不能通过原生验收')
+                        smoke.update(native_form=str(form.GetType().FullName), native_control=str(form.webview.GetType().FullName))
+                    except Exception as exc:
+                        smoke.update(ok=False, reason=str(exc))
+                        close_guard.force_mock_test_close()
+                        return
+                    (verify_close_guard if args.smoke_case == 'close-guard' else verify_window)()
+
+                window.events.loaded += verify_native_window
 
                 def timeout():
                     time.sleep(60)

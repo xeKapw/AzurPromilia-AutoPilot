@@ -108,7 +108,7 @@ class Actuator:
                         refresh_interval=self.refresh_interval,
                         owned_keys=sorted(self.flight._held_keys))
 
-    def hold(self, now) -> bool:
+    def hold(self, now, *, allow_start=True) -> bool:
         """沿历史控制节拍开始/维持W；旧画面只禁止续期，释放由runner守卫和硬看门狗负责。"""
         self._require_active()
         holding = self.holding
@@ -125,7 +125,7 @@ class Actuator:
             self._refresh_completed_at = self.clock.perf_counter()
             self.stats["refreshes"] += 1
             return True
-        if not (self.input_allowed(self.task) and self.strict()):
+        if not allow_start or not (self.input_allowed(self.task) and self.strict()):
             self.stats["denied"] += 1
             return False
         if not self.flight.start_direction("W", screen_guard=self.guard):
@@ -134,6 +134,15 @@ class Actuator:
         self._refresh_completed_at = self.clock.perf_counter()
         self.stats["holds"] += 1
         return True
+
+    def start_vertical(self, direction, seconds, token, *, active_guard, admission_deadline):
+        """辅助升降不续 W；准入只消费本 tick 的新鲜守卫。"""
+        self._require_active()
+        if not (self.holding and self.input_allowed(self.task) and self.strict()):
+            return None
+        return self.flight.start_vertical_hold(direction, seconds, action_token=token,
+            screen_guard=active_guard, active_guard=active_guard,
+            admission_deadline=admission_deadline, guard_after_release=True)
 
     def release(self):
         self.flight.release_all()

@@ -169,6 +169,9 @@ const context = {
 }
 const start = patrolStartState(context)
 assert.equal(start.problem, '')
+const recordingContext = { ...context, snapshot: { ...context.snapshot, recording_active: true } }
+assert.match(patrolStartState(recordingContext).problem, /先到航线页停止录制/)
+assert.notEqual(patrolStartState(recordingContext).token, start.token)
 assert.equal(start.calibration.value, '仅大地图')
 const changedItem = (key, update) => {
   const next = structuredClone(context)

@@ -1,8 +1,10 @@
 """AA复用A的运动顺序；独立领取发现结果与发布报告，不修改任务配置。"""
 from __future__ import annotations
 
-from collections import OrderedDict
-from dataclasses import dataclass
+from base64 import b64encode
+from collections import OrderedDict, deque
+from dataclasses import asdict, dataclass, replace
+import math
 import re
 import sys
 import threading
@@ -11,10 +13,18 @@ from types import MappingProxyType
 
 from src import experiment_registry
 from src.perception.selection import MODE_KEY as PERCEPTION_MODE_KEY, EXISTING as PERCEPTION_EXISTING
+from src.map.altitude_diagnostics import ALTITUDE_INTERRUPTION_REASONS
 from src.map.geometry import Point
+from src.map.patrol_recovery import FailureCode
 from src.map.wasd_navigation import NavigationError
 from .aa_report import AAReportWriter, IOContext, ReportFreezer, FreezeBudgetExceeded
 from .aa_brain import AABrain
+from src.map.patrol_routes import effective_altitude_mode
+from .aa_continuity import (has_stopping_room, native_progress, sift_speed, straight_heading,
+                            altitude_room, transit_corner, shape_pause_room, shape_window)
+from .arrow import ROI_HALF
+from .brain import ALIGN, ANCHOR, CRUISE, Command
+from .geometry import MINIMAP_CENTER_RATIO, REF_HEIGHT, angle_diff, bearing
 from .recorder import AARecorder
 from . import (SCHEME_AA, SCHEME_CONFIG_KEY, BACKGROUND_CONFIG_KEY, TWO_STAGE_CONFIG_KEY,
                RECOVERY_CONFIG_KEY)
@@ -67,6 +77,35 @@ class AAPatrolRunner(AutopilotPatrolRunner):
     CONTROL_SCHEMES = (SCHEME_AA,)
     # 无构造的离线执行器替身保持既有AA默认合同；真实实例总由冻结选择覆盖。
     _async_report = _before_yaw = _continuous_turn = _timely_intake = True
+    _ALTITUDE_MODE_REASONS = {
+        'guarded_dispatch': '到点及导航守卫通过，已确认前进中升降派发',
+        'smooth_disabled': '未选择平滑升降，按原方式停车升降',
+        'legacy_turn': '基础转身控制不支持平滑升降，按原方式停车升降',
+        'point_not_eligible': '航点类型或状态不支持平滑升降',
+        'duration_not_eligible': '动作时长不符合平滑升降范围，保留原停车动作时长',
+        'hold_not_owned': '前进键未处于同一次持续持有',
+        'flight_guard': '当前没有新鲜的空中世界画面',
+        'navigation_interrupted': '定位丢失或当前已有导航恢复／动作',
+        'frame_stale': '当前控制帧已失鲜',
+        'current_arrow_missing': '当前控制帧没有通过认证的角色箭头',
+        'arrow_support_lost': '取证窗内连续丢失箭头或未能及时重获',
+        'hold_not_settled': '持键时间不足或最近镜头修正后尚未取得直航证据',
+        'before_approach': '尚未进入本航点取证区',
+        'native_fix_missing': '缺少当前原生小地图定位',
+        'watchdog_denied': '无法确认当前前进键的独立截止',
+        'next_action_or_ground': '当前或下一航段为陆行',
+        'approach_ended': '有限到点取证窗已结束，恢复停车流程',
+        'not_straight': '航向或转弯走廊未通过认证',
+        'arrival_not_verified': '缺少新鲜原生小地图到点证据',
+        'no_stopping_room': '下一航段未留出足够安全停车距离',
+        'dispatch_not_admitted': '本轮导航决定未许可平滑升降派发',
+        'dispatch_not_fresh': '派发时飞行守卫、前进所有权或源帧不再有效',
+        'no_dispatch': '平滑升降未发出输入；仅在仍允许时走停车分支',
+        'dispatch_not_confirmed': '不能确认平滑升降派发；停止且不重试',
+    }
+    # 失败时最多保留三个无损小裁剪；每边最多 64 原始像素，不额外采帧、不缩放或重跑识别。
+    _ALTITUDE_ARROW_ROI_SPACING = (0., .5, 2.)
+    _ALTITUDE_ARROW_ROI_MAX_SIDE = 64
 
     def __init__(self, task, *args, **kwargs):
         if task.config.get(SCHEME_CONFIG_KEY) != SCHEME_AA:
@@ -84,6 +123,21 @@ class AAPatrolRunner(AutopilotPatrolRunner):
         self._before_yaw = selected['hold'] == 'before_yaw'
         self._continuous_turn = selected['turn'] == 'continuous'
         self._timely_intake = selected['intake'] == 'timely'
+        self._vertical_queue = deque()
+        self._deferred_passes = deque()
+        self._unstick = None
+        self._vertical = None
+        self._vertical_offer = None
+        self._vertical_interrupted = False
+        self._vertical_attempted = set()
+        self._vertical_sequence = 0
+        self._vertical_fallback = None
+        self._blind = None
+        self._blind_anchor = None
+        self._altitude_resume = None
+        self._altitude_resume_diagnostics = None
+        self._position_reanchor_used = False
+        self._reconfirm_local_results = None
         self._perception_mode = task.config.get(PERCEPTION_MODE_KEY, PERCEPTION_EXISTING)
         super().__init__(task, *args, **kwargs)
         trial = getattr(task, '_perception_trial', None)
@@ -152,6 +206,15 @@ class AAPatrolRunner(AutopilotPatrolRunner):
         if self._continuous_turn:
             self.brain = AABrain(self.waypoints, self.bcfg, self.gcfg, start_cursor=self.cursor,
                                 departure=departure, now=self.clock.perf_counter())
+            if getattr(self.task, '_patrol_recorded_path', False) is True:
+                self.brain.recorded_context = self.controller, self.route
+                self._recorded_since = self.clock.perf_counter()
+                self._recorded_epoch = None
+                self.auto_report['recorded_planning'] = dict(version='recorded-shape-corridor-v2', source='prior',
+                    prior_m_s=self.bcfg.cruise_speed/self.units, planning_m_s=self.bcfg.cruise_speed/self.units,
+                    last_sift_m_s=None, captured_at=None, windows=0, veto='startup')
+            self.brain.position_reanchor_allowed = self._position_reanchor_allowed
+            self.brain.position_reanchor_resume_allowed = self._position_reanchor_resume_allowed
             self.auto_report['aa_navigation'] = dict(version='bounded-reconfirm-feedback-v3',
                 pivot_distance_m=AABrain.PIVOT_DISTANCE_M, pivot_max_s=self.bcfg.pivot_max_s,
                 reconfirm_max_s=AABrain.RECONFIRM_MAX_S, recovery_max_s=AABrain.RECOVERY_MAX_S,
@@ -191,7 +254,13 @@ class AAPatrolRunner(AutopilotPatrolRunner):
             else:
                 self._shadow_source_invalid += 1
                 self.auto_report['aa_shadow_source_invalid'] = self._shadow_source_invalid
-        return super()._perceive(frame, stamp)
+        result = super()._perceive(frame, stamp)
+        if self._altitude_resume is not None:
+            try:
+                self._sample_altitude_arrow(frame, stamp)
+            except Exception as exc:
+                self.auto_report['altitude_resume_diagnostics_error'] = type(exc).__name__
+        return result
 
     def _slow_job(self, frame, stamp, pose, pose_error, source_context=None):
         result = super()._slow_job(frame, stamp, pose, pose_error, source_context)
@@ -264,6 +333,10 @@ class AAPatrolRunner(AutopilotPatrolRunner):
                 prior_policy='frozen_stop_origin_local_only'))
             if not valid:
                 return False  # 迟到/暂停/旧松键代次结果不得买回预算或进入导航融合。
+            results = getattr(self, '_reconfirm_local_results', None)
+            if results is None or results[0] is not recovery:
+                results = self._reconfirm_local_results = (recovery, deque(maxlen=12))
+            results[1].append(raw)
             fix = raw
         result = super()._on_fix(fix)
         if isinstance(fix, _DiscoveryFixResult):
@@ -341,18 +414,1092 @@ class AAPatrolRunner(AutopilotPatrolRunner):
     def _event(self, row):
         if (self._continuous_turn and row.get('event') == 'yaw_dispatched'
                 and isinstance(self.brain, AABrain)):
-            self.brain.note_yaw(row['pixels'], self.est.state(row['at']).pixels_per_degree)
-        return super()._event(row)
+            ppd = self.est.state(row['at']).pixels_per_degree
+            self.brain.note_yaw(row['pixels'], ppd)
+        result = super()._event(row)
+        recovery = getattr(self, '_unstick', None)
+        owned_start = (row.get('event') == 'W_started' and self.act.holding
+                       and getattr(self.flight, 'forward_key', None) in (row.get('input') or {}).get('owned_keys', ()))
+        if recovery and owned_start:
+            if (row.get('cursor') == recovery['cursor'] and self.brain.phase in ('pivot', CRUISE)
+                    and recovery['started'] is None):
+                recovery.update(started=row['at'], epoch=self.act.stats['holds'])
+            else:
+                self._unstick = None  # 后续另一次普通起步不能继承这次动作预算。
+        if (owned_start and getattr(self, '_altitude_resume', None) is not None
+                and row.get('cursor') == self._altitude_resume):
+            self._altitude_resume_diagnostics.update(forward_at=row['at'], forward_epoch=self.act.stats['holds'])
+            self._note_altitude_resume(row['at'], 'forward_dispatched')
+        return result
+
+    def _recorded_planning(self, now, st):
+        brain = self.brain
+        diag = self.auto_report['recorded_planning']
+        brain.recorded_clear = brain.recorded_speed = None
+        index = brain.cursor
+        fixes = self.est.recent_fixes
+        gap = any(e.get('recording_gap_before') or e.get('ground_arrival') for e in self.route[index:index+2])
+        current = (st.last_fix_at is not None and 0 <= now-st.last_fix_at <= .6 and fixes
+                   and fixes[-1]['captured_at'] == st.last_fix_at and fixes[-1]['source'] == 'sift'
+                   and not fixes[-1].get('reset') and 0 < fixes[-1]['sigma'] <= 2.5*self.units
+                   and all(math.isfinite(v) for v in fixes[-1]['position']))
+        current_arrow = self._current_arrow(now, st)
+        veto = ('gap_or_ground' if gap else 'fix' if not current else
+                'flight_guard' if self._world_airborne() is None or not self._tick_frame_fresh(now) else
+                'phase' if brain.phase not in ('align', CRUISE) or self._blind
+                or brain._recovery_deadline is not None else
+                'current_arrow_missing' if not current_arrow else
+                'arrow_sigma' if st.arrow_sigma is None or not 0 < st.arrow_sigma <= 8. else None)
+        if veto is None:
+            brain.recorded_clear = st.t
+            if not self.act.holding or not st.holding or brain.phase != CRUISE:
+                veto = 'not_cruising'
+        epoch = self.act.stats['holds']
+        # 单张低分只暂停使用，不删掉本次实测样本窗；失帧/连丢/改段/松键不能继承。
+        previous = getattr(self, '_planning_arrow', None)
+        benign_miss = (veto == 'current_arrow_missing' and self._benign_arrow_miss()
+                       and previous is not None and previous[:2] == (index, epoch)
+                       and 0 < self._control_frame_stamp-previous[2] <= .2
+                       and brain.phase == CRUISE and st.holding and self.act.holding and st.steady)
+        self._planning_arrow = (index, epoch, self._control_frame_stamp) if veto is None else None
+        if (veto and not benign_miss) or epoch != self._recorded_epoch:
+            self._recorded_since, self._recorded_epoch = now, epoch
+        stamp = diag['captured_at']
+        if veto is None and (stamp is None or st.last_fix_at-stamp >= 1.2):
+            measured = sift_speed(st, fixes, since=max(self._recorded_since, stamp or -math.inf),
+                                  prior=self.bcfg.cruise_speed, units=self.units)
+            if measured is not None:
+                diag.update(last_sift_m_s=measured/self.units, captured_at=st.last_fix_at, windows=diag['windows']+1)
+                stamp = st.last_fix_at
+        if veto is None and stamp is not None and self._recorded_since <= stamp and 0 <= now-stamp <= 2.4:
+            brain.recorded_speed = diag['last_sift_m_s']*self.units
+        diag.update(source='native_sift' if brain.recorded_speed is not None else 'prior_or_vo',
+                    planning_m_s=brain._planning_speed(st)/self.units,
+                    veto=veto or (None if brain.recorded_speed is not None else 'no_stable_window'))
+
+    _shape_previous = _shape_pause = _shape_recover = _shape_tail = None
+    _SHAPE_PAUSE_LIMIT = .24  # 从上一合格帧的采集时刻算起，绝不从拒绝帧重新计时。
+
+    def _shape_scope(self, now, st):
+        b,tail = self.brain,self._shape_tail
+        if b._shape_cursor == b.cursor:
+            return True
+        # 只在刚由实测横截面交接的下一腿、同次 W、原圈内短尾保护；不把整条录制线纳入此门。
+        return (tail is not None and (b.cursor,self.act.stats['holds']) == tail[:2]
+                and st.holding and self.act.holding and 0 <= now-tail[2] <= 1.
+                and math.dist(st.position,b.route[b.cursor-1].xy) <= b.route[b.cursor-1].radius)
+
+    def _stop_shape_reading(self, now, reason, *, evidence_only=True):
+        self._shape_recover = (self.brain.cursor, now, now+self.brain.RECONFIRM_MAX_S,
+                               self.act.stats['holds'], evidence_only)
+        self.brain._begin_stop(now,after=ALIGN,reason=reason)
+        return Command()
+
+    def _shape_pause_tick(self, now, st, prev):
+        b = self.brain
+        if self._shape_pause is not None:
+            cursor,epoch,until,miss = self._shape_pause
+            self._shape_pause = None
+            if (now < until and cursor == b.cursor and epoch == self.act.stats['holds'] and st.holding
+                    and self.act.holding and b._recorded_clear_at(st) and self._control_frame_stamp > miss
+                    and shape_window(b,cursor,st,st.speed) is not None and self.flight.clear_forward_hold_limit()):
+                return None  # 真正的新箭头/原生定位/净空恢复，交回原决策，不复用被拒帧。
+            pure = (self.auto_report['recorded_planning']['veto'] == 'current_arrow_missing'
+                    and cursor == b.cursor and epoch == self.act.stats['holds'] and self.act.holding
+                    and st.holding and not self.act.cancelled())
+            return self._stop_shape_reading(now,'shape_arrow_pause_ended',evidence_only=pure)
+        if prev is None or self.auto_report['recorded_planning']['veto'] != 'current_arrow_missing':
+            return None
+        cursor,epoch,stamp,heading = prev
+        if (cursor != b.cursor or epoch != self.act.stats['holds'] or b._shape is None or not b.target
+                or not b._plan or b._plan.reason != 'recorded_shape_corridor' or b.phase != CRUISE
+                or self._blind or b._recovery_deadline or self._vertical or self._vertical_queue
+                or self._altitude_resume is not None or not st.holding or not self.act.holding or self.act.cancelled()):
+            return None
+        frame = self._control_frame_stamp; reading = self._tick_arrow
+        until = stamp+self._SHAPE_PAUSE_LIMIT
+        # raw 只作否决：不是角色真值，不写入滤波器。缺少候选/方向冲突/别的拒绝均不能暂停。
+        if (not 0 < frame-stamp <= .14 or not 0 <= now-frame <= .1 or until <= now
+                or reading is None or reading.accepted or reading.reason != 'score'
+                or not .70 <= reading.score < .80 or not reading.margin >= .04 or reading.raw_heading is None
+                or not abs(angle_diff(reading.raw_heading,heading)) <= 15.
+                or not abs(angle_diff(st.camera_yaw,b._shape.course)) <= 12.
+                or not abs(angle_diff(bearing(*st.velocity),st.camera_yaw)) <= 12.
+                or not shape_pause_room(b._shape,st,self.est.recent_fixes[-1],seconds=until-now,
+                    speed=1.4*max(b._planning_speed(st),self.speed),units=self.units,controller=self.controller)):
+            return None
+        # 同一真实 W 的独立硬墙，安装时复核前台和原有心跳；不启动也不续期。
+        deadline = self.clock.monotonic()+(until-self.clock.perf_counter())
+        if not self.flight.limit_forward_hold_until(deadline):
+            return self._stop_shape_reading(now,'shape_arrow_watchdog_denied',evidence_only=False)
+        self._shape_pause = cursor,epoch,until,frame
+        self._event(dict(event='aa_shape_arrow_pause', at=now, cursor=cursor, source_at=stamp, until=until))
+        cmd = self._straight_tick(now,st)
+        cmd.reason = 'shape_arrow_pause'
+        return cmd
+
+    def _decide(self, now, st):
+        self._vertical_offer = None
+        if self._vertical is not None:
+            wait = self._poll_vertical(now, st)
+            if wait is not None:
+                return wait  # 不进入规划、过点、排队、yaw 或心跳路径。
+        prev, self._shape_previous = self._shape_previous, None
+        if isinstance(self.brain, AABrain) and self.brain.recorded_context is not None:
+            self._recorded_planning(now, st)
+            if self._shape_recover is not None:
+                cursor,stopped,until,epoch,evidence_only = self._shape_recover
+                if cursor != self.brain.cursor or epoch != self.act.stats['holds']:
+                    raise NavigationError('录制航段停键重确认期间游标或输入代次变更')
+                if now >= until:
+                    message = '录制航段失去当前箭头，已停键；未在限时内取得新的飞行证据'
+                    # 仅纯证据超时可请求原路线局部失败。所有键松开、守卫、前台及最终清理仍独立验证。
+                    if (evidence_only and self.brain.phase == ALIGN
+                            and self.auto_report['recorded_planning']['veto'] == 'current_arrow_missing'
+                            and not self.brain._lost(now,st) and st.last_fix_at is not None
+                            and stopped < st.last_fix_at <= now and not st.holding and not self.act.holding
+                            and self.act.keys_released() and not self.act.cancelled() and not self._vertical
+                            and not self._vertical_queue and not self._deferred_passes and not self._vertical_offer
+                            and 0 <= st.speed <= self.bcfg.stop_speed_m*self.units and self._tick_frame_fresh(now)
+                            and self._world_airborne() is not None):
+                        cmd = Command()
+                        self.brain._fail_alignment(now,st,cmd,message,code='reconfirm_timeout')
+                        cmd.route_failure = FailureCode.RECONFIRM_TIMEOUT
+                        return cmd
+                    raise NavigationError(message)
+                if self.brain.phase == ALIGN:
+                    if (st.holding or self.act.holding or not self.brain._recorded_clear_at(st) or st.arrow_captured_at <= stopped
+                            or st.last_fix_at <= stopped):
+                        return Command()  # 不让原地转身流程凭保留的旧箭头重新按 W。
+                    self._shape_recover = None
+            pause = self._shape_pause_tick(now, st, prev)
+            if pause is not None:
+                return pause
+            wp = self.brain.target
+            if (wp and self.brain.phase == CRUISE and not (wp.has_action or wp.final or wp.must_reach)
+                    and not self._vertical and not self._vertical_queue and not self._blind
+                    and not self._current_arrow(now,st) and self._shape_scope(now,st)):
+                # 仅走廊及交接短尾不可回退为旧直通；其他普通航段沿用既有保护。
+                pure = self.auto_report['recorded_planning']['veto'] == 'current_arrow_missing'
+                return self._stop_shape_reading(now,'recorded_cruise_arrow_missing',evidence_only=pure)
+        brain = self.brain
+        if not isinstance(brain, AABrain):
+            return super()._decide(now, st)
+        if self._altitude_resume is not None:
+            if (brain.cursor == self._altitude_resume and brain.phase == CRUISE and not st.holding
+                    and self._current_arrow(now, st)):
+                # 上一帧申请可能被输入门否决，不能在别的方向上补发旧起步。
+                desired = brain._pursuit(st, brain.cursor, 0.)
+                if (brain._raw_heading(now, st) is None or abs(angle_diff(desired, st.camera_yaw)) > self.bcfg.align_tolerance_deg
+                        or abs(angle_diff(desired, st.arrow_heading)) > self.bcfg.pivot_exit_gap_deg):
+                    brain._set('align', now)
+            if brain.cursor == self._altitude_resume and not self._current_arrow(now, st):
+                # 不改变估计器、原始分数或拒绝诊断，只禁止本步使用上一帧的箭头。
+                st = replace(st, arrow_heading=None, arrow_captured_at=None, arrow_sigma=None)
+                if brain.phase == CRUISE and not st.holding:
+                    # 已结束对准却一直无可用于起步的帧，不重开对准/恢复预算。
+                    diag = self._altitude_resume_diagnostics
+                    until = diag.setdefault('start_arrow_deadline', now+self.bcfg.pivot_max_s)
+                    self._note_altitude_resume(now, 'waiting_fresh_arrow')
+                    if now >= until:
+                        cmd = Command()
+                        brain._fail_alignment(now, st, cmd, '升降后前进起步缺少当前帧箭头')
+                        return cmd
+                    return Command()
+            if brain.cursor != self._altitude_resume:
+                self._note_altitude_resume(now, 'cursor_changed')
+                self._altitude_resume = self._altitude_resume_diagnostics = None
+            elif brain.phase in ('align', 'pivot'):
+                reason = ('waiting_world_airborne' if self._world_airborne() is None else
+                          'waiting_fresh_arrow' if brain._raw_heading(now, st) is None else
+                          'reconfirming_next_leg' if brain._reconfirm is not None else 'aligning_next_leg')
+                self._note_altitude_resume(now, reason)
+            elif brain.phase == CRUISE:
+                diag = self._altitude_resume_diagnostics
+                owned = st.holding and self.act.holding and diag.get('forward_epoch') == self.act.stats['holds']
+                if (owned and self._world_airborne() is not None and self._current_arrow(now, st)
+                        and native_progress(self.est.recent_fixes, since=diag['forward_at'], now=now,
+                                            last=st.last_fix_at, course=st.arrow_heading, units=self.units)):
+                    self._note_altitude_resume(now, 'forward_continues')
+                    self._altitude_resume = self._altitude_resume_diagnostics = None
+                else:
+                    self._note_altitude_resume(now, 'waiting_forward_motion' if owned else 'waiting_forward_dispatch')
+        index = brain.cursor
+        busy = bool(self._vertical or self._vertical_queue)
+        brain.transit_cursor = brain.transit_stamp = None
+        offer = None
+        if brain.phase == CRUISE and brain.target.has_action:
+            reason = self._stationary_reason(index)
+            if reason is None:
+                offer, reason = self._can_start_vertical(now, st)
+                if offer or reason == 'arrival_not_verified':
+                    if brain._plan and brain._plan.reason == 'action':
+                        brain._plan_latched = False
+                    brain.transit_cursor = index
+                    brain.transit_stamp = offer['proof'] if offer else None
+                else:
+                    brain._plan = None
+                    brain._plan_latched = False
+            if index not in self._vertical_attempted:
+                self._vertical_fallback = (index, reason)
+        if not busy and brain.transit_cursor is None:
+            blind = self._decide_blind(now, st)
+            if blind is not None:
+                return blind
+        prior, event_start = len(brain.passed), len(brain.events)
+        cmd = super()._decide(now, st)
+        if brain.cursor != index:
+            self._shape_tail = None
+            if (not busy and not offer and brain.cursor == index+1 and cmd.hold and st.holding and self.act.holding
+                    and len(brain.passed) > prior and brain.passed[-1].get('arrival_evidence') == 'native_sift_ordered_cross_section'):
+                self._shape_tail = brain.cursor,self.act.stats['holds'],now
+            if offer:
+                self._vertical_offer = offer
+        if self._vertical_offer or busy:
+            for event in brain.events[event_start:]:
+                if event['event'] == 'waypoint_passed':
+                    event['event'] = 'waypoint_position_verified'
+            self._deferred_passes.extend(brain.passed[prior:])
+            del brain.passed[prior:]
+            if not cmd.hold or cmd.brake or cmd.request or brain.phase != CRUISE:
+                if self._vertical_offer:
+                    self._queue_vertical(self._vertical_offer, st)
+                    self._vertical_offer = None
+                self._abort_vertical('navigation_interrupted')
+                raise NavigationError('升降队列被导航保护中断；停止且不重复执行')
+            cmd.continue_only = True  # 不限制导航鼠移，也不允许重新起 W。
+        elif (cmd.hold and not cmd.yaw_pixels and not cmd.brake and not cmd.request and index == brain.cursor
+                and st.holding and self.act.holding and brain._shape_state is st and brain._shape is not None
+                and brain._plan and brain._plan.reason == 'recorded_shape_corridor' and brain._recorded_clear_at(st)):
+            self._shape_previous = index,self.act.stats['holds'],self._control_frame_stamp,st.arrow_heading
+        return cmd
+
+    def _position_reanchor_allowed(self, now, recovery):
+        if (self._position_reanchor_used or self._reanchors >= self.MAX_REANCHORS
+                or self.strategy != '大地图+小地图' or not self._tick_frame_fresh(now)
+                or self._world_airborne() is None or self.act.cancelled() or not self.act.keys_released()):
+            return False
+        d = recovery['diagnostics']
+        gates = d['gates']
+        if (d['fix_count'] != 0 or not gates['released'] or not gates['stop_speed'] or not gates['drift']
+                or not all(ok for key, ok in gates.items() if key.startswith('arrow_'))):
+            return False
+        results = self._reconfirm_local_results
+        if results is None or results[0] is not recovery:
+            return False
+        since = recovery['quiet_since']
+        if since is None:
+            return False
+        # rejected few_inliers 的散票不是坐标；accepted 后被滤波拒绝的点却是冲突，不能开图兜底。
+        weak = {'few_inliers', 'few_matches', 'few_query_keypoints', 'query_mask_too_small'}
+        recent = {f.captured_at: f for f in results[1] if recovery['released_since'] <= f.captured_at <= now}
+        if (not recent or any(f.accepted or f.backend != 'sift' or f.reason not in weak | {'votes_outside_window'}
+                              for f in recent.values())):
+            return False
+        # 单次窗外散票不当真测量，连续或占多数的窗外结果仍拒；要求静止后的重复弱纹理证据。
+        usable = [stamp for stamp, fix in recent.items() if stamp >= since and fix.reason in weak]
+        return (len(usable) >= 3 and max(usable)-min(usable) >= .35 and now-max(usable) <= .6
+                and sum(f.reason == 'votes_outside_window' for f in recent.values()) <= 1)
+
+    def _position_reanchor_resume_allowed(self, now, st):
+        verdict = self._world_airborne()
+        return (verdict is not None and verdict.stamp >= self._resumed_at
+                and self._tick_frame_fresh(now) and self._control_frame_stamp >= self._resumed_at
+                and not self.act.cancelled() and self.act.keys_released()
+                and self.brain._raw_heading(now, st) is not None
+                and st.arrow_captured_at >= self._resumed_at
+                and self._envelope(st) == 'ok')
+
+    def _request(self, cmd):
+        if cmd.request == 'position_reanchor':
+            self._position_reanchor()
+            return None
+        return super()._request(cmd)
+
+    def _position_reanchor(self):
+        task, brain = self.task, self.brain
+        now = self.clock.perf_counter()
+        recovery = self._aa_reconfirm()
+        if recovery is None or not self._position_reanchor_allowed(now, recovery):
+            raise NavigationError('停稳位置复核条件已变化；不打开大地图')
+        # 读图与转身共用原有总恢复硬限；留出关图后新鲜箭头的窗口。
+        deadline = brain._recovery_deadline - .7
+        self._event(dict(event='position_reanchor_requested', at=now, cursor=brain.cursor, deadline=deadline))
+
+        def checkpoint(*, transition_key=None):
+            with self.flight._lock:
+                keys = set(self.flight._held_keys)
+            if (self.clock.perf_counter() >= deadline or self._aa_reconfirm() is not recovery
+                    or self.act.cancelled() or not self.act.input_allowed(task)
+                    or keys - ({transition_key} if transition_key else set())):
+                raise NavigationError('停稳位置复核超时或失去输入授权；不恢复飞行')
+            self._check_context()
+            self._check_mask_config()
+
+        accepted = False
+        try:
+            checkpoint()
+            self._halt()
+            checkpoint()
+            after_halt = self.clock.perf_counter()
+            if not self._position_reanchor_allowed(after_halt, recovery):
+                raise NavigationError('停稳证据已变化；不打开大地图')
+            stopped = self.est.state(after_halt)
+            if (stopped.holding or not math.isfinite(stopped.speed)
+                    or stopped.speed > self.bcfg.stop_speed_m*self.units
+                    or math.dist(stopped.position, recovery['origin']) > brain.STOP_DRIFT_M*self.units):
+                raise NavigationError('位置复核前角色尚未停稳或漂移过大；不开图')
+            self._position_reanchor_used = True
+            self._reanchors += 1
+            label = f'autopilot_position_reanchor_{self._reanchors}'
+            first, error1, measurement, error = task._patrol_position_reanchor_pair(label, deadline, checkpoint)
+            checkpoint()
+            at = self.clock.perf_counter()
+            if (not first.verified or not measurement.verified or first.context != self._context
+                    or measurement.context != self._context or first.frame_id == measurement.frame_id
+                    or first.source != 'bigmap_player_marker' or measurement.source != 'bigmap_player_marker'
+                    or not now <= first.captured_at <= measurement.captured_at <= at
+                    or measurement.captured_at-first.captured_at < .2 or at-measurement.captured_at > 3.
+                    or not all(math.isfinite(v) and 0 <= v <= self.ANCHORED_ERROR_M*self.units for v in (error1, error))):
+                raise NavigationError('大地图补位缺少同会话两张新鲜已验证的测量')
+            position = measurement.position.as_tuple()
+            p = Point(*position)
+            sigma = max(error1, error, .5*self.units)
+            margin = sigma + 2.*self.units
+            if (not all(math.isfinite(v) for v in position + first.position.as_tuple())
+                    or first.position.distance_to(measurement.position) > 3.*self.units
+                    or any(math.dist(sample.position.as_tuple(), recovery['origin']) > brain.STOP_DRIFT_M*self.units
+                           for sample in (first, measurement))
+                    or self.controller.clearance(p) < margin
+                    or not self.controller.safe_leg(p, Point(*brain.target.xy))):
+                raise NavigationError('大地图补位与停稳位置冲突或安全余量不足')
+            # 只替换估计位置，不写到点/发现/路径证据，不复用大图朝向。
+            self.est.observe_anchor(position, sigma, measurement.captured_at, source='bigmap_position_only')
+            self._raw_fixes.clear()
+            self._stage = None
+            self._resume()
+            checkpoint()
+            brain.on_position_reanchor(recovery, captured_at=measurement.captured_at,
+                                       world_after=self.clock.perf_counter())
+            self.report['calibration_strategy']['bigmap_midroute_fixes'] += 1
+            self.auto_report['stats']['anchors'] += 1
+            accepted = True
+            self._event(dict(event='position_reanchor_verified', at=self.clock.perf_counter(), cursor=brain.cursor,
+                             captured_at=measurement.captured_at, x=position[0], y=position[1], error=sigma))
+        finally:
+            if not accepted:
+                self._event(dict(event='position_reanchor_failed', at=self.clock.perf_counter(), cursor=brain.cursor))
+
+    def _note_altitude_resume(self, now, reason):
+        current = self.auto_report.get('altitude_resume')
+        if current is None or (current['cursor'], current['reason']) != (self._altitude_resume, reason):
+            row = dict(event='altitude_resume', cursor=self._altitude_resume, at=now, reason=reason)
+            self.auto_report['altitude_resume'] = row
+            self._event(row)
+
+    def _begin_altitude_resume_diagnostics(self, index):
+        self._altitude_resume = self.brain.cursor
+        self._unstick = dict(cursor=self.brain.cursor, started=None, last=None, attempts=0, epoch=None)
+        self._altitude_resume_diagnostics = dict(
+            action_cursor=index, cursor=self.brain.cursor, after=self.brain._post_altitude[1],
+            reads=0, accepted=0, rejections={}, last_read=None, samples=[])
+
+    def _sample_altitude_arrow(self, frame, stamp):
+        diag = self._altitude_resume_diagnostics
+        reading = self._tick_arrow
+        if (diag is None or reading is None or self.brain.cursor != diag['cursor']
+                or not math.isfinite(stamp) or stamp <= diag['after']):
+            return
+        if diag['last_read'] is not None and stamp <= diag['last_read']['captured_at']:
+            return
+        # 只保存本 tick 已有的冻结读数；只在失败终态转换分数，不在控制节拍重复识别或格式化。
+        accepted = reading.accepted
+        diag['reads'] += 1
+        if accepted:
+            diag['accepted'] += 1
+        else:
+            rejected = diag['rejections']
+            rejected[reading.reason] = rejected.get(reading.reason, 0) + 1
+        row = dict(captured_at=stamp, accepted=accepted, reading=reading)
+        diag['last_read'] = row
+        samples = diag['samples']
+        if (len(samples) >= len(self._ALTITUDE_ARROW_ROI_SPACING)
+                or stamp - diag['after'] < self._ALTITUDE_ARROW_ROI_SPACING[len(samples)]):
+            return
+        try:
+            sample = dict(row, roi_status='failure_images_disabled')
+            if getattr(self.task, '_patrol_failure_evidence', None) is not None:
+                sample['roi_status'] = 'source_identity_unavailable'
+                metadata = self.task.metadata_for_frame(frame)
+                if metadata is not None and metadata.timestamp == stamp:
+                    sample.update(frame_sequence=int(metadata.sequence), roi_status='unsupported_roi')
+                    roi = self._altitude_arrow_roi(frame)
+                    if roi is not None:
+                        sample.update(roi_status='buffered', roi=roi)
+            samples.append(sample)
+        except Exception:
+            # 诊断读取失败不掩盖导航错误，也不补拍或重试该样本槽。
+            samples.append(dict(row, roi_status='sample_unavailable'))
+
+    def _altitude_arrow_roi(self, frame):
+        if (getattr(frame, 'ndim', 0) != 3 or frame.shape[2] != 3 or frame.dtype.name != 'uint8'):
+            return None
+        h, w = frame.shape[:2]
+        # 包住现有箭头读取窗在原帧中的位置，不走 crop_minimap 的整帧滤波与重采样。
+        cx, cy = MINIMAP_CENTER_RATIO[0]*w, MINIMAP_CENTER_RATIO[1]*h
+        radius = (ROI_HALF+1)*h/REF_HEIGHT
+        x0, y0 = math.floor(cx-radius), math.floor(cy-radius)
+        x1, y1 = math.ceil(cx+radius), math.ceil(cy+radius)
+        if (not 0 <= x0 < x1 <= w or not 0 <= y0 < y1 <= h
+                or max(x1-x0, y1-y0) > self._ALTITUDE_ARROW_ROI_MAX_SIDE):
+            return None
+        return dict(bbox_xyxy=[x0, y0, x1, y1], frame_size=[w, h], shape=[y1-y0, x1-x0, 3],
+                    data=frame[y0:y1, x0:x1].tobytes(order='C'))
+
+    def _freeze(self, status):
+        try:
+            diag = getattr(self, '_altitude_resume_diagnostics', None)
+            if diag is not None and self.brain.cursor == diag['cursor'] and 'altitude_resume_failure' not in self.auto_report:
+                last = self.auto_report.get('altitude_resume', {})
+                def arrow_row(row):
+                    result = dict(row)
+                    result.update(result.pop('reading').to_dict())
+                    return result
+
+                samples = []
+                for row in diag['samples']:
+                    sample = arrow_row(row)
+                    if sample['roi_status'] == 'buffered':
+                        roi = dict(sample['roi'])
+                        roi.update(encoding='base64_raw_bgr8', data=b64encode(roi['data']).decode('ascii'))
+                        sample.update(roi_status='saved_in_report', roi=roi)
+                    samples.append(sample)
+                last_read = diag['last_read']
+                text = str(status)
+                termination = ('foreground_lost' if '游戏失去前台' in text else
+                               'input_gate' if '焦点/输入门控拒绝' in text else
+                               'direction_reconfirm' if '重确认超时' in text or '缺少当前帧箭头' in text else
+                               'other')
+                self.auto_report['altitude_resume_failure'] = dict(
+                    diag, samples=samples, rejections=dict(diag['rejections']),
+                    last_read=arrow_row(last_read) if last_read is not None else None,
+                    status=text[:500], stage=last.get('reason'), termination=termination,
+                    clock='perf_counter', scope='diagnostics_only')
+        except Exception as exc:
+            self.auto_report['altitude_resume_diagnostics_error'] = type(exc).__name__
+        return super()._freeze(status)
+
+    def _straight_tick(self, now, st):
+        # 不调用旧航点判定，也不能把本 tick 时间累加两次。
+        self.brain._held_total += max(0., now-self.brain._last_t) if st.holding else 0.
+        self.brain._last_t = now
+        return Command(hold=True, continue_only=True)
+
+    def _world_airborne(self):
+        verdict = self.guard.verdict()
+        return verdict if verdict.fresh and verdict.screen == 'world' and verdict.flight == 'airborne' else None
+
+    def _vertical_screen_guard(self):
+        # FlightController 的独立 watchdog 仅查守卫缓存，不启动捕获或判断模型。
+        return self._world_airborne() is not None
+
+    def _decide_blind(self, now, st):
+        brain, active = self.brain, self._blind
+        anchor = st.last_fix_at
+        fusion = getattr(self.est, '_last_fix_fusion', None) or {}
+        reset = fusion.get('captured_at') == anchor and fusion.get('reason') == 'reset'
+        native = any(f['source'] == 'sift' and f['captured_at'] == anchor
+                     and not f.get('reset') for f in self.est.recent_fixes)
+        if (active is not None and anchor is not None and anchor > active['anchor']
+                and native and not reset and 0 <= now-anchor <= .6 and now < active['until'] and brain.phase == CRUISE
+                and brain.cursor == active['cursor'] and st.holding
+                and self.act.stats['holds'] == active['forward_epoch']
+                and self._world_airborne() is not None and self._tick_frame_fresh(now)
+                and self.flight.clear_forward_hold_limit()):
+            self._blind = None
+            self._event(dict(event='aa_blind_end', at=now, cursor=brain.cursor, reason='fresh_absolute_fix'))
+            return None
+        if active is None and (anchor is None or anchor == self._blind_anchor
+                               or not .8 <= now-anchor < 1.8 or brain.phase != CRUISE or not st.holding):
+            return None
+        wp = brain.target
+        possible = (brain.phase == CRUISE and wp is not None and not (wp.has_action or wp.must_reach or wp.final)
+                    and not reset and native
+                    and not brain._switched and brain._recovery_deadline is None
+                    and self._world_airborne() is not None and self.act.holding and not brain._lost(now, st)
+                    and self._tick_frame_fresh(now))
+        heading = None
+        if possible:
+            a, b = brain.leg()
+            heading = straight_heading(st, a, b, self.units)
+            nxt = brain.route[brain.cursor+1] if brain.cursor+1 < len(brain.route) else None
+            if (heading is not None and (nxt is None or math.dist(b, nxt.xy) <= self.units
+                    or abs(angle_diff(bearing(nxt.x-b[0], nxt.y-b[1]), heading[0])) > 6.)):
+                heading = None
+            if heading is not None:
+                # VO 只作同向运动和来源连续性的旁证，绝不是新的绝对位置。
+                quality = self.est.bridge_quality(now)
+                vo = quality.get('last_odometry') or {}
+                velocity = vo.get('velocity')
+                if (not quality.get('vo_continuous') or not vo.get('fused') or not vo.get('provenance_valid')
+                        or quality['last_trusted_absolute_at'] != anchor
+                        or quality['vo_gap_s'] > .6 or quality['motion_envelope_m'] >= 20.
+                        or not isinstance(velocity, (tuple, list)) or len(velocity) != 2
+                        or math.hypot(*velocity) < 2.*self.units
+                        or abs(angle_diff(bearing(*velocity), heading[0])) > 6.
+                        or not has_stopping_room(st, a, b, wp.radius, heading[0], seconds=1.,
+                            controller=self.controller, cfg=self.bcfg, guidance=self.gcfg)):
+                    heading = None
+        if (heading is not None and active is not None and active['cursor'] == brain.cursor
+                and anchor == active['anchor'] and now < active['until']
+                and self.act.stats['holds'] == active['forward_epoch']
+                and abs(angle_diff(heading[0], active['heading'])) <= 2.):
+            return self._straight_tick(now, st)
+        if active is not None:
+            self._blind = None
+            self._event(dict(event='aa_blind_end', at=now, cursor=brain.cursor, reason='evidence_or_budget'))
+            if brain.phase == CRUISE:
+                brain._begin_stop(now, after=ANCHOR, reason='blind_window_ended')
+                if self._world_airborne() is None or not self._tick_frame_fresh(now):
+                    return Command()  # 缺新画面时只松键，不派发刹车。
+                return brain._finish(st, Command())
+            return None
+        if heading is not None:
+            until = min(now+1., anchor+2., anchor+self.bcfg.lost_fix_age_s)
+            # 以同一次采样估计两个单调时钟的差，不把 perf_counter 当成按键时钟。
+            monotonic = self.clock.monotonic()
+            deadline = monotonic + (until-self.clock.perf_counter())
+            self._blind_anchor = anchor
+            limit = getattr(self.flight, 'limit_forward_hold_until', None)
+            if not callable(limit) or not limit(deadline):
+                brain._begin_stop(now, after=ANCHOR, reason='blind_window_ended')
+                return Command()
+            self._blind = dict(cursor=brain.cursor, anchor=anchor, heading=heading[0],
+                               forward_epoch=self.act.stats['holds'], until=until)
+            self._event(dict(event='aa_blind_start', at=now, **self._blind))
+            return self._straight_tick(now, st)
+        return None
+
+    def _tick_frame_fresh(self, now):
+        stamp = getattr(self, '_control_frame_stamp', None)
+        return stamp is not None and 0 <= now-stamp <= .3
+
+    def _current_arrow(self, now, st):
+        # 本帧被 score/margin 等门拒绝时，不能用估计器保留的上一张箭头代替。
+        reading = getattr(self, '_tick_arrow', None)
+        return (self._tick_frame_fresh(now) and reading is not None and reading.accepted
+                and st.arrow_captured_at == self._control_frame_stamp)
+
+    def _benign_arrow_miss(self):
+        reading = getattr(self, '_tick_arrow', None)
+        return reading is not None and not reading.accepted and reading.reason in ('score', 'margin')
+
+    def _stationary_reason(self, index):
+        wp = self.brain.route[index]
+        entry = self.route[index]
+        if (index <= self.leading_ground or index+1 >= len(self.route) or wp.must_reach or wp.final
+                or index in self._vertical_attempted or index in self.task._patrol_altitude_done):
+            return 'point_not_eligible'
+        if any(e.get('ground_arrival') or e.get('recording_gap_before') for e in self.route[index:index+2]):
+            return 'next_action_or_ground'
+        seconds = entry.get('altitude_seconds')
+        identity = entry.get('_single_vertical_action')
+        if identity and identity in getattr(self.task, '_patrol_retry_action_suppress', ()):
+            return 'point_not_eligible'
+        maximum = getattr(self.flight, 'MAX_ROUTE_VERTICAL_HOLD_SECONDS', 0.)
+        if type(seconds) not in (int, float) or not math.isfinite(seconds) or not 0 < abs(seconds) <= maximum:
+            return 'duration_not_eligible'
+        if effective_altitude_mode(seconds, entry.get('altitude_mode')) != 'smooth':
+            return 'smooth_disabled' if entry.get('altitude_mode') == 'stop' else 'duration_not_eligible'
+        return None
+
+    def _live_vertical_evidence(self, now, st, *, age):
+        if not st.holding or not self.act.holding or self.act.cancelled():
+            return 'hold_not_owned'
+        if self._world_airborne() is None:
+            return 'flight_guard'
+        if not self._tick_frame_fresh(now):
+            return 'frame_stale'
+        if (self._blind is not None or self.brain._recovery_deadline is not None or self.brain._lost(now, st)
+                or st.last_fix_at is None or not 0 <= now-st.last_fix_at <= age
+                or not any(f['source'] == 'sift' and not f.get('reset') and f['captured_at'] == st.last_fix_at
+                           for f in self.est.recent_fixes)):
+            return 'native_fix_missing'
+        if not self._current_arrow(now, st) or st.arrow_sigma is None or not 0 < st.arrow_sigma <= 8.:
+            return 'current_arrow_missing'
+        return None
+
+    def _work_seconds(self):
+        work = sum(abs(item['seconds'])+.35 for item in self._vertical_queue)
+        if self._vertical and self._vertical['release_seen_at'] is None:
+            receipt = self._vertical['record']['hold_receipt']
+            work += max(0., receipt['deadline']-self.clock.monotonic())+.35
+        return work
+
+    def _room(self, st, index, seconds):
+        return altitude_room(st, self.brain, index, seconds, self.controller,
+            stationary=lambda i: self._stationary_reason(i) is not None,
+            barrier=lambda i: self.route[i].get('ground_arrival') or self.route[i].get('recording_gap_before'))
+
+    def _can_start_vertical(self, now, st):
+        brain, index = self.brain, self.brain.cursor
+        reason = self._stationary_reason(index)
+        if reason:
+            return None, reason
+        # 两次入圈实测限于本段；不复用上一航点同一时刻的定位，锚定/重置前的定位不可拼接。
+        fixes = self.est.recent_fixes
+        cut = max((f['captured_at'] for f in fixes if f.get('reset') or f['source'] != 'sift'), default=-math.inf)
+        fixes = [f for f in fixes if f['captured_at'] > max(cut, brain._cursor_at)]
+        proof = brain._minimap_arrival_stamp(now, brain.target, fixes)
+        if math.dist(st.position, brain.target.xy) > brain.target.radius + .6*max(st.speed, self.speed):
+            return None, 'arrival_not_verified'
+        reason = self._live_vertical_evidence(now, st, age=.6)
+        if reason:
+            return None, reason
+        if proof is None or proof != st.last_fix_at or math.dist(st.position, brain.target.xy) > brain.target.radius:
+            return None, 'arrival_not_verified'
+        if not transit_corner(brain, index, st):
+            return None, 'not_straight'
+        seconds = self.route[index]['altitude_seconds']
+        work = self._work_seconds()+abs(seconds)+.35
+        if len(self._vertical_queue) >= 8 or work > 30. or not self._room(st, index, work):
+            return None, 'no_stopping_room'
+        return dict(cursor=index, proof=proof, seconds=seconds, epoch=self.act.stats['holds'],
+                    max_seconds=self.flight.MAX_ROUTE_VERTICAL_HOLD_SECONDS), ''
+
+    def _queue_vertical(self, offer, st):
+        index = offer['cursor']
+        self._vertical_attempted.add(index)
+        record = dict(route_id=self.auto_report['route_id'], waypoint_id=self.route[index]['point_id'],
+            waypoint_index=index, altitude_seconds=offer['seconds'], mode='smooth', requested_mode='smooth',
+            actual_mode=None, altitude_mode=self.route[index].get('altitude_mode'), smooth_max_seconds=offer['max_seconds'],
+            x=st.position[0], y=st.position[1], arrival_fix_at=offer['proof'], timestamp=time.time(), status='queued')
+        self.report.setdefault('altitude_actions', []).append(record)
+        self._vertical_queue.append(dict(**offer, record=record))
+
+    def _start_vertical(self, now, st, cmd):
+        offer = self._vertical_queue[0]
+        index, record = offer['cursor'], offer['record']
+        self._check_context()
+        actual = self.clock.perf_counter()
+        reason = self._live_vertical_evidence(actual, st, age=.6)
+        if self.act.stats['holds'] != offer['epoch']:
+            reason = 'hold_not_owned'
+        elif not cmd.hold or not cmd.continue_only or cmd.brake or cmd.request or self.brain.phase != CRUISE:
+            reason = 'navigation_interrupted'
+        if reason:
+            self._vertical_failure(reason)
+        previous = self.flight.vertical_hold_snapshot()
+        token = max(self._vertical_sequence, previous.action_token if previous is not None else 0)+1
+        self._vertical_sequence = token
+        seconds = offer['seconds']
+        self._vertical_queue.popleft()
+        record['status'] = 'started'
+        action_id = self.route[index].get('_single_vertical_action')
+        if action_id:
+            self.task._patrol_action_unknown.add(action_id)
+            record['action_id'] = action_id
+        self._vertical = action = dict(**offer, token=token, release_seen_at=None, pause=None,
+            last_arrow=(self._control_frame_stamp, st.arrow_heading),
+            evidence_until=min(self._control_frame_stamp+.3, st.last_fix_at+.8))
+        def guarded():
+            # 看门狗保存实际失败项，不以稍后恢复的守卫重判故障原因。
+            reason = ('flight_guard' if not self._vertical_screen_guard() else
+                      'evidence_deadline' if self.clock.perf_counter() >= action['evidence_until'] else None)
+            if reason:
+                action['guard_failure'] = reason
+            return self._vertical is action and reason is None
+        try:
+            receipt = self.act.start_vertical('ascend' if seconds > 0 else 'descend', abs(seconds), token,
+                                              active_guard=guarded,
+                                              admission_deadline=self.clock.monotonic()+.1)
+        except Exception:
+            self._abort_vertical('dispatch_exception')
+            raise
+        if receipt is None or (receipt.status == 'ended' and receipt.dispatch_started_at is None):
+            if receipt is not None:
+                record['hold_receipt'] = asdict(receipt)
+            self._abort_vertical('no_dispatch')
+            record['status'] = 'not_dispatched'
+            raise NavigationError('升降辅助键未派发；已停止，未记为通过')
+        record['hold_receipt'] = asdict(receipt)
+        if (receipt.action_token != token or receipt.requested_seconds != abs(seconds)
+                or receipt.direction != ('ascend' if seconds > 0 else 'descend')
+                or receipt.status != 'active' or not receipt.down_confirmed or not receipt.vertical_owned):
+            record['mode_reason'] = self._ALTITUDE_MODE_REASONS['dispatch_not_confirmed']
+            self._abort_vertical('dispatch_not_confirmed')
+            raise NavigationError('平滑升降派发未确认；停止且不重复执行')
+        record.update(actual_mode='smooth', mode_reason=self._ALTITUDE_MODE_REASONS['guarded_dispatch'])
+        self._event(dict(event='aa_smooth_altitude_start', at=now, cursor=index, action_token=token))
+
+    def _vertical_failure(self, reason):
+        self._abort_vertical(reason)
+        detail = ALTITUDE_INTERRUPTION_REASONS.get(reason, f'未分类的输入保护（{reason}）')
+        raise NavigationError(f'平滑升降：{detail}；停止且不重复执行')
+
+    def _pause_vertical_arrow(self, now, st, action, receipt):
+        frame, reading = self._control_frame_stamp, self._tick_arrow
+        stamp, heading = action['last_arrow']
+        if (reading is not None and not reading.accepted and reading.raw_heading is not None
+                and not abs(angle_diff(reading.raw_heading, heading)) <= 12.):
+            self._vertical_failure('arrow_conflict')
+        if (reading is None or reading.accepted or reading.reason != 'score' or reading.raw_heading is None
+                or not .75 <= reading.score < .80 or not reading.margin >= .05):
+            self._vertical_failure('current_arrow_missing')
+        if not (0 < frame-stamp <= .14 and 0 <= now-frame <= .1):
+            self._vertical_failure('frame_stale')
+        fix = self.est.recent_fixes[-1]
+        if (fix['source'] != 'sift' or fix.get('reset') or fix['captured_at'] != st.last_fix_at
+                or not 0 < fix['sigma'] <= 2.5*self.units or not 0 <= now-st.last_fix_at < .35
+                or not all(math.isfinite(v) for v in fix['position'])):
+            self._vertical_failure('native_fix_missing')
+        until = min(stamp+.24, action['evidence_until'], st.last_fix_at+.35)
+        wall = min(receipt.deadline, self.clock.monotonic()+(until-self.clock.perf_counter()))
+        # 全向位移圆保护无 yaw 的短窗，含原生定位误差与采集后的移动；正常路径/制动门仍须通过。
+        speed = 1.4*max(st.speed, self.speed, self.brain._planning_speed(st))
+        if (not math.isfinite(speed) or not all(self.controller.clearance(Point(*pos)) >=
+                sigma+speed*(until-at)+2*self.units for pos,sigma,at in (
+                    (st.position,st.position_sigma,now), (fix['position'],fix['sigma'],fix['captured_at'])))
+                or not self._vertical_path_safe(now, st)):
+            self._vertical_failure('safety_envelope_or_stuck')
+        if self.clock.monotonic() >= wall:
+            self._vertical_failure('arrow_pause_deadline')
+        if not self.flight.vertical_arrow_pause(action['token'], receipt.direction_epoch, wall):
+            self._vertical_failure('hold_not_owned')
+        action['pause'] = (frame, wall, self.brain.cursor)
+        self._event(dict(event='aa_vertical_arrow_pause', at=now, cursor=action['cursor'], action_token=action['token'],
+                         captured_at=frame, source_at=stamp, until_monotonic=wall))
+        cmd = self._straight_tick(now, st)
+        cmd.reason = 'vertical_arrow_pause'
+        return cmd
+
+    def _poll_vertical(self, now, st):
+        action = self._vertical
+        receipt = self.flight.vertical_hold_snapshot(action['token'])
+        now = self.clock.perf_counter()  # 获取回执可能等待 I/O，不能沿用等待前的 now。
+        if (receipt is None or receipt.action_token != action['token'] or self.act.stats['holds'] != action['epoch']
+                or receipt.direction_epoch != action['record']['hold_receipt']['direction_epoch']):
+            self._vertical_failure('hold_not_owned')
+        if receipt.safety_reason:
+            self._vertical_failure(self._vertical_watch_reason(action, receipt))
+        if self.brain.phase != CRUISE:
+            self._vertical_failure('navigation_interrupted')
+        verdict = self._world_airborne()
+        if verdict is None:
+            self._vertical_failure('flight_guard')
+        pause = action['pause']
+        if pause and self.clock.monotonic() >= pause[1]:
+            self._vertical_failure('arrow_pause_deadline')
+        if self.clock.perf_counter() >= action['evidence_until']:
+            self._vertical_failure('evidence_deadline')
+        active = receipt.status == 'active' and receipt.down_confirmed and receipt.vertical_owned
+        reason = self._live_vertical_evidence(now, st, age=.35 if pause else .8)
+        if reason == 'current_arrow_missing' and active and not pause:
+            return self._pause_vertical_arrow(now, st, action, receipt)
+        if reason:
+            self._vertical_failure('arrow_pause_rejected' if pause and reason == 'current_arrow_missing' else reason)
+        if pause:
+            if not active or pause[2] != self.brain.cursor:
+                self._vertical_failure('hold_not_owned')
+            if self._control_frame_stamp <= pause[0]:
+                self._vertical_failure('arrow_pause_rejected')
+            if not self._vertical_path_safe(now, st):
+                self._vertical_failure('safety_envelope_or_stuck')
+            if not self.flight.vertical_arrow_pause(action['token'], receipt.direction_epoch, pause[1], recover=True):
+                self._vertical_failure('arrow_pause_deadline' if self.clock.monotonic() >= pause[1] else 'hold_not_owned')
+            action['pause'] = None
+            self._event(dict(event='aa_vertical_arrow_resume', at=now, cursor=action['cursor'], action_token=action['token'],
+                             captured_at=self._control_frame_stamp))
+        if active:
+            return
+        if receipt.status == 'active':
+            self._vertical_failure('hold_not_owned')
+        if (receipt.status != 'ended' or receipt.reason != 'deadline_expired' or not receipt.down_confirmed
+                or not receipt.release_confirmed or receipt.released_at is None or receipt.deadline is None
+                or receipt.held_seconds+1e-6 < abs(action['seconds'])):
+            self._vertical_failure('release_or_duration_not_confirmed')
+        if receipt.late_seconds > .15:
+            self._vertical_failure('release_late')
+        if self.clock.monotonic() >= receipt.deadline+.6:
+            self._vertical_failure('no_post_release_frame')
+        if action['release_seen_at'] is None:
+            # 观察到已松键时的 perf_counter 是保守采集下界；只用 monotonic 比较原动作绝对截止。
+            action['release_seen_at'] = self.clock.perf_counter()
+        if min(verdict.stamp, self._control_frame_stamp) <= action['release_seen_at']:
+            return
+        # 已确认 up：只核当前运动安全，不为已结束的辅助键虚留工期；后续动作须另过派发门。
+        if not self._vertical_path_safe(now, st, pending_work=False):
+            self._vertical_failure('safety_envelope_or_stuck')
+        if self.clock.monotonic() >= receipt.deadline+.6:
+            self._vertical_failure('no_post_release_frame')
+        if receipt.post_guarded and not self.flight.finish_vertical_confirmation(action['token'], receipt.direction_epoch):
+            latest = self.flight.vertical_hold_snapshot(action['token'])
+            self._vertical_failure(self._vertical_watch_reason(action, latest) if latest and latest.safety_reason
+                                   else 'no_post_release_frame' if self.clock.monotonic() >= receipt.deadline+.6 else 'hold_not_owned')
+        action['record'].update(status='completed', actual_hold_seconds=receipt.held_seconds,
+                                release_confirmed=True, hold_receipt=asdict(receipt))
+        index = action['cursor']
+        self.task._patrol_altitude_done.add(index)
+        action_id = self.route[index].get('_single_vertical_action')
+        if action_id:
+            self.task._patrol_action_done.add(action_id)
+            self.task._patrol_action_unknown.discard(action_id)
+            self.report.setdefault('route_actions', []).append(dict(action_version=1, action_id=action_id,
+                route_id=self.auto_report['route_id'], waypoint_id=self.route[index]['point_id'],
+                waypoint_index=index, kind='ascend' if action['seconds'] > 0 else 'descend',
+                seconds=abs(action['seconds']), status='completed', mode='smooth',
+                hold_receipt=asdict(receipt), trigger='after_arrival_before_next_leg'))
+        self.auto_report['stats']['actions'] += 1
+        # 位置到达不冒充动作成功；仅按原顺序发布已完成动作及其后的普通过点。
+        while self._deferred_passes:
+            row = self._deferred_passes[0]
+            if row['has_action'] and row['cursor'] not in self.task._patrol_altitude_done:
+                break
+            self.brain.passed.append(self._deferred_passes.popleft())
+            self.brain.events.append(dict(event='waypoint_passed', at=now, cursor=row['cursor'],
+                point_id=row['point_id'], kind=row['kind'], captured_at=row['captured_at']))
+        self._vertical = None
+        self._event(dict(event='aa_smooth_altitude_done', at=now, cursor=index, action_token=action['token']))
+
+    @staticmethod
+    def _vertical_watch_reason(action, receipt):
+        if receipt.safety_reason == 'active_guard_denied':
+            return action.get('guard_failure', 'flight_guard')
+        return receipt.safety_reason or 'hold_not_owned'
+
+    def _abort_vertical(self, reason):
+        action = getattr(self, '_vertical', None)
+        if action is not None:
+            # 硬看门狗可能先于主循环（drain/守卫/退出）松键，保留首个实际原因。
+            receipt = self.flight.vertical_hold_snapshot(action['token'])
+            if receipt is not None and receipt.safety_reason:
+                reason = self._vertical_watch_reason(action, receipt)
+        queue = getattr(self, '_vertical_queue', ())
+        for item in queue:
+            item['record'].update(status='not_dispatched', interruption_reason=reason)
+        if queue:
+            queue.clear()
+            if action is None:
+                self.flight.release_all()
+                self._vertical_interrupted = True
+        if action is None:
+            return
+        self._vertical = None
+        self._vertical_interrupted = True
+        try:
+            self.flight.release_all()  # 硬中断只松键，不调用刹车或任何额外动作。
+        finally:
+            record = action['record']
+            record.update(status='interrupted', interruption_reason=reason)
+            try:
+                receipt = self.flight.vertical_hold_snapshot(action['token'])
+                if receipt is not None:
+                    record.update(hold_receipt=asdict(receipt), actual_hold_seconds=receipt.held_seconds,
+                                  release_confirmed=receipt.release_confirmed)
+            except Exception:
+                record['release_confirmed'] = False
+
+    def _action(self):
+        index = self.brain.cursor
+        offset = len(self.report.get('altitude_actions', ()))
+        try:
+            return super()._action()
+        finally:
+            fallback = getattr(self, '_vertical_fallback', None)
+            stopped_records = self.report.get('altitude_actions', ())[offset:]
+            for record in stopped_records:
+                record['mode'] = 'stopped'
+                receipt = record.get('hold_receipt') or {}
+                record['actual_mode'] = ('stopped' if record['status'] == 'completed'
+                                         or receipt.get('pressed_at') is not None else None)
+                mode = self.route[index].get('altitude_mode')
+                record['altitude_mode'] = mode
+                record.setdefault('requested_mode', effective_altitude_mode(self.route[index]['altitude_seconds'], mode))
+                record['smooth_max_seconds'] = getattr(self.flight, 'MAX_ROUTE_VERTICAL_HOLD_SECONDS',
+                                                       getattr(self.flight, 'MAX_VERTICAL_HOLD_SECONDS', None))
+                if not self._continuous_turn:
+                    reason = 'legacy_turn'
+                elif mode == 'stop':
+                    reason = 'smooth_disabled'
+                else:
+                    reason = fallback[1] if fallback and fallback[0] == index else 'point_not_eligible'
+                    record['fallback_reason'] = reason
+                record['mode_reason'] = self._ALTITUDE_MODE_REASONS[reason]
+            if isinstance(self.brain, AABrain) and self.brain.phase == 'align' and self.brain._post_altitude is not None and self.brain.cursor != index:
+                self._begin_altitude_resume_diagnostics(index)
+                self._note_altitude_resume(self.clock.perf_counter(), 'waiting_post_action_frame')
+
+    def _unstick_ready(self, now, st, cmd):
+        recovery = getattr(self, '_unstick', None)
+        if recovery is None or recovery['started'] is None:
+            return False
+        start = recovery['started']
+        if (self.brain.phase not in ('pivot', CRUISE) or self.brain.cursor != recovery['cursor']
+                or recovery['epoch'] != self.act.stats['holds'] or not st.holding or not self.act.holding
+                or now-start > self.STUCK_HOLD_S or self.brain._recovery_deadline is not None
+                or self._blind is not None or self._vertical is not None
+                or not cmd.hold or cmd.continue_only or cmd.brake or cmd.request):
+            self._unstick = None
+            return False
+        # 整个起步窗（最多2秒）先查真实位移。冷却中、即使刚重按过也不能忽略已走动的证据。
+        fixes = [f for f in self.est.recent_fixes if start < f['captured_at'] <= now]
+        if not fixes:
+            return False
+        if any(f['source'] != 'sift' or f.get('reset') for f in fixes):
+            self._unstick = None
+            return False
+        # 固定首次实测原点；离开静止抖动圈立即永久撤销，不等传统2米卡住阈值。
+        origin = recovery.setdefault('origin', fixes[0]['position'])
+        if any(math.dist(f['position'], origin) > .5*self.units for f in fixes):
+            self._unstick = None
+            return False
+        if (cmd.yaw_pixels or recovery['attempts'] >= 2 or now-start < .5
+                or recovery['last'] is not None and now-recovery['last'] < .5
+                or not self._current_arrow(now, st) or self.brain._raw_heading(now, st) is None
+                or self._world_airborne() is None or self.brain._lost(now, st)):
+            return False
+        since = max(start, recovery['last'] or start, now-.65)
+        fixes = [f for f in fixes if f['captured_at'] > since]
+        if not fixes or fixes[-1]['captured_at'] != st.last_fix_at or now-st.last_fix_at > .3:
+            return False
+        span = fixes[-1]['captured_at']-fixes[0]['captured_at']
+        return (.25 <= span and self.speed*st.speed_gain*span >= 2.*self.units
+                and self._envelope(st) == 'ok')
+
+    def _repress_after_altitude(self, now, st, cmd):
+        if not self._unstick_ready(now, st, cmd):
+            return False
+        recovery = self._unstick
+        until = recovery['started'] + self.STUCK_HOLD_S
+        if self.brain.phase == 'pivot' and self.brain._alignment_deadline is not None:
+            until = min(until, self.brain._alignment_deadline)
+        wall = self.clock.monotonic()+min(.1, until-self.clock.perf_counter())
+        def guard():
+            t = self.clock.perf_counter()
+            return (self._current_arrow(t, st) and t-st.last_fix_at <= .3
+                    and self._world_airborne() is not None and self.act.strict()
+                    and self.task._wasd_context == self._context and self._unstick is recovery)
+        recovery['attempts'] += 1
+        if not self.flight.repress_owned_forward(guard=guard, deadline=wall):
+            self._unstick = None
+            self.act.release()
+            raise NavigationError('升降后前进复按未获确认；已停键，不补发')
+        stamp = self.clock.perf_counter()
+        recovery['last'] = stamp
+        self.act.stats['holds'] += 1
+        recovery['epoch'] = self.act.stats['holds']
+        if self._altitude_resume == self.brain.cursor and self.act.holding:
+            self._altitude_resume_diagnostics.update(forward_at=stamp, forward_epoch=recovery['epoch'])
+        self._event(dict(event='aa_post_altitude_W_repressed', at=stamp, cursor=self.brain.cursor,
+                         attempt=recovery['attempts'], fix_at=st.last_fix_at))
+        return True
+
+    def _vertical_path_safe(self, now, st, *, pending_work=True):
+        return (self._envelope(st) == 'ok' and self._recovery_envelope(st, Command(hold=True, continue_only=True)) == 'ok'
+                and (not pending_work or self._room(st, self.brain.cursor, self._work_seconds())) and not self._stuck(now, st))
+
+    def _safety(self, now, st, cmd):
+        if cmd.reason == 'vertical_arrow_pause':
+            return cmd  # 准入已查过净空；不能用拒绝帧改写源证据墙。
+        offer = getattr(self, '_vertical_offer', None)
+        if offer:
+            self._queue_vertical(offer, st)
+            self._vertical_offer = None
+        if getattr(self, '_vertical', None) or getattr(self, '_vertical_queue', None):
+            work = self._work_seconds()
+            if (not cmd.hold or cmd.brake or cmd.request or self.brain.phase != CRUISE
+                    or self._envelope(st) != 'ok' or self._recovery_envelope(st, cmd) != 'ok'
+                    or (work > 0 and not self._room(st, self.brain.cursor, work)) or self._stuck(now, st)):
+                self._abort_vertical('safety_envelope_or_stuck')
+                raise NavigationError('平滑升降触发安全包络或卡住保护；停止且不重复执行')
+            if self._vertical:
+                actual = self.clock.perf_counter()
+                if actual >= self._vertical['evidence_until']:
+                    self._vertical_failure('evidence_deadline')
+                reason = self._live_vertical_evidence(actual, st, age=.8)
+                if reason:
+                    self._vertical_failure(reason)
+                self._vertical['last_arrow'] = (self._control_frame_stamp, st.arrow_heading)
+                self._vertical['evidence_until'] = min(self._control_frame_stamp+.3, st.last_fix_at+.8)
+            return cmd
+        return super()._safety(now, st, cmd)
 
     def _actuate(self, now, st, cmd):
+        if cmd.reason == 'vertical_arrow_pause':
+            action = self._vertical
+            if self.clock.monotonic() >= action['pause'][1]:
+                self._vertical_failure('arrow_pause_deadline')
+            if self._world_airborne() is None:
+                self._vertical_failure('flight_guard')
+            if (not self.act.holding or self.act.cancelled() or self.act.stats['holds'] != action['epoch']
+                    or self.brain.cursor != action['pause'][2]):
+                self._vertical_failure('hold_not_owned')
+            return  # 此帧没有任何续期、鼠移、补按或队列派发。
+        if cmd.reason == 'shape_arrow_pause':
+            active = self._shape_pause
+            if (not active or not cmd.hold or not cmd.continue_only or cmd.yaw_pixels or cmd.brake or cmd.request
+                    or self.clock.perf_counter() >= active[2] or self.brain.cursor != active[0]
+                    or not self.act.holding or self.act.stats['holds'] != active[1] or self.act.cancelled()
+                    or self._world_airborne() is None):
+                self._release(now,'shape_pause_evidence_lost')
+            return  # 真正的空操作；continue_only 的常规路径会续 W 心跳，本帧不能经过。
+        # 停车升降后首次起步仍只能消费本帧，安全检查或线程调度可能已耗尽帧龄。
+        if (getattr(self, '_altitude_resume', None) == self.brain.cursor and cmd.hold and not self.act.holding
+                and not cmd.continue_only and (not self._current_arrow(self.clock.perf_counter(), st)
+                                               or self._world_airborne() is None)):
+            cmd.hold = False
+        if getattr(self, '_vertical', None) or getattr(self, '_vertical_queue', None):
+            if not cmd.hold or not cmd.continue_only or cmd.brake or cmd.request:
+                self._vertical_failure('navigation_interrupted')
+            actual = self.clock.perf_counter()
+            if self._vertical and actual >= self._vertical['evidence_until']:
+                self._vertical_failure('evidence_deadline')
+            reason = self._live_vertical_evidence(actual, st, age=.8 if self._vertical else .6)
+            if reason:
+                self._vertical_failure(reason)
         # 仅续期已经持有且本tick仍决定持有的W；新起步仍先转镜头再按W。
+        if self._repress_after_altitude(self.clock.perf_counter(), st, cmd):
+            return  # 原有巡航/卡住计时不重置，本 tick 没有第二次 W 命令。
         if self._before_yaw and cmd.hold and not cmd.brake and self.act.holding:
             before = self.act.stats['refreshes']
-            self.act.hold(self.clock.perf_counter())
+            if cmd.continue_only:
+                self.act.hold(self.clock.perf_counter(), allow_start=False)
+            else:
+                self.act.hold(self.clock.perf_counter())
             if self.act.stats['refreshes'] != before:
                 self._event(dict(event='aa_renew_before_yaw', at=self.clock.perf_counter(),
                                  cursor=self.brain.cursor, input=self.act.heartbeat_snapshot()))
-        return super()._actuate(now, st, cmd)
+        if (getattr(self, '_vertical', None) or getattr(self, '_vertical_queue', None)) and (
+                not cmd.hold or not cmd.continue_only or cmd.brake or cmd.request
+                or not self._tick_frame_fresh(self.clock.perf_counter())
+                or not self.act.holding or self._world_airborne() is None):
+            self._abort_vertical('navigation_interrupted')
+            raise NavigationError('平滑升降被导航保护中断；停止且不重复执行')
+        if getattr(self, '_blind', None) is not None:
+            if not cmd.hold or cmd.brake or cmd.request:
+                self._blind = None
+            elif (self.clock.perf_counter() >= self._blind['until']
+                  or not self.act.holding or self._world_airborne() is None
+                  or self.act.stats['holds'] != self._blind['forward_epoch']):
+                self._blind = None
+                self._release(now, 'blind_input_evidence_lost')
+                return
+        if getattr(self, '_vertical_queue', None) and self._vertical is None:
+            self._start_vertical(now, st, cmd)
+        super()._actuate(now, st, cmd)
+
+    def _release(self, now, reason):
+        if getattr(self, '_vertical', None) or getattr(self, '_vertical_queue', None):
+            self._abort_vertical(reason)
+            raise NavigationError('平滑升降期间失去守卫；已停止且不重复执行')
+        return super()._release(now, reason)
+
+    def _exit_brake(self):
+        if getattr(self, '_vertical', None) or getattr(self, '_vertical_queue', None):
+            self._abort_vertical('route_exit')
+            return
+        if not getattr(self, '_vertical_interrupted', False):
+            return super()._exit_brake()
 
     def _guard_check(self, now):
         super()._guard_check(now)
@@ -434,6 +1581,8 @@ class AAPatrolRunner(AutopilotPatrolRunner):
         self.auto_report['aa_summary_coalesced'] = self.writer.coalesced
 
     def _publish(self, now, st, *, force=False):
+        if not force and getattr(self, '_vertical', None) and self._vertical.get('pause'):
+            return
         if not self._async_report:
             return super()._publish(now, st, force=force)
         task = self.task
@@ -473,9 +1622,12 @@ class AAPatrolRunner(AutopilotPatrolRunner):
                 self.report['stage'] = text
                 task.info_set('WASD', text)
             position = Point(*st.position)
-            self.report.setdefault('trajectory', []).append(dict(kind='estimated', x=position.x, y=position.y,
+            from skibo.live_trajectory import runner_metadata
+            trajectory = self.report.setdefault('trajectory', [])
+            trajectory.append(dict(kind='estimated', x=position.x, y=position.y,
                 timestamp=time.time(), capture_timestamp=now, uncertainty_world=st.position_sigma,
-                segment_id=getattr(task, '_patrol_segment_id', 0), label=f'autopilot:{self.cursor}'))
+                segment_id=getattr(task, '_patrol_segment_id', 0), label=f'autopilot:{self.cursor}',
+                seq=len(trajectory) + 1, **runner_metadata(self, now, st)))
             self._visit_path.append(position)
             self._visit_uncertainty = max(self._visit_uncertainty, st.position_sigma)
             if self._visit_flushed_at is None:

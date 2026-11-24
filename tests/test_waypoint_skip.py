@@ -74,6 +74,50 @@ class WaypointSkipTests(unittest.TestCase):
         with self.assertRaisesRegex(NavigationError, '反复顶墙'):
             runner._handle_stall()
 
+    def test_sparse_published_rows_match_once_and_only_in_their_route(self):
+        evidence = 'native_sift_ordered_cross_section'
+        for owner in ('current', 'failed'):
+            with self.subTest(owner=owner):
+                routes = [dict(id=r, waypoints=[dict(waypoint_id=p) for p in ('a','b','c','d')]) for r in ('1','2')]
+                rows = [dict(point_id='b', kind='minimap_navigation_arrival', arrival_evidence=evidence)] * 2 + [
+                    dict(id='c', kind='skipped'), dict(id='d', kind='minimap_navigation_arrival',
+                         event='waypoint_position_verified'), dict(id='a', kind='unknown_pass', arrival_evidence=evidence),
+                    dict(point_id='a', route_id='1', kind='bigmap_confirmed')]
+                report = dict(current_route={'route_id':'2'}, autopilot={'route_id':'2'}, route_cursor=3,
+                              run_passed=rows) if owner == 'current' else dict(current_route={'route_id':'1'},
+                              routes_failed=[dict(id='2', passed=rows)], run_passed=[])
+                stats = annotate_route_execution(routes, report)
+                self.assertEqual(stats['total_reached_waypoints'], 1)
+                self.assertEqual([r['reached_count'] for r in routes], [0, 1])
+                b,c,d = routes[1]['waypoints'][1:]
+                self.assertEqual(b['arrival_evidence'], evidence)
+                self.assertEqual(c['status'], 'skipped')
+                self.assertFalse(d['reached'])
+
+    def test_anonymous_legacy_rows_require_a_contiguous_single_route_list(self):
+        def count(rows, *, nr=1, **report):
+            routes = [dict(id=str(i), waypoints=[dict(id=p) for p in ('a','b','c')]) for i in range(nr)]
+            return annotate_route_execution(routes, dict(run_passed=rows, **report))['total_reached_waypoints']
+        rows = [dict(kind='tp_departure'), dict(kind='verified')]
+        self.assertEqual(count(rows), 2)
+        self.assertEqual(count(rows,nr=2), 0)
+        self.assertEqual(count(rows,current_route={'id':'other'}), 0)
+        self.assertEqual(count(rows,current_route={'id':'0'},autopilot={'route_id':'other'}), 0)
+        self.assertEqual(count([dict(kind='verified', cursor=2)]), 0)
+        self.assertEqual(count([rows[0],dict(id='c',kind='verified')]), 1)
+        self.assertEqual(count(True), 0)
+
+    def test_old_failed_id_array_only_uses_same_route_public_records(self):
+        def project(live):
+            plans = [dict(id='r', waypoints=[dict(id='a'),dict(id='b')])]
+            report = dict(current_route={'id':live}, autopilot={'route_id':live},
+                          routes_failed=[dict(route_id='r', passed=['b'])],
+                          run_passed=[dict(id='b',kind='bigmap_confirmed')])
+            annotate_route_execution(plans, report)
+            return plans[0]['reached_count'], plans[0]['attempted']
+        self.assertEqual(project('r'), (1, True))
+        self.assertEqual(project('other'), (0, True))
+
     def test_annotate_route_execution_marks_reached_and_skipped_points(self):
         planned_routes = [
             {

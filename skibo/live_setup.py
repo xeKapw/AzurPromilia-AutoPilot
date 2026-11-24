@@ -28,11 +28,29 @@ class MapDownloadRequired(ValueError):
     """地图定义或有效底图尚未就绪；允许进入界面下载，不能构造运行任务。"""
 
 
+def navigation_image_shape(world, *, load=None):
+    """检查真实导航使用的彩色底图；任务就绪后可复用其解码缓存。"""
+    try:
+        path = world.base_image_path
+        if path is None:
+            return None
+        if load is None:
+            from src.image.detection_assets import read_image
+            import cv2
+
+            image = read_image(path, cv2.IMREAD_COLOR)
+        else:
+            image = load(world)
+    except (OSError, TypeError, ValueError):
+        # 文件也可能在检查路径以后、读图以前被移走。
+        return None
+    shape = image.shape if image is not None else ()
+    return shape if len(shape) == 3 and shape[2] == 3 and min(shape[:2]) > 0 else None
+
+
 def navigation_map(root):
     """只读选择一张可解码底图；已保存的选择不静默替换为另一张地图。"""
     from src.map.map_data import MapRegistry
-    from src.image.detection_assets import read_image
-    import cv2
 
     root = Path(root)
     path = root/'configs/SpecialKiboScanTask.json'
@@ -43,13 +61,10 @@ def navigation_map(root):
     selected = config.get('地图')
     if selected and selected not in registry:
         raise MapDownloadRequired(f'所选地图“{selected}”的定义或底图未安装；请准备该地图，完成后重启软件。')
-    candidates = [registry.get(selected)] if selected else (registry.get(name) for name in registry.names())
+    candidates = [registry.get(selected)] if selected else registry.first_run_candidates()
     for world in candidates:
-        image_path = world.base_image_path
-        image = read_image(image_path, cv2.IMREAD_COLOR) if image_path is not None else None
-        shape = tuple(image.shape) if image is not None else ()
-        del image
-        if len(shape) == 3 and shape[2] == 3:
+        shape = navigation_image_shape(world)
+        if shape is not None:
             return world, shape
         if selected:
             raise MapDownloadRequired(f'所选地图“{world.name}”的底图缺失或无法解码；请下载该地图，完成后重启软件。')
@@ -57,7 +72,7 @@ def navigation_map(root):
 
 
 def inspect_setup(root, resources, *, model_dir=None, distribution=metadata.distribution,
-                  system=None, python_version=None, bits=None):
+                  system=None, python_version=None, bits=None, map_selection=None):
     root, resources = Path(root).resolve(), Path(resources).resolve()
     checks = []
     def add(key, ok, detail):
@@ -88,7 +103,7 @@ def inspect_setup(root, resources, *, model_dir=None, distribution=metadata.dist
             config = json.loads(path.read_text(encoding='utf-8-sig'))
             if not isinstance(config, dict):raise ValueError('任务配置必须是对象')
         add('task_config', True, '已读取任务配置' if config else '首次启动，进入界面后直接选择地图和航线')
-        selected, shape = navigation_map(root)
+        selected, shape = map_selection if map_selection is not None else navigation_map(root)
         add('selected_map', True, selected.name)
         add('map_image', True, f'{selected.base_image_path}；已解码{shape[1]}×{shape[0]}')
     except MapDownloadRequired as exc:
@@ -146,7 +161,7 @@ def task_setup_smoke(root):
     """只构造无通道扫描任务，不创建EngineRuntime、不初始化输入或截图。"""
     world, _shape = navigation_map(root)
     from src.tasks.onetime.special_kibo_scan_task import SpecialKiboScanTask
-    task = SpecialKiboScanTask(data_root=Path(root), ui_icons=False)
+    task = SpecialKiboScanTask(data_root=Path(root), ui_icons=False, navigation_map_name=world.name)
     # 不运行after_init/load_config，避免只读自检触发旧配置迁移写盘。
     task.validate_detection_assets()
     from src.image.actual_special_kibo import ActualSpecialKiboDetector

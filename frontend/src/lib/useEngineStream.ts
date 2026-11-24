@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { isTaskActive } from './patrol-state'
-import { refreshLiveData } from './queries'
+import { refreshConfigSchema, refreshLiveData } from './queries'
 import { wsUrl } from './api'
 import type { ServerEvent } from './types'
 import { useEngine } from '@/stores/engine'
@@ -17,13 +17,17 @@ export function useEngineStream() {
     const { setConnected, setSnapshot, setBoot } = useEngine.getState()
 
     const connect = () => {
-      socket = new WebSocket(wsUrl())
-      socket.onopen = () => {
+      const active = new WebSocket(wsUrl())
+      let realTaskSeen = false
+      socket = active
+      active.onopen = () => {
+        if (disposed || socket !== active) return
         retry = 0
         setConnected(true)
         refreshLiveData(qc)
       }
-      socket.onmessage = (ev) => {
+      active.onmessage = (ev) => {
+        if (disposed || socket !== active) return
         let msg: ServerEvent
         try {
           msg = JSON.parse(ev.data)
@@ -34,11 +38,17 @@ export function useEngineStream() {
           const wasActive = isTaskActive(useEngine.getState().snapshot)
           setSnapshot(msg.data)
           if (wasActive !== isTaskActive(msg.data)) refreshLiveData(qc)
+          // 初始化快照没有 recording_active；首个真实任务快照也补偿错过的就绪事件。
+          if (!realTaskSeen && typeof msg.data.recording_active === 'boolean') {
+            realTaskSeen = true
+            void refreshConfigSchema(qc)
+          }
         } else if (msg.type === 'boot') setBoot(msg.stage, msg.error)
       }
-      socket.onclose = () => {
+      active.onclose = () => {
+        if (disposed || socket !== active) return
+        socket = null
         setConnected(false)
-        if (disposed) return
         timer = window.setTimeout(connect, Math.min(5000, 300 * 2 ** retry++))
       }
     }
@@ -47,6 +57,7 @@ export function useEngineStream() {
       disposed = true
       window.clearTimeout(timer)
       socket?.close()
+      setConnected(false)
     }
   }, [qc])
 }

@@ -1,6 +1,11 @@
 import { useIsMutating, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { api } from './api'
-import { isTaskActive, PERCEPTION_MODE_KEY, PERCEPTION_MODEL_KEY, PERCEPTION_EXISTING } from './patrol-state'
+import { create } from 'zustand'
+import { api, ApiError } from './api'
+import { confirmAction } from './dialogs'
+import { defaultSmoothing, previewOptions } from './recording'
+import type { ManualRecording, ObservationView } from './types'
+import { readObservationWindow, OBSERVATION_POLL_MS } from './observations'
+import { isTaskActive, patrolPerceptionState, selectedRecordedFollowRoute, PERCEPTION_MODE_KEY, PERCEPTION_MODEL_KEY, PERCEPTION_EXISTING } from './patrol-state'
 import { mapReadiness, readReadyMap } from './map-readiness'
 import { isLiveViewer, viewerRefreshInterval } from './live-state'
 import { useEngine } from '@/stores/engine'
@@ -14,13 +19,174 @@ import type {
   ConfigWriteResponse,
   TakeoffMode,
   EngineCommand,
+  HealthStatus,
+  PerceptionModelsResponse,
+  RouteStoreResponse,
   MapUploadFile,
   MapImportResponse,
   Route,
+  RecordedVerticalChange,
   MapSummary,
 } from './types'
 
 /* 所有 REST 读取集中在这里，组件不直接 fetch。 */
+
+// 只读纯投影，不以整条鼠标时间线生成查询缓存键。工作台持有取消信号与草稿身份。
+export const previewSavedShape = api.savedShape
+export const checkPlayback = api.playbackCheck
+export const previewRecordedEdit = api.recordedEditPreview
+
+/** 删点、拖点与区间精简共用一次服务端派生；回执前始终保留原草稿。 */
+export function useRecordedEdit(mid: string) {
+  return useMutation({ mutationKey: ['recorded-edit-preview'], retry: false,
+    mutationFn: async ({ route, candidate }: { route: Route; candidate: Route }) => {
+      const guard = () => {
+        const ui = useUi.getState(), draft = useRouteDraft.getState()
+        if (ui.mapId !== mid || ui.page !== 'routes' || ui.recordingGuide || draft.route !== route ||
+            draft.saving || isTaskActive(useEngine.getState().snapshot) || useEngine.getState().snapshot.recording_active)
+          throw new Error('草稿或任务状态已变化，请重新编辑。')
+      }
+      guard()
+      useRouteDraft.getState().setSaving(true)
+      try {
+        const result = await api.recordedEditPreview(mid, route, candidate)
+        useRouteDraft.getState().setSaving(false)
+        guard()
+        if (!result.source_digest || result.route.recorded_edit?.source_digest !== result.source_digest ||
+            !useRouteDraft.getState().applyRecordedRoute(route, result.route)) throw new Error('派生结果未确认，草稿已保留。')
+        return result
+      } finally { useRouteDraft.getState().setSaving(false) }
+    },
+  })
+}
+
+const recordedVerticalKey = ['recorded-vertical-preview'] as const
+export const useRecordedVerticalPending = () => useIsMutating({ mutationKey: recordedVerticalKey }) > 0
+
+export function useRecordedVertical(mid: string) {
+  const qc = useQueryClient()
+  return useMutation({ mutationKey: recordedVerticalKey, retry: false,
+    mutationFn: async ({ route, change, signal }: { route: Route; change: RecordedVerticalChange; signal: AbortSignal }) => {
+      const controller = new AbortController()
+      const requestSignal = AbortSignal.any([controller.signal, signal])
+      const observe = () => {
+        const ui = useUi.getState(), draft = useRouteDraft.getState(), { snapshot } = useEngine.getState()
+        if (ui.mapId !== mid || ui.page !== 'routes' || ui.routeMode !== 'record' || !ui.panelOpen || ui.recordingGuide ||
+            draft.route !== route || draft.saving || Object.keys(draft.numericEdits).length ||
+            isTaskActive(snapshot) || snapshot.recording_active || qc.isMutating({ mutationKey: recordedFollowKey }))
+          controller.abort(new Error('草稿或任务状态已变化，请重新编辑。'))
+      }
+      const stop = [useUi.subscribe(observe), useRouteDraft.subscribe(observe), useEngine.subscribe(observe)]
+      try {
+        observe()
+        requestSignal.throwIfAborted()
+        const result = await api.recordedVerticalPreview(mid, route, change, requestSignal)
+        observe()
+        requestSignal.throwIfAborted()
+        if (result?.ok !== true || !useRouteDraft.getState().applyRecordedVertical(route, result.route))
+          throw new Error('后端未确认升降编辑，草稿已保留。')
+      } catch (error) {
+        requestSignal.throwIfAborted()
+        throw error
+      } finally {
+        stop.forEach(unsubscribe => unsubscribe())
+      }
+    },
+  })
+}
+
+export const useUiPreferences = () => useQuery({
+  queryKey: ['ui-preferences'], queryFn: api.uiPreferences, retry: false, staleTime: 10_000,
+})
+export function useUiPreferencesSet() {
+  const qc = useQueryClient()
+  return useMutation({ mutationKey: ['ui-preferences-write'], retry: false,
+    mutationFn: async (patch: Parameters<typeof api.setUiPreferences>[0]) => {
+      if (isTaskActive(useEngine.getState().snapshot) || useEngine.getState().snapshot.recording_active) throw new Error('请停止任务后修改偏好。')
+      const result = await api.setUiPreferences(patch)
+      if (result.readonly) throw new Error('只读会话：未写入偏好。')
+      return result
+    },
+    onSuccess: result => qc.setQueryData(['ui-preferences'], result),
+  })
+}
+
+/** 单选只改变巡航配置；不使用乐观缓存作为回执，也不调用引擎/航线库写接口。 */
+export function useSinglePatrolRoute() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationKey: ['config-write', 'single-patrol-route'], retry: false,
+    mutationFn: async ({ mid, route }: { mid: string; route: Route }) => {
+      const guard = () => {
+        const draft = useRouteDraft.getState(), ui = useUi.getState(), engine = useEngine.getState()
+        if (ui.page !== 'routes' || ui.routeMode !== 'edit' || ui.mapId !== mid || draft.route !== route || draft.dirty ||
+            !engine.connected || isTaskActive(engine.snapshot) || engine.snapshot.recording_active || qc.isMutating({ mutationKey: ['config-write'] }) !== 1)
+          throw new Error('页面、草稿或任务状态已变化，请重新选择。')
+      }
+      const item = (s: ConfigSchema) => s.categories?.flatMap(c => c.items).find(i => i.key === '巡航航线')
+      const eligible = (s: ConfigSchema) => s.ready && !s.readonly && s.map_id === mid && !s.route_options_error && item(s)?.options.includes(route.id)
+      guard()
+      const [before, library] = await Promise.all([api.configSchema(), api.routes(mid)])
+      guard()
+      if (!eligible(before) || library.readonly || JSON.stringify(library.route_store?.routes.find(r => r.id === route.id)) !== JSON.stringify(route))
+        throw new Error('当前配置地图或已保存版本与此航线不一致，未修改选择。')
+      const response = await api.configSet('巡航航线', [route.id])
+      if (!response.ok || response.readonly) throw new Error('巡航选择未写入。')
+      await qc.cancelQueries({ queryKey: ['config'] })
+      const after = await api.configSchema()
+      guard()
+      qc.setQueryData(['config'], configQueue(qc).receive(after))
+      const selected = item(after)?.value
+      if (!eligible(after) || !Array.isArray(selected) || selected.length !== 1 || selected[0] !== route.id)
+        throw new Error('读回未确认仅选此航线，请复核巡航选择；未启动。')
+    },
+    onError: () => { void qc.invalidateQueries({ queryKey: ['config'] }) },
+  })
+}
+
+export const recordingKey = ['manual-recording'] as const
+export function useRecording(poll: boolean) {
+  return useQuery({ queryKey: recordingKey, queryFn: ({ signal }) => api.recording(signal), enabled: poll,
+    retry: false, refetchOnMount: 'always', refetchInterval: (q) => !poll ? false : q.state.data?.status === 'recording' ? 600 : 3000,
+    refetchIntervalInBackground: true })
+}
+type RecordingCommand = { action: 'start'; mid: string; mode: TakeoffMode } | { action: 'stop' | 'cancel'; session: string }
+export function useRecordingCommand() {
+  const client = useQueryClient()
+  return useMutation({ mutationKey: ['recording-command'],
+    mutationFn: (op: RecordingCommand) => op.action === 'start' ? api.recordingStart(op.mid, op.mode) : api.recordingEnd(op.action, op.session),
+    onSuccess: async (state) => {
+      // 丢弃命令之前发出的轮询，避免旧会话覆盖停止/取消结果。
+      await client.cancelQueries({ queryKey: recordingKey })
+      client.setQueryData(recordingKey, state)
+    },
+    onError: () => client.invalidateQueries({ queryKey: recordingKey }),
+  })
+}
+// 临时复核设置随会话保留（切换面板不丢失），不写用户配置。
+const useReviewSettings = create<{ session: string | null; strength?: number; raw?: boolean; climb?: string }>(() => ({ session: null }))
+export function useRecordingDraft(state: ManualRecording | undefined, mid: string, enabled = true) {
+  const saved = useReviewSettings()
+  const session = state?.session_id ?? null
+  const settings = saved.session === session ? saved : undefined
+  const smoothing = settings?.strength ?? defaultSmoothing
+  const options = previewOptions(state, mid, smoothing, settings?.strength !== undefined, api.recordingDraft)
+  const client = useQueryClient()
+  const query = useQuery({ ...options, enabled: enabled && options.enabled })
+  return {
+    query, result: enabled && options.enabled ? query.data : undefined,
+    smoothing, raw: settings?.raw ?? false, climb: settings?.climb ?? '',
+    configure: (patch: { strength?: number; raw?: boolean; climb?: string }) =>
+      useReviewSettings.setState(previous => ({ ...(previous.session === session ? previous : {}), session, ...patch }), true),
+    isCurrent: () => {
+      const latest = client.getQueryData<ManualRecording>(recordingKey)
+      const review = useReviewSettings.getState()
+      return latest?.status === 'stopped' && latest.map_id === mid && latest.session_id === session && latest.seq === state?.seq &&
+        (review.session === session ? review.strength ?? defaultSmoothing : defaultSmoothing) === smoothing &&
+        client.getQueryData(options.queryKey) === query.data
+    },
+  }
+}
 
 export const useEnvironment = () =>
   useQuery({ queryKey: ['environment'], queryFn: api.environment, retry: false, staleTime: 0 })
@@ -105,7 +271,7 @@ export function useMapWrite() {
         | { action: 'reload' }
         | { action: 'import'; files: File[]; preview: boolean; replace?: boolean; revision?: string },
     ) => {
-      if (isTaskActive(useEngine.getState().snapshot)) throw new Error('请停止任务后更新地图')
+      if (isTaskActive(useEngine.getState().snapshot) || useEngine.getState().snapshot.recording_active) throw new Error('请停止任务后更新地图')
       if (operation.action === 'reload') return api.mapReload()
       if (
         !operation.files.length ||
@@ -121,7 +287,7 @@ export function useMapWrite() {
     onMutate: () => useRouteDraft.getState().setSaving(true),
     onSuccess: async (result: MapImportResponse) => {
       if (!result.maps || !result.map_revision) return
-      useRouteDraft.getState().clear()
+      useRouteDraft.getState().clearAll()
       const current = useUi.getState()
       const nextId = result.maps.some((map) => map.id === current.mapId) ? current.mapId : (result.maps[0]?.id ?? '')
       // 已完成丢弃确认；这里发布服务器目录，不能再被“正在保存”的保护挡住切图。
@@ -146,6 +312,20 @@ export function useMapWrite() {
 
 export const useLayerDefs = () => useQuery({ queryKey: ['layers'], queryFn: api.layers, staleTime: Infinity })
 
+/** 单独的低频内存流；WS只触发重读，任何一页均有源身份和游标。 */
+export function useObservations(mid: string, enabled = true) {
+  const qc = useQueryClient()
+  const context = useMapReadiness(mid)
+  const key = ['observations', mid] as const
+  return useQuery({
+    queryKey: key, enabled: enabled && context.ready, retry: false, staleTime: 0, gcTime: 30_000,
+    refetchOnMount: 'always', refetchIntervalInBackground: false,
+    queryFn: ({ signal }) => readObservationWindow(qc.getQueryData<ObservationView>(key),
+      (stream, after) => api.observations(mid, stream, after, signal), signal),
+    refetchInterval: enabled && context.ready ? OBSERVATION_POLL_MS : false,
+  })
+}
+
 export function useViewer(mid: string, run: string | null) {
   const active = useEngine((state) => isTaskActive(state.snapshot))
   const context = useMapReadiness(mid)
@@ -164,6 +344,8 @@ const resultSettleUntil = new WeakMap<QueryClient, number>()
 export function refreshLiveData(qc: QueryClient) {
   resultSettleUntil.set(qc, Date.now() + 20_000)
   void qc.invalidateQueries({ queryKey: ['last-result'] })
+  void qc.invalidateQueries({ queryKey: ['ui-preferences'] })
+  void qc.invalidateQueries({ queryKey: ['observations'] })
   void qc.invalidateQueries({
     predicate: (query) => isLiveViewer(query.queryKey) || ['sightings', 'eggs'].includes(String(query.queryKey[0])),
   })
@@ -199,7 +381,7 @@ function configQueue(qc: QueryClient) {
       () => qc.getQueryData<ConfigSchema>(['config']),
       (schema) => qc.setQueryData(['config'], schema),
       (change) => {
-        if (isTaskActive(useEngine.getState().snapshot))
+        if (isTaskActive(useEngine.getState().snapshot) || useEngine.getState().snapshot.recording_active)
           return Promise.reject(new Error('任务已启用，请停止后修改配置'))
         return change.kind === 'set' ? api.configSet(change.key, change.value) : api.configReset(change.key)
       },
@@ -208,6 +390,13 @@ function configQueue(qc: QueryClient) {
     configQueues.set(qc, queue)
   }
   return queue
+}
+
+/** 引擎就绪时丢弃在元数据任务上发出的旧读取；不联动浏览地图。 */
+export async function refreshConfigSchema(qc: QueryClient) {
+  const filter = { queryKey: ['config'] }
+  await qc.cancelQueries(filter)
+  await qc.invalidateQueries(filter)
 }
 
 /** 元数据在后端后台加载（约 2-4s），未就绪时轮询。 */
@@ -252,7 +441,7 @@ export const useConfigPending = () => useIsMutating({ mutationKey: ['config-writ
 function applyConfigContext(result: ConfigWriteResponse) {
   const mid = result.schema?.map_id
   if (mid && mid !== useUi.getState().mapId) {
-    useRouteDraft.getState().clear()
+    useRouteDraft.getState().clearAll()
     useUi.getState().setMapId(mid)
   }
 }
@@ -312,7 +501,118 @@ export function useConfigReset() {
   })
 }
 
-export const useEngineCommand = () => useMutation({ mutationFn: (command: EngineCommand) => api.command(command) })
+const engineCommandKey = ['engine-command'] as const
+const recordedFollowKey = [...engineCommandKey, 'recorded-follow'] as const
+const recordedFollowInFlight = new WeakSet<QueryClient>()
+export const useRecordedFollowPending = () => useIsMutating({ mutationKey: recordedFollowKey }) > 0
+export const useEngineCommand = () => useMutation({ mutationKey: engineCommandKey, mutationFn: (command: EngineCommand) => api.command(command) })
+
+interface RecordedFollowTarget {
+  mid: string
+  route: Route
+  stillSelected: () => boolean
+}
+
+/** 确认后才取票；一次预检只允许发出一次启动，失败不重试或回退到原始回放。 */
+export function useRecordedFollow() {
+  const qc = useQueryClient()
+  return useMutation({ mutationKey: recordedFollowKey, retry: false,
+    mutationFn: async ({ mid, route, stillSelected }: RecordedFollowTarget) => {
+      if (recordedFollowInFlight.has(qc)) throw new Error('有其他任务操作或写入尚未完成，请稍后重试。')
+      const read = () => {
+        const ui = useUi.getState(), engine = useEngine.getState()
+        const maps = qc.getQueryState<MapSummary[]>(['maps'])
+        const map = maps?.data?.find(entry => entry.id === mid)
+        const library = qc.getQueryState<RouteStoreResponse>(['routes', mid])
+        const config = qc.getQueryState<ConfigSchema>(['config'])
+        const models = qc.getQueryState<PerceptionModelsResponse>(['perception-models'])
+        const health = qc.getQueryState<HealthStatus>(['health'])
+        const perception = patrolPerceptionState(config?.data, models)
+        const problem = (() => {
+          if (ui.page !== 'patrol' || ui.mapId !== mid || !stillSelected()) return '地图、航线或飞行模式已变化，请重新选择。'
+          if (!engine.connected || isTaskActive(engine.snapshot) || engine.snapshot.recording_active)
+            return '请连接引擎，并先停止巡航或录制。'
+          if (health?.status !== 'success' || typeof health.data?.simulate !== 'boolean') return '尚未确认运行模式，不能跟飞。'
+          if (health.data.simulate === false && health.data.readonly === true) return '只读模式不能启动录制跟飞。'
+          if (maps?.status !== 'success' || !map) return '当前地图目录未就绪。'
+          if (library?.status !== 'success' || library.data?.ok !== true || !route.input_track ||
+              !library.data.route_store?.routes.includes(route)) return '已保存的录制路线未确认或已更新，请重新选择。'
+          if (config?.status !== 'success' || !config.data?.ready) return '任务配置尚未就绪。'
+          const selected = config.data.categories?.flatMap(category => category.items).find(item => item.key === '巡航航线')?.value
+          const target = selectedRecordedFollowRoute(selected, library.data.route_store.routes)
+          if (target.problem || target.route !== route) return target.problem || '所选跟飞航线已变化，请重新选择。'
+          if (qc.isMutating({ mutationKey: engineCommandKey, exact: true }) ||
+              ['config-write', 'map-management', 'route-write', 'recording-command'].some(key => qc.isMutating({ mutationKey: [key] })) ||
+              qc.isMutating({ mutationKey: recordedVerticalKey }))
+            return '有其他任务操作或写入尚未完成，请稍后重试。'
+          return perception.problem
+        })()
+        return { problem, config: config?.data, simulate: health?.data?.simulate, expectedPerception: perception.fingerprint,
+          focusWait: health?.data?.recorded_follow_focus_wait_s,
+          autoFocus: health?.data?.recorded_follow_auto_focus === true,
+          identity: JSON.stringify([map, health?.data?.simulate, perception.mode, perception.reference, perception.scheme, perception.fingerprint]) }
+      }
+      const initial = read()
+      if (initial.problem) throw new Error(initial.problem)
+      recordedFollowInFlight.add(qc)
+      const ctl = new AbortController()
+      const observe = () => {
+        const next = read()
+        if (!ctl.signal.aborted && (next.problem || next.identity !== initial.identity || next.config !== initial.config))
+          ctl.abort(new Error(next.problem || '地图或运行条件已变化，请重新预检。'))
+      }
+      const stop = [useUi.subscribe(observe), useEngine.subscribe(observe),
+        qc.getQueryCache().subscribe(event => {
+          if (['maps', 'routes', 'config', 'perception-models', 'health', 'gates'].includes(String(event.query.queryKey[0]))) observe()
+        }), qc.getMutationCache().subscribe(observe)]
+      let phase = '跟飞预检'
+      try {
+        const title = initial.simulate ? '演示跟飞，不连接游戏' : '按路线跟飞'
+        const handoff = !initial.simulate && typeof initial.focusWait === 'number' && initial.focusWait > 0
+          ? initial.autoFocus
+            ? ` 确认后会尝试自动切回游戏。只有系统拒绝时，才需按提示在 ${initial.focusWait} 秒内手动切回。`
+            : ` 确认后，请在工作台提示的 ${initial.focusWait} 秒等待窗口内手动切回游戏。`
+          : ''
+        const accepted = await confirmAction(`仅本次按已保存的「${route.name || route.id}」${initial.simulate ? '演示跟飞' : '跟飞'}，不会原样回放按键，也不会修改巡航勾选。${handoff}`, {
+          title, confirmText: '预检并开始',
+        })
+        if (!accepted) return false
+        observe()
+        ctl.signal.throwIfAborted()
+        // 从发出预检起保守计时，网络时间也计入，不延长服务端票据寿命。
+        const requestedAt = performance.now()
+        const receipt = await api.recordedFollowPreflight(mid, route.id, ctl.signal)
+        observe()
+        ctl.signal.throwIfAborted()
+        if (receipt?.ok !== true || receipt.mode !== 'recorded_follow' || receipt.map_id !== mid || receipt.route_id !== route.id ||
+            typeof receipt.route_fingerprint !== 'string' || !receipt.route_fingerprint.trim() ||
+            typeof receipt.launch_token !== 'string' || !receipt.launch_token.trim() ||
+            !Number.isFinite(receipt.expires_in_seconds) || receipt.expires_in_seconds <= 0)
+          throw new Error('后端回执与当前路线不符，或缺少有效的启动票据。')
+        if (performance.now() - requestedAt >= receipt.expires_in_seconds * 1000)
+          throw new Error('启动票据已过期，请重新点击开始。')
+        phase = '跟飞启动'
+        const result = await api.command({
+          action: 'start', mode: 'recorded_follow', map_id: mid, route_id: route.id, launch_token: receipt.launch_token,
+          ...(initial.expectedPerception ? { expected_perception: initial.expectedPerception } : {}),
+        })
+        if (result?.ok !== true) throw new Error('后端未确认启动，请先核对运行状态再重试。')
+        return true
+      } catch (error) {
+        if (phase === '跟飞预检' && ctl.signal.aborted) throw ctl.signal.reason
+        if (phase === '跟飞预检' && error instanceof ApiError && [404, 405, 501].includes(error.status))
+          throw new Error('无法对这条路线预检：路线已不存在，或当前后端不支持按路线跟飞。请刷新路线库或更新后端。', { cause: error })
+        const detail = error instanceof Error ? error.message : '未知错误'
+        const issues = error instanceof ApiError ? error.issues.map(issue => issue.message).filter(message => message !== detail) : []
+        const hint = phase === '跟飞启动' && !(error instanceof ApiError) ? '。请先核对巡航状态，再决定是否重试。' : ''
+        throw new Error(`${phase}未通过：${[detail, ...issues].join('；')}${hint}`, { cause: error })
+      } finally {
+        stop.forEach(unsubscribe => unsubscribe())
+        recordedFollowInFlight.delete(qc)
+      }
+    },
+  })
+}
 
 export function useSightings(mid: string) {
   const context = useMapReadiness(mid)
@@ -451,6 +751,7 @@ export function useRoutes(mid: string) {
 export function useRouteWrite(mid: string) {
   const qc = useQueryClient()
   return useMutation({
+    mutationKey: ['route-write'],
     mutationFn: (
       operation:
         | { action: 'save'; route: Route }
@@ -458,6 +759,8 @@ export function useRouteWrite(mid: string) {
         | { action: 'activate'; rid: string | null }
         | { action: 'delete'; rid: string },
     ) => {
+      if (isTaskActive(useEngine.getState().snapshot) || useEngine.getState().snapshot.recording_active) throw new Error('请停止任务后修改线路库。')
+      if (qc.getQueryData<import('./types').HealthStatus>(['health'])?.readonly !== false || qc.getQueryData<import('./types').RouteStoreResponse>(['routes', mid])?.readonly !== false) throw new Error('只读会话不写入线路库。')
       switch (operation.action) {
         case 'save':
           return api.routeSave(mid, operation.route)

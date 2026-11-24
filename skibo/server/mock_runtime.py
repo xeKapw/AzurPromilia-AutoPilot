@@ -32,6 +32,7 @@ class MockRuntime:
         self._paused = threading.Event()
         self._info: dict = {}
         self._lock = threading.RLock()
+        self._start_generation = 0
 
     # ── 生命周期（与 EngineRuntime 同签名）──────────────────
 
@@ -43,7 +44,23 @@ class MockRuntime:
         self.bootStateChanged.emit('界面演示就绪（未连接游戏）', '')
         self.stateChanged.emit(self.snapshot())
 
-    def start(self):
+    def start_guard(self, allowed=None):
+        with self._lock:
+            generation = self._start_generation
+
+        def current():
+            if allowed is not None and not allowed():
+                return False
+            with self._lock:
+                return self._start_generation == generation
+
+        return current
+
+    def start(self, *, guard=None, recorded_follow=None):
+        if guard is not None and not guard():
+            return False
+        if recorded_follow is not None and (guard is None or self.snapshot()['enabled']):
+            return False
         if self._thread is not None and self._thread.is_alive():
             if self._paused.is_set():
                 self._paused.clear()
@@ -56,6 +73,8 @@ class MockRuntime:
         self._accumulated = 0.0
         self._info = {'运行模式': '界面演示（未连接游戏）',
                       '演示说明': '不会执行所选航线、激活游戏窗口或生成扫描结果'}
+        if recorded_follow is not None:
+            self._info['演示说明'] = '仅演示录制跟飞启动；不会执行所选航线或发送游戏输入'
         self._thread = threading.Thread(target=self._scan_loop, name='mock-scan', daemon=True)
         self._thread.start()
         self.stateChanged.emit(self.snapshot())
@@ -74,6 +93,8 @@ class MockRuntime:
         self.stateChanged.emit(self.snapshot())
 
     def stop(self):
+        with self._lock:
+            self._start_generation += 1
         self._stop_flag.set()
         self._paused.clear()
         thread, self._thread = self._thread, None

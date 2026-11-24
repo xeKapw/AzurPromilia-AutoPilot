@@ -1,5 +1,9 @@
+import { actionDescription, altitudeAction, isRecordedRoute } from '@/lib/route-departure'
+import { moveRecordedPoint } from '@/lib/recorded-edit'
+import { isTaskActive } from '@/lib/patrol-state'
+import { recordedMarkers, routePaths } from '@/lib/route-geometry'
 import L from 'leaflet'
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import {
   useConfigSchema,
@@ -7,6 +11,9 @@ import {
   useGeometry,
   useLayerDefs,
   useMaps,
+  useObservations,
+  useRoutes,
+  useRecordedEdit,
   useSightings,
   useTiles,
   useViewer,
@@ -14,26 +21,32 @@ import {
 import type { MapGeometry, MapPointDetails, PlannedWaypoint, TilesMeta, WorldPoint } from '@/lib/types'
 import { useUi } from '@/stores/ui'
 import { useRouteDraft } from '@/stores/routeDraft'
+import { useTrackPreview } from '@/stores/trackPreview'
 import { useEngine } from '@/stores/engine'
 import {
+  activePatrolPaths,
+  activePatrolPlan,
+  currentPatrolObservations,
+  samePatrol,
   headingRotation,
   isFresh,
   located,
   plannedRouteIds,
   playerPose,
-  trajectorySegments,
+  trajectoryShape,
   routeLegs,
   nearestRouteSegment,
   tpDiagnostics,
   motionDiagnostics,
 } from './data'
-import { mapController, motionOptions } from './controller'
+import { mapController } from './controller'
 import { makeWorldCrs, toLatLng, worldBounds } from './crs'
 import { CoverageLayer } from './CoverageLayer'
 import { LifecycleCanvas } from './LifecycleCanvas'
 import { CoordinateGuideLayer } from './CoordinateGuideLayer'
+import { RecordingOverlay } from './RecordingOverlay'
 import { NameLabelLayer } from './NameLabelLayer'
-import { DisplayTiles } from './DisplayTiles'
+import { DisplayTiles, type BaseImageState } from './DisplayTiles'
 import { landmarkSymbol, bindLandmarkKeys } from './landmarks'
 import { displaySpawns, habitatForSpawn, selectedPortrait } from './habitat-species'
 import { portraitSource } from './portraits'
@@ -50,21 +63,38 @@ const tooltip = (text: string) => {
   element.textContent = text
   return element
 }
+// 标签不扩展可拖动/点击范围，也不遮住相邻航点的鼠标事件。
+const addAltitudeBadges = (marker: HTMLElement, action: ReturnType<typeof altitudeAction>) => {
+  if (!action) return
+  const badges = document.createElement('span')
+  badges.className = 'pointer-events-none absolute left-full top-1/2 ml-0.5 flex -translate-y-1/2 gap-0.5 whitespace-nowrap'
+  badges.setAttribute('aria-hidden', 'true') // 地图按钮与提示均另有完整文字描述。
+  for (const text of [action.secondsLabel, action.movement]) {
+    const badge = tooltip(text)
+    badge.className = 'rounded-full border bg-card px-1 text-[10px] font-medium text-card-foreground'
+    badges.append(badge)
+  }
+  marker.classList.add('relative')
+  marker.append(badges)
+}
+const consumedMapEvents = new WeakSet<Event>()
+const consumeMapEvent = (event: L.LeafletMouseEvent) => {
+  if (event.originalEvent) { consumedMapEvents.add(event.originalEvent); L.DomEvent.stopPropagation(event.originalEvent) }
+}
 const inspectPoint = (point: MapPointDetails) => {
-  const state = useRouteDraft.getState()
-  if (useUi.getState().page === 'routes' && state.mapEditing && (state.adding || state.inserting)) return
   useUi.getState().selectMapPoint(point)
 }
 
 export function MapView() {
   const mapId = useUi((s) => s.mapId)
+  const preferencesReady = useUi(s => s.preferencesReady)
   const maps = useMaps()
   const tiles = useTiles(mapId)
   const geometry = useGeometry(mapId)
   const setMapId = useUi((s) => s.setMapId)
   useEffect(() => {
-    if (maps.isSuccess && maps.data?.length && !maps.data.some((m) => m.id === mapId)) setMapId(maps.data[0].id)
-  }, [maps.data, maps.isSuccess, mapId, setMapId])
+    if (preferencesReady && maps.isSuccess && maps.data?.length && !maps.data.some((m) => m.id === mapId)) setMapId(maps.data[0].id)
+  }, [maps.data, maps.isSuccess, mapId, setMapId, preferencesReady])
   if (maps.error)
     return (
       <div role="alert" className="grid h-full place-items-center p-8 text-sm">
@@ -91,41 +121,58 @@ export function MapView() {
         </div>
       </div>
     )
-  if (tiles.error || geometry.error)
+  if (geometry.error && !geometry.data)
     return (
       <div role="alert" className="grid h-full place-items-center p-8 text-sm text-destructive">
-        地图加载失败：{tiles.error?.message ?? geometry.error?.message}。可在地图管理中重新扫描。
+        地图加载失败：{geometry.error.message}。可在地图管理中重新扫描。
       </div>
     )
-  if (!tiles.data || !geometry.data) {
+  if (!geometry.data) {
     return <div className="grid h-full place-items-center text-sm text-muted-foreground">加载地图…</div>
   }
-  // CRS 不能热替换：换地图时用 key 重建整个 Leaflet 实例
-  return <LeafletMap key={`${mapId}:${geometry.data.revision ?? ''}`} tiles={tiles.data} geometry={geometry.data} />
+  // 只在地图/几何变化时重建视口；底图元数据独立就绪，不能挡住几何。
+  const { world_size: [width, height] } = geometry.data
+  return <LeafletMap key={`${mapId}:${geometry.data.revision ?? ''}:${width}:${height}`}
+    tiles={tiles.data} tilesError={Boolean(tiles.error)} geometry={geometry.data} />
 }
 
-function LeafletMap({ tiles, geometry }: { tiles: TilesMeta; geometry: MapGeometry }) {
+// flyTo 的逐帧动画不受 zoomAnimation 控制；本地图的聚焦/适配统一走即时变换。
+class WorldMap extends L.Map {
+  flyTo(center: L.LatLngExpression, zoom?: number, options?: L.ZoomPanOptions): this {
+    return this.setView(center, zoom, { ...options, animate: false })
+  }
+}
+
+function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesError: boolean; geometry: MapGeometry }) {
   const el = useRef<HTMLDivElement>(null)
   const mapRef = useRef<L.Map | null>(null)
   const coverageRef = useRef<CoverageLayer | null>(null)
+  const trajectoryLayers = useRef<{ layer: L.Polyline | L.CircleMarker; kind: string; points: WorldPoint[]; color: string }[]>([])
   const guideRef = useRef<CoordinateGuideLayer | null>(null)
   const groups = useRef<Record<string, L.LayerGroup>>({})
   const followZoomSet = useRef(false)
-  const wasRunning = useRef(false)
+  const followedRun = useRef<number | null>(null)
+  const playerRef = useRef<L.Marker | null>(null)
+  const playerIcon = useRef<{ element: HTMLSpanElement; dot: boolean; heading: number | null; confirmed: boolean } | null>(null)
+  const followPan = useRef<{ at: number; target: L.LatLng } | null>(null)
   const [W, H] = geometry.world_size
   const tile = 512
   const displayRef = useRef<DisplayTiles | null>(null)
+  const [baseState, setBaseState] = useState<BaseImageState>('loading')
+  const [viewportReady, setViewportReady] = useState(false)
 
   // ── 创建 / 销毁 ──
   useEffect(() => {
     if (!el.current) return
     const bounds = worldBounds(W, H)
-    const map = L.map(el.current, {
+    const map = new WorldMap(el.current, {
       crs: makeWorldCrs(W, H, tile),
       preferCanvas: true,
       renderer: new LifecycleCanvas(),
       zoomControl: false,
       attributionControl: false,
+      zoomAnimation: false,
+      markerZoomAnimation: false,
       zoomSnap: 0.25,
       zoomDelta: 0.5,
       wheelPxPerZoomLevel: 90,
@@ -135,9 +182,11 @@ function LeafletMap({ tiles, geometry }: { tiles: TilesMeta; geometry: MapGeomet
       maxBoundsViscosity: 0.8,
     })
     const basePane = map.createPane('baseImagePane')
+    basePane.classList.add('leaflet-base-image-pane')
     basePane.style.zIndex = '210'
     basePane.style.pointerEvents = 'none'
-    displayRef.current = new DisplayTiles(map, geometry.id, bounds)
+    setBaseState('loading')
+    displayRef.current = new DisplayTiles(map, geometry.id, bounds, setBaseState)
     guideRef.current = new CoordinateGuideLayer([W, H]).addTo(map)
     coverageRef.current = new CoverageLayer().addTo(map)
     for (const key of [
@@ -149,6 +198,7 @@ function LeafletMap({ tiles, geometry }: { tiles: TilesMeta; geometry: MapGeomet
       'otherRoutes',
       'estCoverage',
       'estimated',
+      'trajectoryRaw',
       'spawns',
       'visited',
       'tp',
@@ -175,15 +225,18 @@ function LeafletMap({ tiles, geometry }: { tiles: TilesMeta; geometry: MapGeomet
 
     // 容器尺寸变化（导航切换、面板开合）时重新量尺寸；首次拿到非零尺寸时适配全图
     let fitted = false
-    const ro = new ResizeObserver(([entry]) => {
+    const fitIfSized = () => {
       map.invalidateSize({ pan: false })
-      if (!fitted && entry.contentRect.width > 0 && entry.contentRect.height > 0) {
-        fitted = true
-        map.fitBounds(bounds, { padding: [24, 24], animate: false })
-        mapController.attach(map, bounds)
-      }
-    })
+      const size = map.getSize()
+      if (fitted || size.x <= 0 || size.y <= 0) return
+      fitted = true
+      map.fitBounds(bounds, { padding: [24, 24], animate: false })
+      mapController.attach(map, bounds)
+      setViewportReady(true)
+    }
+    const ro = new ResizeObserver(fitIfSized)
     ro.observe(el.current)
+    fitIfSized()
     return () => {
       ro.disconnect()
       displayRef.current?.remove()
@@ -191,26 +244,37 @@ function LeafletMap({ tiles, geometry }: { tiles: TilesMeta; geometry: MapGeomet
       mapController.detach(map)
       map.remove()
       mapRef.current = null
+      playerRef.current = null
+      playerIcon.current = null
+      followPan.current = null
       coverageRef.current = null
+      trajectoryLayers.current = []
       guideRef.current = null
       groups.current = {}
     }
   }, [geometry.id, geometry.revision, W, H, tile])
 
   useEffect(() => {
-    displayRef.current?.update(tiles)
-  }, [tiles])
+    if (viewportReady && tiles) displayRef.current?.update(tiles)
+  }, [tiles, viewportReady])
 
   const refreshCycle = useRefreshCycle()
   const historic = useUi((s) => s.page === 'history')
-  const editing = useUi((s) => s.page === 'routes')
+  const editing = useUi(s => s.page === 'routes' && !s.recordingGuide)
+  const recording = useUi(s => s.page === 'routes' && s.recordingGuide)
+  const derivedEdit = useRecordedEdit(geometry.id)
+  const deriveRequest = useRef(derivedEdit.mutateAsync)
+  deriveRequest.current = derivedEdit.mutateAsync
+  const [editError, setEditError] = useState('')
+  const taskLocked = useEngine(s => isTaskActive(s.snapshot) || s.snapshot.recording_active === true)
   const draftRoute = useRouteDraft((s) => s.route)
+  const draftPaths = useMemo(() => draftRoute && routePaths(draftRoute), [draftRoute])
+  const trackPreview = useTrackPreview(s => s.preview)
+  const draftDirty = useRouteDraft(s => s.dirty)
   const selectedWaypoint = useRouteDraft((s) => s.selected)
   const validation = useRouteDraft((s) => s.validation)
-  const adding = useRouteDraft((s) => s.adding)
   const mapEditing = useRouteDraft((s) => s.mapEditing)
-  const inserting = useRouteDraft((s) => s.inserting)
-  const routeSaving = useRouteDraft((s) => s.saving)
+  const routeSaving = useRouteDraft((s) => s.saving) || derivedEdit.isPending || taskLocked
   const layers = useUi((s) => s.layers)
   const initLayers = useUi((s) => s.initLayers)
   const defs = useLayerDefs()
@@ -230,18 +294,36 @@ function LeafletMap({ tiles, geometry }: { tiles: TilesMeta; geometry: MapGeomet
   const runId = useUi((s) => s.runId)
   const hoverRoute = useUi((s) => s.hoverRoute)
   const viewer = useViewer(geometry.id, historic ? runId : null)
+  const observations = useObservations(geometry.id, !historic && !editing && !recording)
+  const snapshot = useEngine((s) => s.snapshot)
+  const active = isTaskActive(snapshot) || snapshot.phase === '正在停止…'
+  const activePlan = activePatrolPlan(snapshot, geometry.id)
+  const observationView = observations.data?.stream_id && observations.data.map_id === geometry.id ? observations.data : null
+  const liveTrajectory = useMemo(() => historic ? null : active
+    ? currentPatrolObservations(observationView, activePlan) : observationView,
+  [historic, active, observationView, activePlan])
+  // 同一run从内存切归档时保留已提交线，等归档返回再替换，不能先清空一帧。
+  const historyFallback = historic && runId === observationView?.run_id ? observationView : null
+  // 启动/换线等身份空窗，不把上一轮落盘轨迹或查询缓存当成本轮轨迹。
+  const trajectory = useMemo(() => historic ? viewer.data?.trajectory ?? historyFallback?.points ?? []
+    : liveTrajectory?.points ?? (active ? [] : viewer.data?.trajectory ?? []),
+  [historic, viewer.data?.trajectory, historyFallback?.points, liveTrajectory?.points, active])
+  const sweep = historic ? viewer.data?.trajectory_sweep ?? historyFallback?.sweep
+    : liveTrajectory?.sweep ?? (active || liveTrajectory ? null : viewer.data?.trajectory_sweep)
+  const trajectoryPaths = useMemo(() => trajectoryShape(trajectory), [trajectory])
+  // 与航线库共用缓存：保存回执即为新版本，不等待下一轮 viewer 聚合刷新。
+  const savedStore = useRoutes(geometry.id).data?.route_store
   const schema = useConfigSchema()
   const sightings = useSightings(geometry.id)
   const eggs = useEggs(geometry.id)
-  const snapshot = useEngine((s) => s.snapshot)
-  const taskMap = schema.data?.categories
-    ?.flatMap((category) => category.items)
-    .find((item) => item.key === '地图')?.value
+  const trackDisplay = useEngine((s) => s.trackDisplay)
+  const runGeneration = useEngine((s) => s.runGeneration)
+  const followPlayer = useUi((s) => s.followPlayer)
   const selected = useMemo(() => {
     const items = schema.data?.categories?.flatMap((category) => category.items) ?? []
     const value = (key: string) => items.find((item) => item.key === key)?.value
-    return plannedRouteIds(value('运行模式'), value('扫描方式'), value('巡航航线'), viewer.data?.route_store)
-  }, [schema.data, viewer.data?.route_store])
+    return plannedRouteIds(value('运行模式'), value('扫描方式'), value('巡航航线'), savedStore)
+  }, [schema.data, savedStore])
   const colors = useMemo(() => Object.fromEntries((defs.data?.layers ?? []).map((d) => [d.key, d.color])), [defs.data])
   useEffect(
     () => guideRef.current?.setDisplay(layers, { grid: colors.grid ?? '#94a3b8', origin: colors.origin ?? '#e2e8f0' }),
@@ -288,7 +370,7 @@ function LeafletMap({ tiles, geometry }: { tiles: TilesMeta; geometry: MapGeomet
             iconAnchor: [12, 12],
           }),
           keyboard: true,
-          bubblingMouseEvents: true,
+          bubblingMouseEvents: false,
           title: `${label} · ${p.name}`,
         })
         const point = { id: `${kind}:${index}`, mapId: geometry.id, kind, name: p.name, x: p.x, y: p.y }
@@ -305,7 +387,7 @@ function LeafletMap({ tiles, geometry }: { tiles: TilesMeta; geometry: MapGeomet
             unbindKeys = undefined
           })
           .bindTooltip(tooltip(`${label} · ${p.name}`))
-          .on('click', () => inspectPoint(point))
+          .on('click', event => { consumeMapEvent(event); inspectPoint(point) })
           .addTo(g.tp)
       }
     }
@@ -329,7 +411,7 @@ function LeafletMap({ tiles, geometry }: { tiles: TilesMeta; geometry: MapGeomet
         fillOpacity: 0.95,
       })
         .bindTooltip(tooltip(`小Boss（不可TP，扫描屏蔽） · ${p.name}`))
-        .on('click', () => inspectPoint(point))
+        .on('click', event => { consumeMapEvent(event); inspectPoint(point) })
         .addTo(g.tp)
     }
   }, [geometry, colors])
@@ -363,25 +445,26 @@ function LeafletMap({ tiles, geometry }: { tiles: TilesMeta; geometry: MapGeomet
         fillColor: color(visited ? 'visited' : 'spawns'), fillOpacity: 0.9,
       })
       marker.bindTooltip(tooltip(`${name} · ${p.x.toFixed(0)}, ${p.y.toFixed(0)}`))
-        .on('click', () => inspectPoint({ id: p.point_id, mapId: geometry.id, name,
-          category: '奇波栖息地', kind: 'spawn', x: p.x, y: p.y, habitat }))
+        .on('click', event => { consumeMapEvent(event); inspectPoint({ id: p.point_id, mapId: geometry.id, name,
+          category: '奇波栖息地', kind: 'spawn', x: p.x, y: p.y, habitat }) })
         .addTo(g[visited ? 'visited' : 'spawns'])
     }
     return () => { cancelled = true }
   }, [geometry, colors, viewer.data?.visited, portraitSelections, replacementSites])
 
+  const target = historic ? viewer.data?.current_target : activePlan ? snapshot.patrol?.current_target : null
+  const targetX = target?.x, targetY = target?.y
   useEffect(() => {
     const g = groups.current
     if (!mapRef.current || !g.target) return
     g.target.clearLayers()
     const color = (key: string) => colors[key] ?? '#63b6ff'
-    const target = viewer.data?.current_target
-    if (!editing && target && Number.isFinite(target.x) && Number.isFinite(target.y))
-      L.circleMarker(toLatLng(target.x, target.y), { radius: 8, color: color('target'), weight: 3, fillOpacity: 0.3 })
+    if (!editing && !recording && targetX !== undefined && targetY !== undefined && Number.isFinite(targetX) && Number.isFinite(targetY))
+      L.circleMarker(toLatLng(targetX, targetY), { radius: 8, color: color('target'), weight: 3, fillOpacity: 0.3 })
         .bindTooltip(historic ? '记录目标' : '当前目标')
         .addTo(g.target)
         .bringToBack()
-  }, [viewer.data?.current_target, colors, editing, historic])
+  }, [targetX, targetY, colors, editing, recording, historic])
 
   useEffect(() => {
     const map = mapRef.current
@@ -391,8 +474,6 @@ function LeafletMap({ tiles, geometry }: { tiles: TilesMeta; geometry: MapGeomet
       'diagnostics',
       'planned',
       'coverage',
-      'estimated',
-      'estCoverage',
       'otherRoutes',
       'sightings',
       'eggs',
@@ -400,59 +481,61 @@ function LeafletMap({ tiles, geometry }: { tiles: TilesMeta; geometry: MapGeomet
       g[key].clearLayers()
     const color = (key: string) => colors[key] ?? '#63b6ff'
     const coverage: CoverageSpec[] = []
-    const band = (points: L.LatLng[], radius: number, target: CoverageSpec['layer'], shade: string) => {
-      if (!points.length || !Number.isFinite(radius) || radius <= 0) return
-      const key = target === 'otherRoutes' ? `${target}:${coverage.length}` : target
+    const band = (path: WorldPoint[], radius: number, target: CoverageSpec['layer'], shade: string, key: string = target) => {
+      if (!path.length || !Number.isFinite(radius) || radius <= 0) return
       const existing = coverage.find((item) => item.id === key && item.radius === radius && item.color === shade)
-      const path = points.map((point) => ({ x: point.lng, y: point.lat }))
       if (existing) existing.paths.push(path)
       else coverage.push({ id: key, layer: target, paths: [path], radius, color: shade })
     }
-    const radius = historic
-      ? (viewer.data?.report_coverage?.radius_units ?? 0)
-      : (viewer.data?.coverage.radius_units ?? 0)
-    const displayedRoutes = historic
-      ? (viewer.data?.planned_routes.map((r) => ({ id: r.route_id, name: r.name, waypoints: r.waypoints })) ?? [])
-      : editing
-        ? draftRoute
-          ? [draftRoute]
-          : []
-        : (viewer.data?.route_store.routes ?? [])
+    const live = active && !historic && !editing && !recording
+    const radius = historic ? (viewer.data?.report_coverage?.radius_units ?? 0)
+      : live ? (activePlan?.coverage_radius_units ?? 0) : (viewer.data?.coverage.radius_units ?? 0)
+    const displayedRoutes = recording ? [] : historic
+      ? (viewer.data?.planned_routes.map(r => ({ ...r, id: r.route_id })) ?? [])
+      : editing ? (draftRoute ? [draftRoute] : [])
+        : live ? (activePlan ? [{ id: activePlan.route_id, name: activePlan.name, waypoints: activePlan.waypoints }] : [])
+          : (savedStore?.routes ?? [])
     for (const [i, r] of displayedRoutes.entries()) {
-      const points = r.waypoints.map((p) => toLatLng(p.x, p.y))
-      if (historic || editing || selected.has(r.id)) band(points, radius, 'coverage', color('coverage'))
-      else
-        band(
-          points,
-          radius,
-          'otherRoutes',
-          defs.data?.rainbow[i % (defs.data?.rainbow.length || 1)] ?? color('otherRoutes'),
-        )
-      if ((!historic && !editing && !selected.has(r.id) && r.id !== hoverRoute) || points.length < 2) continue
-      for (const leg of routeLegs(r.waypoints as (WorldPoint & { ground_arrival?: boolean })[])) {
+      const paths: PlannedWaypoint[][] = live && activePlan ? activePatrolPaths(activePlan)
+        : r === draftRoute && draftPaths ? draftPaths : routePaths<PlannedWaypoint>(r)
+      const planned = historic || editing || live || selected.has(r.id)
+      const hovered = !live && r.id === hoverRoute
+      for (const path of paths) {
+        if (planned) band(path, radius, 'coverage', color('coverage'))
+        else band(path, radius, 'otherRoutes', defs.data?.rainbow[i % (defs.data?.rainbow.length || 1)] ?? color('otherRoutes'), `other:${r.id}`)
+      }
+      if (!planned && !hovered) continue
+      if (!live && !editing && !historic && isRecordedRoute(r)) {
+        for (const [p, label] of recordedMarkers<PlannedWaypoint>(r, paths)) {
+          L.circleMarker(toLatLng(p.x, p.y), { radius: 5, color: color('planned'), weight: 2, fillOpacity: .8 })
+            .bindTooltip(tooltip(`${r.name} · ${label}`)).addTo(g.planned)
+        }
+      }
+      for (const leg of paths.flatMap(path => routeLegs(path))) {
         const endWp = leg.points[leg.points.length - 1] as PlannedWaypoint | undefined
-        const endReached = endWp?.reached ?? true
+        const endUnconfirmed = endWp?.status === 'unconfirmed'
+        const endMissed = historic && !endUnconfirmed && endWp?.reached !== true
         L.polyline(
           leg.points.map((point) => toLatLng(point.x, point.y)),
           {
-            color: r.id === hoverRoute ? '#ffffff' : historic && !endReached ? 'var(--destructive)' : color('planned'),
-            weight: r.id === hoverRoute ? 4 : 3,
-            dashArray: leg.ground ? '3 5' : historic && !endReached ? '4 4' : historic || editing || selected.has(r.id) ? undefined : '6 6',
+            color: hovered ? '#ffffff' : endMissed ? 'var(--destructive)' : color('planned'),
+            weight: hovered ? 4 : 3,
+            dashArray: leg.ground ? '3 5' : endMissed ? '4 4' : planned ? undefined : '6 6',
           },
         )
-          .bindTooltip(tooltip(`${r.name} · ${leg.ground ? '陆行到达段' : '飞行到达段'}${historic && !endReached ? '（未到达段）' : ''}`), { sticky: true })
+          .bindTooltip(tooltip(`${r.name} · ${leg.ground ? '陆行到达段' : '飞行到达段'}${endMissed ? '（未到达段）' : historic && endUnconfirmed ? '（未记录逐点到达）' : ''}`), { sticky: true })
           .addTo(g.planned)
       }
       if (historic)
         for (const [index, point] of (r.waypoints as PlannedWaypoint[]).entries()) {
-          const reached = point.reached ?? (typeof viewer.data?.route_cursor === 'number' ? index < viewer.data.route_cursor : true)
-          const status = point.status ?? (reached ? 'reached' : index === viewer.data?.route_cursor ? 'target' : 'unreached')
+          const reached = point.reached === true
+          const status = point.status ?? (reached ? 'reached' : 'unreached')
           const label = document.createElement('span')
           if (status === 'skipped') {
             label.className = 'map-waypoint map-waypoint-skipped'
           } else if (status === 'target') {
             label.className = 'map-waypoint map-waypoint-target'
-          } else if (status === 'unreached' || !reached) {
+          } else if (status !== 'unconfirmed' && (status === 'unreached' || !reached)) {
             label.className = 'map-waypoint map-waypoint-unreached'
           } else {
             label.className = 'map-waypoint'
@@ -462,51 +545,29 @@ function LeafletMap({ tiles, geometry }: { tiles: TilesMeta; geometry: MapGeomet
             ? `【已跳过${point.skip_reason ? `: ${point.skip_reason}` : ''}】`
             : status === 'target'
               ? '【中断目标点·未到达】'
-              : !reached || status === 'unreached'
-                ? '【未到达】'
-                : '【已到达】'
+              : status === 'unconfirmed' ? '【未记录逐点到达】'
+                : !reached || status === 'unreached' ? '【未到达】'
+                : point.arrival_evidence === 'native_sift_ordered_cross_section' ? '【沿录制航段通过】' : '【已到达】'
           const wpName = point.name ? ` (${point.name})` : ''
+          const action = altitudeAction(point)
+          addAltitudeBadges(label, action)
+          const summary = `${r.name} · 历史航点 ${index + 1}${wpName} ${statusText}${action ? ` · 计划：${action.description}` : ''}`
           L.marker(toLatLng(point.x, point.y), {
+            title: summary,
             icon: L.divIcon({ html: label, className: '', iconSize: [24, 24], iconAnchor: [12, 12] }),
           })
-            .bindTooltip(tooltip(`${r.name} · 历史航点 ${index + 1}${wpName} ${statusText}`))
+            .bindTooltip(tooltip(summary))
             .addTo(g.planned)
         }
     }
     if (editing)
-      for (const [index, route] of (viewer.data?.route_store.routes ?? []).entries()) {
-        if (route.id !== draftRoute?.id)
-          band(
-            route.waypoints.map((point) => toLatLng(point.x, point.y)),
-            radius,
-            'otherRoutes',
-            defs.data?.rainbow[index % (defs.data?.rainbow.length || 1)] ?? color('otherRoutes'),
-          )
+      for (const [index, route] of (savedStore?.routes ?? []).entries()) {
+        if (route.id !== draftRoute?.id) for (const path of routePaths(route))
+          band(path, radius, 'otherRoutes', defs.data?.rainbow[index % (defs.data?.rainbow.length || 1)] ?? color('otherRoutes'), `other:${route.id}`)
       }
-    for (const segment of trajectorySegments(editing ? [] : (viewer.data?.trajectory ?? []))) {
-      const points = segment.map((p) => toLatLng(p.x, p.y))
-      // 实际覆盖带直接沿实际航线（红线）扫一遍：用户 2026-10-27 定案——
-      // "根据红色实际航线一整条显示半径覆盖范围不就好了"。红线本身是
-      // 定位/盲推轨迹，形状是对的；覆盖带表达的是"这条路径扫过多少"，
-      // 与单点误差档位无关。误差环（147u 大雾团）不再画——那是当时
-      // 画成"终点莫名一圈"的根源；带子只用发现圈半径沿路径扫。
-      const scanRadius = viewer.data?.report_coverage?.radius_units ?? 0
-      if (scanRadius > 0 && points.length >= 1) band(points, scanRadius, 'estCoverage', color('estCoverage'))
-      if (segment[0]?.kind === 'estimated' && points.length > 1)
-        L.polyline(points, { color: color('estimated'), weight: 2, opacity: 0.8 })
-          .bindTooltip(tooltip(viewer.data?.trajectory_note ?? '定位观测连线（非完整轨迹）'))
-          .addTo(g.estimated)
-      for (const p of segment)
-        L.circleMarker(toLatLng(p.x, p.y), {
-          radius: 2.5,
-          weight: 1,
-          color: p.kind === 'verified' ? '#4bd2ac' : color('estimated'),
-          fillOpacity: p.kind === 'verified' ? 1 : 0.2,
-        }).addTo(g.estimated)
-    }
     coverageRef.current?.setData(coverage, geometry)
     // 历史不叠加当前TP缓存；只从相应报告绘制已接受的实测残差。
-    if (!historic)
+    if (!historic && !recording)
       for (const profile of tpDiagnostics(viewer.data?.tp_profiles, geometry)) {
         const label = document.createElement('span')
         label.className = 'grid size-6 place-items-center rounded-full border-2 border-white bg-background text-white'
@@ -515,9 +576,11 @@ function LeafletMap({ tiles, geometry }: { tiles: TilesMeta; geometry: MapGeomet
         if (profile.heading !== null) arrow.style.transform = `rotate(${headingRotation(profile.heading)}deg)`
         label.append(arrow)
         const details = {
-          来源: '当前TP缓存；不是当前会话的新定位证据',
+          来源: `${profile.source}；不是当前会话的新定位证据`,
           目录坐标: `${profile.catalog.x}, ${profile.catalog.y}`,
-          实测方向: profile.heading === null ? '未确认，不画方向' : `${profile.heading}°（东0/北90）`,
+          历史方向: profile.heading === null ? '未确认，不画方向' : `${profile.heading}°（东0/北90） · ${profile.sameArrivalHeading ? '同次落地快照' : '非同帧历史方向'}`,
+          方向来源: profile.headingSource,
+          捕获时刻: profile.capturedAt === null ? '源档未提供' : String(profile.capturedAt),
           独立会话: profile.sessions,
           样本时间: new Date(profile.timestamp * 1000).toLocaleString('zh-CN'),
           方向质量标记: profile.qualityAccepted ? '源档通过' : '未通过',
@@ -540,13 +603,13 @@ function LeafletMap({ tiles, geometry }: { tiles: TilesMeta; geometry: MapGeomet
               name: 'TP缓存最近实测',
               kind: 'tp-observation',
               ...profile.point,
-              source: '当前TP观测缓存（不叠加到历史）',
+              source: `${profile.source}（历史观测，不是当前定位）`,
               details,
             }),
           )
           .addTo(g.diagnostics)
       }
-    if (!editing)
+    if (!editing && !recording && (historic || !active))
       for (const error of motionDiagnostics(viewer.data?.estimation_errors, geometry.id)) {
         L.polyline([toLatLng(error.predicted.x, error.predicted.y), toLatLng(error.measured.x, error.measured.y)], {
           color: '#ff91ce',
@@ -653,12 +716,11 @@ function LeafletMap({ tiles, geometry }: { tiles: TilesMeta; geometry: MapGeomet
     viewer.data?.coverage.radius_units,
     viewer.data?.report_coverage?.radius_units,
     viewer.data?.planned_routes,
-    viewer.data?.route_store.routes,
-    viewer.data?.trajectory,
+    savedStore,
     viewer.data?.tp_profiles,
     viewer.data?.estimation_errors,
-    viewer.data?.trajectory_note,
-    viewer.data?.route_cursor,
+    active,
+    activePlan,
     selected,
     hoverRoute,
     colors,
@@ -667,9 +729,65 @@ function LeafletMap({ tiles, geometry }: { tiles: TilesMeta; geometry: MapGeomet
     refreshCycle,
     eggs.data,
     editing,
+    recording,
     draftRoute,
+    draftPaths,
     historic,
   ])
+
+  // 低频轨迹增量只更新轨迹/扫掠；不重建目录、发现或计划图层。
+  useEffect(() => {
+    const g = groups.current
+    if (!mapRef.current || !g.estimated) return
+    const paths = editing || recording ? [] : trajectoryPaths
+    const radius = sweep?.radius_units ?? (historic ? viewer.data?.report_coverage?.radius_units : 0) ?? 0
+    const specs: CoverageSpec[] = []
+    for (const kind of ['estimated', 'input_track_fix'] as const) {
+      const segments = paths.filter(segment => segment[0]?.kind === kind)
+      if (radius > 0 && segments.length) specs.push({ id: `trajectory:${kind}`, layer: 'estCoverage',
+        paths: segments, radius, color: colors.estCoverage ?? '#ff5964' })
+    }
+    coverageRef.current?.setTrajectory(specs)
+    const previous = trajectoryLayers.current
+    const next: typeof previous = []
+    for (const [index, segment] of paths.entries()) {
+      const first = segment[0], line = segment.length > 1 && first.kind !== 'verified'
+      const kind = `${first.kind}:${line ? 'line' : 'point'}`
+      const color = first.kind === 'verified' ? '#4bd2ac' : colors.estimated ?? '#ff5964'
+      const old = previous[index]
+      let layer: L.Polyline | L.CircleMarker
+      if (old?.kind === kind) {
+        layer = old.layer
+        if (old.points.length !== segment.length || old.points.some((p, i) => p.x !== segment[i].x || p.y !== segment[i].y)) {
+          if (layer instanceof L.Polyline) layer.setLatLngs(segment.map(p => toLatLng(p.x, p.y)))
+          else layer.setLatLng(toLatLng(first.x, first.y))
+        }
+        if (old.color !== color) layer.setStyle({ color })
+      } else {
+        if (old) g.estimated.removeLayer(old.layer)
+        layer = line ? L.polyline(segment.map(p => toLatLng(p.x, p.y)), {
+          color, weight: 2.5, opacity: .9, smoothFactor: 0,
+        }).bindTooltip(tooltip(first.kind === 'input_track_fix'
+          ? '输入轨原生定位的显示形状；同源短缺口连接，扫掠仅为观测示意' : '融合估计的显示形状；保留原始观察点'))
+          : L.circleMarker(toLatLng(first.x, first.y), { radius: first.kind === 'verified' ? 3 : 2,
+            weight: 1, color, fillOpacity: .8 })
+        layer.addTo(g.estimated)
+      }
+      next.push({ layer, kind, points: segment, color })
+    }
+    for (const old of previous.slice(next.length)) g.estimated.removeLayer(old.layer)
+    trajectoryLayers.current = next
+  }, [trajectoryPaths, sweep?.radius_units, viewer.data?.report_coverage?.radius_units, colors, historic, editing, recording])
+
+  useEffect(() => {
+    const group = groups.current.trajectoryRaw
+    if (!group) return
+    group.clearLayers()
+    if (!layers.trajectoryRaw || editing || recording) return
+    for (const point of trajectory)
+      L.circleMarker(toLatLng(point.x, point.y), { radius: 2, weight: 0,
+        fillColor: colors.trajectoryRaw ?? '#c084fc', fillOpacity: .65, interactive: false }).addTo(group)
+  }, [trajectory, layers.trajectoryRaw, colors.trajectoryRaw, editing, recording])
 
   const selectedName = useUi((state) =>
     state.mapPoint?.kind === 'spawn' && state.mapPoint.mapId === geometry.id ? state.mapPoint.id : null,
@@ -686,39 +804,54 @@ function LeafletMap({ tiles, geometry }: { tiles: TilesMeta; geometry: MapGeomet
     if (!map || !group) return
     group.clearLayers()
     if (!editing || !draftRoute) return
+    if (trackPreview?.route === draftRoute) {
+      const { before, after } = trackPreview
+      for(const p of before) L.circleMarker(toLatLng(p.x,p.y), {radius:2.2,stroke:false,fillColor:'#c084fc',fillOpacity:.75,interactive:false}).addTo(group)
+      for(const path of after) L.polyline(path.map(p=>toLatLng(p.x,p.y)), { color:'#22d3ee', weight:3, dashArray:'6 5', interactive:false }).addTo(group)
+    }
+    const visible = draftRoute.input_track ? new Set(draftPaths?.flat()) : null
+    const markers = draftPaths && isRecordedRoute(draftRoute) ? recordedMarkers(draftRoute, draftPaths) : null
     for (const [index, p] of draftRoute.waypoints.entries()) {
+      if (visible && !p.departure_ref && !visible.has(p)) continue
+      const role = markers?.get(p)
       const el = document.createElement('span')
       el.className = `map-waypoint ${p.must_reach ? 'ring-2 ring-warning' : ''} ${selectedWaypoint === p.id ? 'map-waypoint-selected' : ''}`
       el.textContent = String(index + 1)
       el.dataset.mapWaypointId = p.id
       const marker = L.marker(toLatLng(p.x, p.y), {
-        draggable: mapEditing && !adding && !inserting && !routeSaving,
+        draggable: mapEditing && !routeSaving && !p.departure_ref,
+        bubblingMouseEvents: false,
         autoPan: true,
         icon: L.divIcon({ html: el, className: '', iconSize: [24, 24], iconAnchor: [12, 12] }),
       }).addTo(group)
       const hint = document.createElement('span')
-      hint.textContent = `${index + 1} · ${p.name || '航点'} · ${p.ground_arrival ? '陆行' : '飞行'}${p.must_reach ? ' · 必达' : ''} · 升降${p.altitude_seconds}秒`
+      const action = draftRoute.actions_version === 1 ? null : altitudeAction(p)
+      const explicitActions = p.actions?.map(actionDescription).join(' → ')
+      if (selectedWaypoint !== p.id) addAltitudeBadges(el, action)
+      hint.textContent = `${index + 1} · ${p.name || '航点'} · ${role ? `${role} · ` : ''}${p.ground_arrival ? '陆行' : '飞行'}${p.must_reach ? ' · 必达' : ''}${explicitActions ? ` · ${explicitActions}` : action ? ` · ${action.description}` : ''}`
       marker.bindTooltip(hint)
-      marker.on('click', () => useRouteDraft.getState().select(p.id))
+      marker.on('click', event => { consumeMapEvent(event); useRouteDraft.getState().select(p.id) })
       const element = marker.getElement()
       if (element) {
         element.setAttribute('aria-label', `航点 ${index + 1} · ${p.name || '未命名航点'}`)
+        if (action) element.setAttribute('aria-description', action.description)
         const unbindKeys = bindLandmarkKeys(element, () => useRouteDraft.getState().select(p.id))
         marker.on('remove', unbindKeys)
       }
 
       marker.on('dragend', () => {
-        const state = useRouteDraft.getState()
-        if (!state.mapEditing || state.adding || state.inserting || state.saving) return
+        const state = useRouteDraft.getState(), snapshot = useEngine.getState().snapshot
         const position = marker.getLatLng()
-        useRouteDraft.getState().edit((route) => {
-          const point = route.waypoints.find((w) => w.id === p.id)
-          if (point) {
-            point.x = position.lng
-            point.y = position.lat
-          }
-        })
-        useRouteDraft.getState().select(p.id)
+        // 预览回执前恢复源点；失败不把局部图标留在未被接受的位置。
+        marker.setLatLng(toLatLng(p.x, p.y))
+        if (!state.mapEditing || state.saving || isTaskActive(snapshot) || snapshot.recording_active || state.route !== draftRoute) return
+        state.select(p.id)
+        setEditError('')
+        if (!draftRoute.input_track) { state.movePoint(p.id, { x: position.lng, y: position.lat }); return }
+        try {
+          const candidate = moveRecordedPoint(draftRoute, p.id, { x: position.lng, y: position.lat }, draftRoute.recorded_edit?.source_digest ?? '')
+          void deriveRequest.current({ route: draftRoute, candidate }).catch(error => setEditError(error instanceof Error ? error.message : '拖点预览失败，原草稿已保留。'))
+        } catch (error) { setEditError(error instanceof Error ? error.message : '拖点无效，原草稿已保留。') }
       })
     }
     let hint: L.Marker | null = null
@@ -730,7 +863,7 @@ function LeafletMap({ tiles, geometry }: { tiles: TilesMeta; geometry: MapGeomet
         : null
     }
     const move = (event: L.LeafletMouseEvent) => {
-      if (!inserting || !mapEditing) return
+      if (!mapEditing || routeSaving || isRecordedRoute(draftRoute)) return
       const hit = project(event)
       if (!hit) {
         hint?.remove()
@@ -753,13 +886,17 @@ function LeafletMap({ tiles, geometry }: { tiles: TilesMeta; geometry: MapGeomet
       hint = null
     }
     const click = (event: L.LeafletMouseEvent) => {
-      if (inserting && mapEditing) {
-        const hit = project(event)
-        if (hit) useRouteDraft.getState().insertPoint(hit.point, false, hit.index + 1)
-        return
-      }
-      if (!adding || !mapEditing) return
-      useRouteDraft.getState().insertPoint({ x: event.latlng.lng, y: event.latlng.lat })
+      const state = useRouteDraft.getState(), snapshot = useEngine.getState().snapshot
+      if (!state.mapEditing || state.saving || routeSaving || isTaskActive(snapshot) || snapshot.recording_active ||
+          !state.route || isRecordedRoute(state.route)) return
+      const original = event.originalEvent
+      const target = original?.target
+      // 目录点、航点、诊断 marker 都消费命中，不能传播成空白加点。
+      if ((original && consumedMapEvents.has(original)) ||
+          (target instanceof Element && target.closest('.leaflet-marker-icon,.leaflet-control'))) return
+      const hit = project(event)
+      if (hit) state.insertPoint(hit.point, false, hit.index + 1)
+      else state.insertPoint({ x: event.latlng.lng, y: event.latlng.lat })
     }
     map.on('click', click)
     map.on('mousemove', move)
@@ -770,7 +907,7 @@ function LeafletMap({ tiles, geometry }: { tiles: TilesMeta; geometry: MapGeomet
       map.off('mousemove', move)
       map.off('mouseout', leave)
     }
-  }, [editing, draftRoute, selectedWaypoint, adding, mapEditing, inserting, routeSaving])
+  }, [editing, draftRoute, draftPaths, trackPreview, selectedWaypoint, mapEditing, routeSaving])
 
   useEffect(() => {
     const group = groups.current.routeIssues
@@ -785,13 +922,16 @@ function LeafletMap({ tiles, geometry }: { tiles: TilesMeta; geometry: MapGeomet
     )
       return
     const color = window.getComputedStyle(document.documentElement).getPropertyValue('--destructive').trim()
+    const connected = draftPaths && isRecordedRoute(draftRoute)
+      ? new Map(draftPaths.flatMap(path => path.slice(1).map((p, i) => [p, path[i]] as const))) : null
     for (const issue of validation.issues) {
       const index = issue.segment_index
       if (index === undefined) continue
       const a = draftRoute.waypoints[index],
         b = draftRoute.waypoints[index + 1]
       if (!a || !b || ![a.x, a.y, b.x, b.y].every(Number.isFinite)) continue
-      L.polyline([toLatLng(a.x, a.y), toLatLng(b.x, b.y)], {
+      const hasLeg = !connected || connected.get(b) === a
+      if (hasLeg) L.polyline([toLatLng(a.x, a.y), toLatLng(b.x, b.y)], {
         color,
         weight: 6,
         dashArray: '8 4',
@@ -802,7 +942,7 @@ function LeafletMap({ tiles, geometry }: { tiles: TilesMeta; geometry: MapGeomet
         'grid size-5 place-items-center rounded-full bg-destructive text-xs font-bold text-white shadow-md'
       label.textContent = '!'
       label.dataset.routeIssueCode = issue.code
-      const marker = L.marker(toLatLng((a.x + b.x) / 2, (a.y + b.y) / 2), {
+      const marker = L.marker(hasLeg ? toLatLng((a.x + b.x) / 2, (a.y + b.y) / 2) : toLatLng(b.x, b.y), {
         icon: L.divIcon({ html: label, className: '', iconSize: [20, 20], iconAnchor: [10, 10] }),
       })
         .bindTooltip(tooltip(issue.message))
@@ -815,76 +955,127 @@ function LeafletMap({ tiles, geometry }: { tiles: TilesMeta; geometry: MapGeomet
         marker.on('remove', unbind)
       }
     }
-  }, [editing, draftRoute, validation, geometry.id, geometry.revision])
+  }, [editing, draftRoute, draftPaths, validation, geometry.id, geometry.revision])
+
+  // 暂停/短暂丢点和重新开启跟随不算新运行，保留用户缩放。
+  useEffect(() => {
+    if (!snapshot.running || historic || followedRun.current === runGeneration) return
+    followedRun.current = runGeneration
+    followZoomSet.current = false
+    useUi.getState().setFollowPlayer(true)
+  }, [snapshot.running, historic, runGeneration])
+
+  const inputTrack = 'input_track_pose' in snapshot
+  const rawPose = activePlan && !historic && !editing && !recording &&
+    (!inputTrack || samePatrol(activePlan, snapshot.input_track_pose))
+    ? playerPose(snapshot, { mapId: geometry.id, mapName: geometry.name, taskMap: activePlan.map_id }) : null
+  const pose = !inputTrack ? rawPose : rawPose && activePlan && trackDisplay && samePatrol(activePlan, trackDisplay)
+    ? { ...rawPose, x: trackDisplay.x, y: trackDisplay.y } : null
+  const x = pose?.x ?? null, y = pose?.y ?? null, heading = pose?.heading ?? null
+  const headingConfirmed = pose?.headingConfirmed ?? false
+  const poseToken = inputTrack ? trackDisplay?.token : null
+  const poseScope = JSON.stringify([runGeneration, activePlan?.run_id, activePlan?.map_id, activePlan?.route_id,
+    trackDisplay?.pose_token, inputTrack ? 'input_track_sift' : 'estimated'])
+  const playerLabel = inputTrack && snapshot.input_track_pose
+    ? `输入轨小地图实测（显示短窗）；定位误差 ${snapshot.input_track_pose.uncertainty_world.toFixed(1)} 世界单位${heading === null ? '；无同帧朝向' : ''}`
+    : headingConfirmed
+      ? '引擎估计位置（仅供参考）'
+      : heading === null
+        ? '引擎估计位置；角色朝向未确认'
+        : '引擎估计位置；箭头为镜头先验，角色朝向未确认'
 
   useEffect(() => {
-    const group = groups.current.player
-    if (!group) return
-    group.clearLayers()
-    // 新一次巡航开始：重新打开跟随并重新缩放（上一轮用户拖动地图关掉的跟随不延续到新任务）。
-    const running = Boolean(snapshot.running)
-    if (running && !wasRunning.current) {
-      followZoomSet.current = false
-      if (!historic) useUi.getState().setFollowPlayer(true)
-    }
-    wasRunning.current = running
-    const pose = playerPose(snapshot, { mapId: geometry.id, mapName: geometry.name, taskMap })
-    if (!pose || historic) {
-      followZoomSet.current = false // 没有进行中的巡航：下一次巡航重新缩放到角色
+    const map = mapRef.current, group = groups.current.player
+    if (!map || !group) return
+    if (x === null || y === null) {
+      if (playerRef.current) group.removeLayer(playerRef.current)
+      followPan.current = null
       return
     }
-    const el = document.createElement('span')
-    el.className = 'map-player'
-    // 用带明确尖端+尾翼的箭头替代等边三角形 ▲：等边三角形旋转 45°/135° 时
-    // 视觉上几乎无法分辨指向（三个顶点对称）；改用 SVG 让尖端/尾翼不对称。
-    el.innerHTML =
-      '<svg viewBox="0 0 24 24" width="26" height="26">' +
-      '<path d="M12 2 L19 21 L12 16.5 L5 21 Z" fill="#f59e0b" stroke="#0b0f14" stroke-width="1.4" stroke-linejoin="round"/></svg>'
-    el.style.display = 'inline-block'
-    if (pose.heading !== null) el.style.transform = `rotate(${headingRotation(pose.heading)}deg)`
-    el.style.transformOrigin = '50% 50%'
-    el.style.filter = 'drop-shadow(0 0 2px rgba(0,0,0,.8))'
-    if (!pose.headingConfirmed) el.style.opacity = '0.65'
-    L.marker(toLatLng(pose.x, pose.y), {
-      icon: L.divIcon({ html: el, className: '', iconSize: [28, 28], iconAnchor: [14, 14] }),
-    })
-      .bindTooltip(
-        pose.headingConfirmed
-          ? '引擎估计位置（仅供参考）'
-          : pose.heading === null
-            ? '引擎估计位置；角色朝向未确认'
-            : '引擎估计位置；箭头为镜头先验，角色朝向未确认',
-      )
-      .addTo(group)
-    // 巡航时自动跟随：把视图中心平移到玩家位置。
-    // 用户拖动地图会关闭跟随，点"跟随"按钮后恢复。
-    const following = useUi.getState().followPlayer
-    if (following && mapRef.current) {
-      const map = mapRef.current
-      const target = toLatLng(pose.x, pose.y)
-      // 巡航中缩放到"合适比例"：世界坐标里 ~150 单位填满视口短边
-      // （实测飞行速度 ~13 m/s ≈ 43 u/s，150u 视野 ≈ 3.5s 飞行量，
-      // 既能看清周围刷新点又不会小到每秒跳屏）。只设一次，用户手动
-      // 缩放后尊重用户的级别。
-      if (!followZoomSet.current) {
-        followZoomSet.current = true
-        const size = map.getSize()
-        // 世界 bounds 尺寸 -> 找到能容纳 ~150 世界单位的缩放级
-        const targetSpan = Math.min(size.x, size.y)
-        const worldPerPx = Math.max(W, H) / 2048 // 瓦片基准下每像素世界单位
-        const wantZoom = Math.log2(targetSpan / (150 / worldPerPx))
-        const clamped = Math.max(0, Math.min(tiles.max_z ?? 5, Math.round(wantZoom)))
-        map.setView(target, clamped, motionOptions(0.5))
-      } else {
-        const px = map.latLngToContainerPoint(target)
-        const size = map.getSize()
-        // 玩家离开视口中心 18% 以上才平移，避免每帧抖动。
-        const drift = Math.hypot(px.x - size.x / 2, px.y - size.y / 2)
-        if (drift > Math.min(size.x, size.y) * 0.18) map.panTo(target, motionOptions(0.5))
-      }
-    } else if (!following) {
-      followZoomSet.current = false // 关闭跟随后重置，下次开启重新定级
+    // Marker 与内部图标复用；只有点/箭头切换才改 SVG，朝向更新不替换 DOM。
+    const dot = heading === null
+    if (!playerIcon.current) {
+      const element = document.createElement('span')
+      element.className = 'map-player'
+      element.style.display = 'inline-block'
+      element.style.transformOrigin = '50% 50%'
+      element.style.filter = 'drop-shadow(0 0 2px rgba(0,0,0,.8))'
+      playerIcon.current = { element, dot: !dot, heading: null, confirmed: !headingConfirmed }
     }
-  }, [snapshot, historic, geometry.id, geometry.name, taskMap, W, H, tiles.max_z])
-  return <div ref={el} className="h-full w-full" />
+    const icon = playerIcon.current
+    if (icon.dot !== dot) {
+      icon.element.innerHTML = dot
+        ? '<svg viewBox="0 0 24 24" width="26" height="26"><circle cx="12" cy="12" r="5" fill="#f59e0b" stroke="#0b0f14" stroke-width="1.4"/></svg>'
+        : '<svg viewBox="0 0 24 24" width="26" height="26"><path d="M12 2 L19 21 L12 16.5 L5 21 Z" fill="#f59e0b" stroke="#0b0f14" stroke-width="1.4" stroke-linejoin="round"/></svg>'
+      icon.dot = dot
+    }
+    if (icon.heading !== heading) {
+      icon.element.style.transform = dot ? '' : `rotate(${headingRotation(heading!)}deg)`
+      icon.heading = heading
+    }
+    if (icon.confirmed !== headingConfirmed) {
+      icon.element.style.opacity = headingConfirmed ? '1' : '0.65'
+      icon.confirmed = headingConfirmed
+    }
+    const target = L.latLng(toLatLng(x, y))
+    if (!playerRef.current) {
+      playerRef.current = L.marker(target, {
+        icon: L.divIcon({ html: icon.element, className: '', iconSize: [28, 28], iconAnchor: [14, 14] }),
+      }).bindTooltip(playerLabel)
+    }
+    const marker = playerRef.current
+    if (!marker.getLatLng().equals(target, 0)) marker.setLatLng(target)
+    if (marker.getTooltip()?.getContent() !== playerLabel) marker.setTooltipContent(playerLabel)
+    if (!group.hasLayer(marker)) marker.addTo(group)
+    if (!followPlayer || !viewportReady) { followPan.current = null; return }
+    // 首次跟随定级，之后失焦/丢点/暂停恢复均尊重用户缩放。
+    if (!followZoomSet.current) {
+      followZoomSet.current = true
+      const size = map.getSize()
+      const wantZoom = Math.log2(Math.min(size.x * W, size.y * H) / (150 * tile))
+      map.setView(target, Math.max(0, Math.min(4, Math.round(wantZoom))), { animate: false })
+      followPan.current = { at: performance.now(), target }
+      return
+    }
+    const px = map.latLngToContainerPoint(target), size = map.getSize()
+    const drift = Math.hypot(px.x - size.x / 2, px.y - size.y / 2)
+    const now = performance.now()
+    // 即时平移不与下一条120ms快照争抢动画；400ms限频加18%死区。
+    if (drift > Math.min(size.x, size.y) * .18 && (!followPan.current || now - followPan.current.at >= 400)) {
+      map.panTo(target, { animate: false })
+      followPan.current = { at: now, target }
+    }
+  }, [x, y, heading, headingConfirmed, playerLabel, poseToken, poseScope, followPlayer, viewportReady, W, H, tile])
+  const baseFailed = baseState === 'failed' || (!tiles?.available &&
+    (tilesError || tiles?.state === 'failed' || tiles?.state === 'cancelled' || tiles?.state === 'changed'))
+  const baseMessage = baseState === 'ready' ? null : tiles?.state === 'unavailable' ? '此地图尚无底图'
+    : baseFailed ? '底图未能加载，可在地图管理中重新扫描' : '正在加载底图…'
+  return (
+    <div className="relative h-full w-full">
+      <div ref={el} className="h-full w-full" />
+      {viewportReady && recording && <RecordingOverlay mapRef={mapRef} mid={geometry.id} />}
+      {!editing && !recording && trajectory.length > 0 && (
+        <p role="status" aria-label="轨迹显示说明" className="pointer-events-none absolute bottom-14 left-4 z-[500] max-w-md rounded-lg border bg-card px-3 py-2 text-xs text-muted-foreground">
+          {sweep?.note ?? '轨迹显示形状；原始散点可在图层中对照'}
+          {liveTrajectory?.state === 'stale' && ' · 新观察已过期，保留已提交轨迹'}
+          {liveTrajectory?.state === 'paused' && ' · 已暂停'}
+          {liveTrajectory?.state === 'stopped' && ' · 已停止，保留已提交轨迹'}
+          {liveTrajectory?.truncated && ' · 仅保留最近8192点，起点已截断'}
+        </p>
+      )}
+      {editing && draftRoute && trackPreview?.route === draftRoute && (
+        <p aria-label="地图对比图例" className="pointer-events-none absolute bottom-16 left-3 z-[500] rounded-lg border bg-card px-3 py-2 text-xs">
+          <strong>{draftRoute.input_track ? '去锯齿对比' : '精简对比'}</strong> · 计划线：{draftDirty ? '未保存草稿' : '已保存'}<br />
+          <span aria-hidden="true" className="mr-1 inline-block size-2 rounded-full bg-[#c084fc]" />{draftRoute.input_track ? '原始定位' : '原航点'}
+          <span aria-hidden="true" className="mx-1 inline-block w-5 align-middle border-t-2 border-dashed border-[#22d3ee]" />候选形状
+        </p>
+      )}
+      {editing && editError && <p role="alert" className="absolute bottom-20 left-3 z-[500] max-w-sm rounded-lg border bg-card px-3 py-2 text-xs text-destructive">{editError}</p>}
+      {baseMessage && (
+        <p role="status" className="pointer-events-none absolute bottom-4 left-4 z-[500] rounded-lg border bg-card px-3 py-2 text-xs text-muted-foreground">
+          {baseMessage}
+        </p>
+      )}
+    </div>
+  )
 }

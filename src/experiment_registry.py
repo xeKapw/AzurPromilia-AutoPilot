@@ -5,7 +5,9 @@ from copy import deepcopy
 import hashlib
 import json
 
-VERSION = 'optimization-registry-v9'
+VERSION = 'optimization-registry-v16'
+# 旧版全局设置不参与选择或配置指纹；不修改磁盘上的旧配置。
+_RETIRED_ALTITUDE_KEY = 'AA平滑升降'
 ICON_TRACKING_KEY = 'AA图标时序识别'
 SITE_BINDING_KEY = 'AA固定站点绑定'
 REPORT_KEY = 'AA报告发布'
@@ -41,6 +43,22 @@ def _off():
     return _variant('off', '关闭', 'off-v1', status='baseline', benefit='不运行额外计算', cost='不生成影子比较')
 
 
+# 输入轨专用合同：由轨型及已验来源选择，不向 AA 或编辑器增加配置项。
+# 回退应停用本条输入轨，而非退回已证实不等价的坐标格或无证据补键。
+RECORDED_REPLAY = _variant('input_track_v1', '原始输入轨', 'recorded-bounded-late-drain-v35',
+    expected=2, measured=None, benefit='原定松键优先，少量迟到位移保序排空；短视觉波动有独立复核窗',
+    cost='符合条件的小位移可在原纯松键后提交，保持其相互顺序，不延长持键或追发未知回执',
+    evidence='tests/test_recorded_tolerance_v35.py；tests/test_recorded_mouse_batch_native.py；tests/test_recorded_release_v34.py',
+    scope='内存复现历史晚唤醒及混合键鼠调用；不代表游戏收包或完整实机通过')
+
+
+RECORDED_FEEDBACK = _variant('derived_feedback', '编辑后跟线', 'recorded-feedback-v1',
+    expected=1, measured=None, benefit='删点与拖点同步改变执行几何，所选直线沿进度完成空中净升降，原轨只读',
+    cost='编辑后整条使用视觉反馈及相机转向；输入秒数是高度代理，不是实测海拔；无地形净空预测',
+    evidence='tests/test_route_workbench_execution.py；tests/test_recorded_feedback_runtime.py',
+    scope='用户显式几何编辑才选择此变体；原始录制保持v29宏；纯Mock接线验证，实机待验')
+
+
 MODULES = (
     dict(id='report', key=REPORT_KEY, label='报告发布', default='async', mode='live',
          reason='避免文件读取、覆盖计算和报告写入占用控制线程。',
@@ -61,7 +79,9 @@ MODULES = (
              expected=1, benefit='避免循环S打断跟随，保留原箭头/SIFT校正资格',
              cost='连续转身会产生位移，受6秒/25米限制；实机仍待验',
              evidence='历史测量已归档；适用范围见本项说明，不代表当前实机验收', scope='有限模拟；不能推断实际转弯通过')],
-         history=[dict(version='aa-raw-gate-v1', outcome='负收益：9bbe起步偏移后停止；仅历史，不作为可用变体')]),
+         history=[dict(version='recorded-shape-corridor-v2', outcome='仅录制航线：按安全的前方航段转弯，用连续原生定位确认越过形状点。104 的 w223/w230 两处短弯在定位与朝向可用的闭环 Mock 中均未刹车；尚非实机复飞成绩。'),
+                  dict(version='recorded-path-v1', outcome='仅明确录制＋连续转身：原生定位测速、小弯前视及相邻平滑动作交接。104的57个独立动作段模拟，0.8/1/1.2倍速松W 54→52/54→53/54→54；有界逐帧几何检查有额外成本，w26仍停车；非整线实机评分', expected_score=1, measured_score=1),
+                  dict(version='aa-raw-gate-v1', outcome='负收益：9bbe起步偏移后停止；仅历史，不作为可用变体')]),
     dict(id='intake', key=INTAKE_KEY, label='模型结果领取', default='timely', mode='live',
          reason='模型完成后不应等待下一次旧识别入口才能领取。',
          variants=[_legacy('egg-trial-session-v1'), _variant('timely', '及时领取', 'aa-result-owner-v1',
@@ -180,9 +200,11 @@ def snapshot(config, *, scheme_id, perception_mode='existing'):
     for item in MODULES:
         value = selected[item['id']]
         variant = next(v for v in item['variants'] if v['value'] == value)
-        applicable = scheme_id == 'autopilot_aa' and not (item['id'] == 'intake' and perception_mode == 'existing')
+        applicable = (scheme_id == 'autopilot_aa'
+                      and not (item['id'] == 'intake' and perception_mode == 'existing'))
         rows.append(dict(module_id=item['id'], requested=value, effective=value if applicable else 'not_applicable',
                          version=variant['version'], mode=item['mode']))
-    encoded = json.dumps(dict(config), ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
+    effective_config = {k: v for k, v in config.items() if k != _RETIRED_ALTITUDE_KEY}
+    encoded = json.dumps(effective_config, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
     return dict(registry_version=VERSION, config_fingerprint=hashlib.sha256(encoded.encode('utf-8')).hexdigest(),
                 modules=rows)

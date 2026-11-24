@@ -10,11 +10,8 @@ import {
   legacyPatrolMode,
   patrolControlOptions,
   patrolNavigationProblem,
-  perceptionControlOptions,
   PERCEPTION_MODE_KEY,
   PERCEPTION_EXISTING,
-  PERCEPTION_SHADOW,
-  PERCEPTION_EGG_TRIAL,
   PATROL_PRODUCT_DEFAULT,
   PATROL_BACKGROUND_KEY,
   PATROL_TWO_STAGE_KEY,
@@ -133,9 +130,9 @@ export function ModeSection({
       inFlight.current ||
       !item ||
       item.value === value ||
-      !(item.key === PERCEPTION_MODE_KEY ? perceptionControlOptions(item, scheme?.value)
-        .filter((option) => experimentalUnlocked || option.value === PERCEPTION_EXISTING)
-        : patrolControlOptions(item, experimentalUnlocked, navigation)).some((option) => option.value === value && !option.disabled)
+      !(item.key === PERCEPTION_MODE_KEY
+        ? value === PERCEPTION_EXISTING && item.options.includes(value)
+        : patrolControlOptions(item, experimentalUnlocked, navigation).some((option) => option.value === value && !option.disabled))
     )
       return
     inFlight.current = true
@@ -255,26 +252,9 @@ export function ModeSection({
       {navigationProblem && <p role="status" className="text-xs text-warning">{navigationProblem}</p>}
       {steer?.value === PATROL_WASD && <p className="text-xs text-warning">WASD 固定镜头仅由实验基准导航支持，推荐导航暂不支持；转向控制不会自动更改。</p>}
       {saveError && <p role="alert" className="text-xs text-destructive">{saveError}</p>}
-      {experimentalUnlocked ? (
-        <Section title="发现识别（实验）">
-          <fieldset disabled={disabled} className={cn('flex flex-col gap-2', disabled && 'opacity-60')}>
-            <Segmented
-              aria-label="发现识别方式"
-              value={String(perceptionMode)}
-              options={perceptionControlOptions(perception, scheme?.value).map((option) => ({
-                ...option, disabled: disabled || option.disabled,
-              }))}
-              onValueChange={(value) => void save(perception, value)}
-            />
-            {perceptionMode === PERCEPTION_EXISTING && <p className="text-xs text-muted-foreground">标准识别无需选择模型。</p>}
-            {perceptionMode === PERCEPTION_SHADOW && <p className="text-xs text-warning">同帧对照仅记录差异，发现结果仍使用标准识别。</p>}
-            {perceptionMode === PERCEPTION_EGG_TRIAL && <p className="text-xs text-warning">蛋模型试用只增强蛋识别；AA 连续识别按同一原帧融合规则，不重复计票。模型失败会明确降级规则识别，仍须通过多帧与坐标检查；效果待验证。</p>}
-            <p className="text-xs text-muted-foreground">本地模型与文件状态在设置的实验性选项中管理。</p>
-          </fieldset>
-        </Section>
-      ) : perceptionMode !== PERCEPTION_EXISTING && (
+      {perceptionMode !== PERCEPTION_EXISTING && (
         <div className="space-y-2 text-xs text-warning">
-          <p role="status">当前保存了实验识别方式；可明确恢复标准识别。</p>
+          <p role="status">当前保存了非标准识别方式；可在设置的实验性选项中管理，或在此恢复标准识别。</p>
           <Button size="sm" variant="outline" disabled={disabled || !perception?.options.includes(PERCEPTION_EXISTING)}
             onClick={() => void save(perception, PERCEPTION_EXISTING)}>切换到标准识别</Button>
         </div>

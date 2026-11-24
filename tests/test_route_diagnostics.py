@@ -1,11 +1,13 @@
 """G34仅合成地图/临时目录/进程内HTTP，诊断不创建输入或捕获通道。"""
 from __future__ import annotations
-import copy
+import hashlib
+import json
 from pathlib import Path
 import tempfile
 import unittest
 from fastapi.testclient import TestClient
-from src.map.patrol_routes import RouteError, validate_route
+from src.map.patrol_recovery import route_fingerprint
+from src.map.patrol_routes import RouteError, effective_altitude_mode, validate_route
 from tools.frontend_ui_fixture import seed_ui_fixture, create_ui_app
 from tools.desktop_fixture import snapshot_tree
 
@@ -70,3 +72,61 @@ class RouteDiagnostics(unittest.TestCase):
             with self.subTest(code=code),self.assertRaises(RouteError) as caught:validate_route(route)
             issue=caught.exception.issues[0];self.assertEqual(issue['code'],code)
             self.assertNotIn('x',issue);self.assertNotIn('y',issue)
+
+    def test_legacy_route_fingerprint_and_auto_mode_are_stable(self):
+        route = self.route()
+        # schema 1 旧版规范化输出；不能给旧航线写入推导值或空模式。
+        legacy = {**route, 'waypoints': [dict(p, x=float(p['x']), y=float(p['y']), name='',
+            must_reach=False, altitude_seconds=0., ground_arrival=False, landing_seconds=0.) for p in route['waypoints']]}
+        digest = hashlib.sha256(json.dumps(legacy, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+        self.assertEqual(validate_route(route).to_dict(), legacy)
+        self.assertEqual(route_fingerprint(validate_route(route)), digest)
+        for seconds in (0, .01, -.01, 3, -3, 3.01, -3.01, 15, -15):
+            self.assertEqual(effective_altitude_mode(seconds), 'smooth' if 0 < abs(seconds) <= 3 else 'stop')
+            for mode in ('stop', 'smooth'):
+                self.assertEqual(effective_altitude_mode(seconds, mode), mode)
+        for bad in (None, False, 0, 'auto', 'SMOOTH', [], {}):
+            route['waypoints'][1]['altitude_mode'] = bad
+            with self.subTest(bad=bad), self.assertRaises(RouteError) as error:
+                validate_route(route)
+            self.assertEqual(error.exception.issues[0]['field'], 'altitude_mode')
+
+    def test_altitude_mode_round_trip_through_import_save_export_and_report_draft(self):
+        client = self.client(False)
+        url = '/api/maps/island/routes'
+        headers = {'X-Kibo-Token': 'check'}
+        route = self.route()
+        route['waypoints'][0]['altitude_seconds'] = 3.0
+        route['waypoints'][1].update(altitude_seconds=-3.1, altitude_mode='stop')
+        route['waypoints'].append(dict(id='c', x=40, y=20, altitude_seconds=3.01, altitude_mode='smooth'))
+        route['waypoints'].append(dict(id='d', x=50, y=20, altitude_seconds=0.1))
+        shift = [{'offset_seconds': .125, 'duration_seconds': .875, 'keys': ['W', 'Space']},
+                 {'offset_seconds': 1., 'duration_seconds': 2., 'keys': ['W']}]
+        route['waypoints'][1]['sprint_intervals'] = shift
+        def modes(points):
+            self.assertNotIn('sprint_intervals', points[0])
+            self.assertEqual(points[1]['sprint_intervals'], shift)
+            self.assertNotIn('altitude_mode', points[0])
+            self.assertEqual([(p['altitude_seconds'], p.get('altitude_mode')) for p in points],
+                             [(3.0, None), (-3.1, 'stop'), (3.01, 'smooth'), (0.1, None)])
+        document = dict(schema_version=1, map_id='island', route=route)
+        before = snapshot_tree(self.root)
+        draft = client.post(url+'/import', json=document, headers=headers).json()['route']
+        modes(draft['waypoints'])
+        self.assertEqual(snapshot_tree(self.root), before)
+        self.assertTrue(client.post(url, json={'route':draft}, headers=headers).json()['ok'])
+        saved = next(r for r in client.get(url).json()['route_store']['routes'] if r['id']=='sample')
+        modes(saved['waypoints'])
+        exported = client.get(url+'/sample/export').json()
+        self.assertEqual(exported, {**document, 'route':draft})
+        self.assertEqual(client.post(url+'/import', json=exported, headers=headers).json()['route'], draft)
+        run = 'g11-island-0'
+        path = self.root/'checkpoints/short_full_patrol'/run/'summary.json'
+        report = json.loads(path.read_text(encoding='utf-8'))
+        report['planned_routes'] = [route]
+        path.write_text(json.dumps(report), encoding='utf-8')
+        before = snapshot_tree(self.root)
+        historical = client.post(url+'/from-report', json={'run_id':run,'route_id':'sample'}, headers=headers).json()['route']
+        modes(historical['waypoints'])
+        self.assertNotEqual(historical['id'], route['id'])
+        self.assertEqual(snapshot_tree(self.root), before)

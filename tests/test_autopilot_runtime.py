@@ -547,8 +547,10 @@ class RunnerConstructionTests(unittest.TestCase):
         self.assertRefused("必须是布尔值", config={"停键点按S刹车": "true"})
         self.assertRefused("必须是有限数值", config={"刹车点按时长(秒)": float("nan")})
         self.assertRefused("升降动作无效", route=[wp("tp", 0, 0), wp("end", 40, 0, altitude_seconds=99)])
-        self.assertRefused("只支持开头陆行段",
-                           route=[wp("tp", 0, 0), wp("a", 20, 0), wp("g", 40, 0, ground_arrival=True)])
+        runner, task, _, _ = make_runner([wp('tp', 0, 0), wp('a', 20, 0), wp('g', 40, 0, ground_arrival=True)])
+        self.assertTrue(runner.mixed_ground)
+        self.assertTrue(runner.waypoints[1].has_action)
+        self.assertEqual(task._flight.calls, [])
 
     def test_empty_route_and_missing_matcher_are_refused(self):
         world = World()

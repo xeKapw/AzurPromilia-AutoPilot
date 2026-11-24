@@ -48,28 +48,22 @@ def prepare_local_resources(root, resources, *, timeout=180):
             time.sleep(.05)
         if status['status'] != 'completed' or not all(p['installed'] for p in status['packages']):
             raise ValueError(status['error'] or '离线资源校验未完成。')
-        from src.map.map_data import MapRegistry
-        from skibo.live_setup import MODEL_FILES, inspect_setup
-        registry = MapRegistry(root / 'assets/map')
-        available = [registry.get(name) for name in registry.names()
-                     if registry.get(name).base_image_path is not None
-                     and registry.get(name).base_image_path.is_file()]
-        if not available:
-            raise ValueError('没有可用地图与底图，未生成任务配置。')
+        from skibo.live_setup import MODEL_FILES, inspect_setup, navigation_map
+        # 创建配置前使用与真实启动同一解码门；不把坏底图写成显式选择。
+        map_selection = navigation_map(root)
         models = root / 'local-ocr'
         if not all(safe_path(models, name).is_file() and safe_path(models, name).stat().st_size > 0
                    for name in MODEL_FILES):
             raise ValueError('本地OCR模型不完整，未生成任务配置。')
         if config is None:
-            selected = next((world for world in available if world.source_path.stem == 'felis'), available[0])
-            config = {'地图': selected.name}
+            config = {'地图': map_selection[0].name}
             target.parent.mkdir(parents=True, exist_ok=True)
             # 独占创建；重复运行或另一进程已创建时绝不覆盖。
             with target.open('x', encoding='utf-8') as handle:
                 json.dump(config, handle, ensure_ascii=False, indent=2)
                 handle.write('\n')
             result['config_created'] = True
-        report = inspect_setup(root, resources, model_dir=models)
+        report = inspect_setup(root, resources, model_dir=models, map_selection=map_selection)
         result.update(ok=report['offline_prerequisites_ok'], preflight=report,
                       packages=len(packages), selected_map=config['地图'])
         if not result['ok']:

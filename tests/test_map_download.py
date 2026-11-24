@@ -383,6 +383,31 @@ class ResourceMapTests(unittest.TestCase):
         self.assertEqual(list((self.root / 'resource_setup/staging').iterdir()), [])
         self.assertEqual(self.run_service(service)['status'], 'completed')
 
+    def test_late_cancel_and_display_failure_keep_committed_map(self):
+        service = self.service()
+        entered, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def register_display(*_):
+            entered.set()
+            if not release.wait(3.):
+                return
+            raise RuntimeError('显示回调失败不应撤回资源安装')
+
+        service.on_map_installed = register_display
+        service.start(['felis'])
+        try:
+            self.assertTrue(entered.wait(2.))
+            self.assertEqual(service.status()['status'], 'completed')
+            self.assertEqual(service.cancel()['status'], 'completed')
+        finally:
+            release.set()
+            service._thread.join(5.)
+        self.assertFalse(service._thread.is_alive())
+        self.assertEqual(service.status()['status'], 'completed')
+        self.assertTrue(service.status()['packages'][0]['installed'])
+        self.assertEqual((self.root / self.entry['path']).read_bytes(), self.png)
+
     def test_busy_during_download_cancels_without_install(self):
         service = self.service()
         busy = False

@@ -60,7 +60,8 @@ def forbidden_payload(relative):
         return suffix in {'.exe', '.dll', '.pyd', '.onnx', '.pth', '.pt'}
     if scoped == ('special_kibo_outputs', 'patrol_routes_baseline.json'):
         return False  # 只豁免随包基线，不开放同目录用户数据。
-    if scoped[:2] == ('assets', 'map') and normalized in PROGRAM_MAP_ASSETS:
+    asset_path = normalized.split('/', 1)[1] if parts[0] == '_internal' else normalized
+    if asset_path in PROGRAM_MAP_ASSETS:
         return False  # 模块相对读取的程序资产；缺失会让起飞后箭头/蛋检测崩溃。
     dependencies = ('pyside2', 'pyside6', 'pyqt5', 'pyqt6', 'shiboken2', 'shiboken6',
                     'qtpy', 'httpx', 'httpcore', 'certifi')

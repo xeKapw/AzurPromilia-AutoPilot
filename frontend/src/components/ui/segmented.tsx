@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { ToggleGroup } from 'radix-ui'
 import { cn } from '@/lib/utils'
 
@@ -11,7 +12,7 @@ export function Segmented({
 }: {
   value: string
   onValueChange: (v: string) => void
-  options: { value: string; label: string; hint?: string; disabled?: boolean }[]
+  options: { value: string; label: ReactNode; hint?: string; disabled?: boolean }[]
   className?: string
   'aria-label'?: string
 }) {

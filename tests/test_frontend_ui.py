@@ -82,6 +82,21 @@ class FrontendUiContracts(unittest.TestCase):
                     self.assertIsInstance(state['run_passed'],list)
                     self.assertEqual(len(state['run_passed']),2 if run==0 else 0)
 
+    def test_retired_altitude_key_stays_on_disk_but_is_not_a_setting_or_launch_requirement(self):
+        path=self.root/'configs/SpecialKiboScanTask.json'
+        values=json.loads(path.read_text(encoding='utf-8'))
+        values['AA平滑升降']='未知旧值'
+        path.write_text(json.dumps(values,ensure_ascii=False),encoding='utf-8')
+        before=snapshot_tree(self.root)
+        client=self.client(True)
+        schema=client.get('/api/config/schema').json()
+        self.assertNotIn('AA平滑升降',self.values(client))
+        self.assertNotIn('smooth_altitude',[m['id'] for m in schema['experiments']['modules']])
+        api=client.app.state.api
+        self.assertTrue(api.command('start')['ok'])
+        self.assertTrue(api.command('stop')['ok'])
+        self.assertEqual(snapshot_tree(self.root),before)
+
     def test_readonly_controls_never_modify_fixture_files(self):
         before=snapshot_tree(self.root)
         client=self.client(True)
@@ -428,7 +443,7 @@ class FrontendUiContracts(unittest.TestCase):
         self.assertIn('两点间直接加号插入新航点',source)
         self.assertIn('页面独立图层缓存重载后恢复',source)
 
-    def test_polish_checks_cannot_be_omitted_from_browser_acceptance(self):
+    def test_polish_and_smooth_altitude_checks_cannot_be_omitted_from_browser_acceptance(self):
         tree=ast.parse(inspect.getsource(validate_browser_result))
         required=next(node.value for node in ast.walk(tree) if isinstance(node,ast.Assign)
                       and any(isinstance(target,ast.Name) and target.id=='required' for target in node.targets))
@@ -437,12 +452,15 @@ class FrontendUiContracts(unittest.TestCase):
                 '独立外观导航同样保护未保存草稿',
                 '提示实际浮在整页面板前且不被裁切：engine',
                 '提示实际浮在整页面板前且不被裁切：logs'}
+        smooth_altitude={'11项AA模块不再包含全局升降','实验设置不再提供全局升降开关',
+                         '升降秒数自动跨阈值，手动选择可撤销重做或恢复自动','未选航点显示升降和停不停两个标签，零秒不显示'}
+        mandatory=polish|smooth_altitude
         for readonly in (True,False):
             checks=[eval(compile(ast.Expression(node),'<browser-required>','eval'),{'readonly':readonly})
                     for node in required.elts]
-            self.assertTrue(polish.issubset(checks))
+            self.assertTrue(mandatory.issubset(checks))
             self.assertTrue(validate_browser_result({'ok':True,'checks':checks},readonly)['ok'])
-            for missing in polish:
+            for missing in mandatory:
                 with self.subTest(readonly=readonly,missing=missing),self.assertRaises(ValueError):
                     validate_browser_result({'ok':True,'checks':[name for name in checks if name!=missing]},readonly)
 
@@ -512,10 +530,12 @@ class FrontendUiContracts(unittest.TestCase):
     def test_settings_flow_covers_current_groups_and_session_unlock(self):
         source=browser_source()
         required=inspect.getsource(validate_browser_result)
-        for name in ('使用含尺度备用的真实81字段元数据','45项设置外配置仍保留在API schema中',
-                     '普通与实验设置分组无重复遗漏','22项普通设置均可访问',
+        for name in ('使用不含退役升降配置的真实81字段元数据','44项设置外配置仍保留在API schema中',
+                     '普通与实验设置分组无重复遗漏','23项普通设置均可访问','航线失败配置使用后端的下拉值和选项标签，不再发出旧布尔字段','界面演示不允许失败后继续',
                      '实验入口默认隐藏','14项实验与兼容设置解锁后可访问','实验入口可重新关闭',
-                     '巡航页没有掩膜开关','普通定位设置直接提供一个默认关闭的掩膜开关'):
+                     '巡航页没有掩膜开关','普通定位设置直接提供一个默认关闭的掩膜开关',
+                     '11项AA模块不再包含全局升降','实验设置不再提供全局升降开关',
+                     '升降秒数自动跨阈值，手动选择可撤销重做或恢复自动','未选航点显示升降和停不停两个标签，零秒不显示'):
             self.assertIn(name,source)
             self.assertIn(name,required)
         self.assertNotIn('使用真实58字段元数据',required)

@@ -47,8 +47,8 @@ class FailureDebugIntegrationTests(unittest.TestCase):
         record=records[0]
         return record,Path(record['output_dir'])
 
-    def test_default_off_does_not_inspect_or_copy_capture(self):
-        self.assertIs(self.task.default_config['失败截图调试'],False)
+    def test_disabled_does_not_inspect_or_copy_capture(self):
+        self.task.config['失败截图调试']=False
         self.task._patrol_failure_evidence=None
         frame=self.frame()
         with patch.object(BaseGameTask,'next_frame',return_value=frame), \
@@ -182,15 +182,24 @@ class FailureDebugIntegrationTests(unittest.TestCase):
                 self.assertTrue(any(kind=='stop' for kind,_ in events))
                 self.assertFalse(task._flight._held_keys)
 
-    def test_multiroute_failure_is_saved_before_next_route_without_contaminating_success(self):
+    def _run_multiroute_failure(self, *, policy='defer', typed=True, close_ok=True, rejected_after=False,
+                                fail_both=False):
         task=self.task
-        task.config.update({'扫描方式':'航点位巡航','米↔单位换算':1.})
-        task._patrol_control_config=MagicMock(return_value={'mode':'固定镜头 WASD'})
+        from src.autopilot import SCHEME_AA, SCHEME_CONFIG_KEY
+        from src.map.map_data import WorldMap
+        from src.map.patrol_recovery import FailureCode, POLICY_KEY, RouteExecutionFailure
+        task.config.update({'扫描方式':'航点位巡航','米↔单位换算':1., SCHEME_CONFIG_KEY: SCHEME_AA,
+                            POLICY_KEY: policy})
+        task._patrol_validate_scheme=MagicMock()
+        task._prepare_experiment_resources=MagicMock()
+        task._flight.release_all.return_value=True
+        task._flight.interruption_reason=None
+        task._patrol_control_config=MagicMock(return_value={'mode':'转镜头 + W（实验）'})
         task._wasd_context_now=MagicMock(return_value='synthetic')
         routes=[PatrolRoute(rid,rid,(RouteWaypoint(rid+'-0',0.,0.),RouteWaypoint(rid+'-1',100.,0.)))
                 for rid in ('206','207')]
-        world=SimpleNamespace(boundary=[],holes=[],teleports=[{'x':0.,'y':0.,'name':'TP'}],
-                              bosses=[],minimap=SimpleNamespace(radius_m=45.))
+        world=WorldMap('test',[(-100.,-100.),(200.,-100.),(200.,100.),(-100.,100.)],
+                       teleports=[{'x':0.,'y':0.,'name':'TP'}])
         task._registry=MagicMock()
         task._registry.get.return_value=world
         context=Context('test','fixed','speed','session')
@@ -221,7 +230,16 @@ class FailureDebugIntegrationTests(unittest.TestCase):
             rid=task._patrol_active_route_id
             task._patrol_remember_failure_frame(self.frame(40 if rid=='206' else 90),
                 kind='latest_capture',captured_at=99.,frame_id=rid)
-            return {'status':'bounded test' if rid=='206' else 'complete','pulses':1,'waypoints':2,'passed':[]}
+            if rid=='206' or fail_both:
+                if typed:
+                    auto = {'pipeline_stopped': close_ok, 'route_id': rid}
+                    task._first_report.update(autopilot=auto, run_passed=[dict(point_id=rid+'-0',
+                        kind='minimap_navigation_arrival', arrival_evidence='native_sift_ordered_cross_section')])
+                    raise RouteExecutionFailure('missing fresh arrow', code=FailureCode.RECONFIRM_TIMEOUT,
+                        cursor=1, confirmed=(), pulses=1, report=auto)
+                return {'status':'bounded test','pulses':1,'waypoints':2,'passed':[]}
+            task._first_report.update(autopilot={'route_id':rid}, run_passed=[])
+            return {'status':'complete','pulses':1,'waypoints':2,'passed':[]}
         task._patrol_follow_route=MagicMock(side_effect=follow)
         store=MagicMock()
         store.pending.return_value=['synthetic']
@@ -233,22 +251,84 @@ class FailureDebugIntegrationTests(unittest.TestCase):
                 patch(prefix+'DailyPatrolStore',return_value=store), \
                 patch(prefix+'BigMapRegistrar'),patch(prefix+'CruiseTestController',return_value=controller), \
                 patch(prefix+'MotionLearning'),patch(prefix+'segment_allowed',return_value=True), \
-                patch(prefix+'threading.Thread'), \
+                patch(prefix+'threading.Thread', return_value=MagicMock(is_alive=lambda: False)), \
+                patch(prefix+'game_input_allowed', side_effect=[True, not rejected_after, True, True, True]), \
                 patch('src.image.actual_special_kibo.ActualSpecialKiboDetector'), \
                 patch('src.map.discovery_journal.DiscoveryJournal'), \
                 patch('src.map.special_kibo_sightings.SpecialKiboSightings',return_value=SimpleNamespace(path='synthetic')), \
                 patch('src.map.boss_sites.boss_sites',return_value=[]), \
                 patch('src.map.boss_sites.spawns_without_bosses',return_value=[]):
-            task._run_short_patrol(full_map=True)
-        report=json.loads((task._first_out/'summary.json').read_text(encoding='utf-8'))
+            if not close_ok or rejected_after:
+                with self.assertRaises(NavigationError):
+                    task._run_short_patrol(full_map=True)
+            else:
+                task._run_short_patrol(full_map=True)
+        return json.loads((task._first_out/'summary.json').read_text(encoding='utf-8'))
+
+    def test_multiroute_failure_is_saved_before_next_route_without_contaminating_success(self):
+        report=self._run_multiroute_failure()
         self.assertEqual(len(report['failure_debug']),1)
         failed=report['failure_debug'][0]
         self.assertEqual(failed['context']['route_id'],'206')
-        self.assertEqual(failed['failure']['status'],'bounded test')
-        self.assertEqual([row['status'] for row in report['routes_completed']],['bounded test','complete'])
+        self.assertEqual(failed['failure']['status'],'missing fresh arrow')
+        self.assertEqual([row['route_id'] for row in report['routes_failed']],['206'])
+        self.assertEqual(report['routes_failed'][0]['passed'], [dict(point_id='206-0',
+            kind='minimap_navigation_arrival', arrival_evidence='native_sift_ordered_cross_section')])
+        self.assertEqual(report['run_passed'], [])
+        self.assertEqual(self.task._patrol_recovery_candidates[0].confirmed, ())
+        self.assertEqual([row['route_id'] for row in report['routes_completed']],['207'])
+        self.assertEqual([c.route_id for c in self.task._patrol_recovery_candidates],['206'])
+        self.assertNotIn('complete',report['status'])
         image=Path(failed['output_dir'])/failed['frames']['latest_capture']['image']
         self.assertTrue(np.all(cv2.imread(str(image))==40))
-        self.assertIsNone(task._patrol_failure_evidence)
+        self.assertIsNone(self.task._patrol_failure_evidence)
+
+    def test_multiple_deferred_failures_keep_order_and_are_not_counted_complete(self):
+        report=self._run_multiroute_failure(fail_both=True)
+        self.assertEqual(report['routes_completed'],[])
+        self.assertEqual([c.route_id for c in self.task._patrol_recovery_candidates],['206','207'])
+        self.assertEqual(self.task._patrol_teleport.call_count,2)
+
+    def test_pre_input_focus_failure_preserves_queue_with_new_capability(self):
+        from src.map.patrol_recovery import RecoveryLaunch, Policy
+        from src.interaction.foreground import RecoveryFocusUnavailable
+        self._run_multiroute_failure(fail_both=True)
+        task=self.task
+        first, second=task._patrol_recovery_candidates
+        task._patrol_recovery_candidates=()
+        task._patrol_recovery_launch=RecoveryLaunch(first, Policy.DEFER, (second,))
+        task.validate_patrol_recovery=MagicMock(return_value=object())
+        task._patrol_recovery_guard=lambda:True
+        task.enabled=True
+        task.executor=SimpleNamespace(paused=False, exit_event=SimpleNamespace(is_set=lambda:False))
+        task._patrol_teleport.reset_mock()
+        with patch('src.interaction.foreground.activate_recovery_window',side_effect=RecoveryFocusUnavailable('系统未允许切窗')), \
+                patch('src.tasks.onetime.special_kibo_scan_task.game_input_allowed',return_value=False), \
+                self.assertRaisesRegex(NavigationError,'系统未允许切窗'):
+            task._run_short_patrol(full_map=True)
+        task._patrol_teleport.assert_not_called()
+        restored, other=task._patrol_recovery_candidates
+        self.assertEqual(restored.route_digest,first.route_digest)
+        self.assertNotEqual(restored.token,first.token)
+        self.assertIs(other,second)
+
+    def test_other_failures_cannot_launch_remaining_routes(self):
+        for options in (dict(typed=False), dict(close_ok=False), dict(rejected_after=True)):
+            with self.subTest(options=options):
+                self.setUp()
+                report=self._run_multiroute_failure(**options)
+                self.assertEqual(report['routes_completed'],[])
+                self.task._patrol_teleport.assert_called_once()
+                self.assertFalse(getattr(self.task,'_patrol_recovery_candidates',()))
+
+    def test_nearby_and_teleport_policy_stop_for_the_manual_button(self):
+        for policy in ('rejoin','teleport'):
+            with self.subTest(policy=policy):
+                self.setUp()
+                report=self._run_multiroute_failure(policy=policy)
+                self.task._patrol_teleport.assert_called_once()
+                self.assertEqual(report['routes_completed'],[])
+                self.assertEqual([c.route_id for c in self.task._patrol_recovery_candidates],['206'])
 
     def test_next_route_setup_has_no_previous_route_cursor(self):
         self.task._patrol_failure_following=False

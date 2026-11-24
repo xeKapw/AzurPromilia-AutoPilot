@@ -412,6 +412,7 @@ class ResourceSetup:
     def _run(self,packages):
         stage=None
         installed=[]
+        committed=False
         try:
             import uuid
             stage=safe_path(self.root,'resource_setup/staging/'+uuid.uuid4().hex)
@@ -482,6 +483,7 @@ class ResourceSetup:
                 self._check_cancel()
             with self._lock:
                 self._check_cancel()
+                committed=True
                 self._state='completed'
                 self._progress['phase']='completed'
                 for package in packages:self._progress['packages'][package['id']]['phase']='completed'
@@ -491,7 +493,8 @@ class ResourceSetup:
                         if entry.get('kind') == 'tile_recipe':
                             # 此时全部安装成功；显示准备失败不能回滚有效的原资源。
                             try:self.on_map_installed(safe_path(self.root,entry['path']),entry,cache.verified)
-                            except (OSError,ValueError):pass
+                            except Exception:  # 安装已提交，显示准备是独立的尽力回调。
+                                pass
         except InterruptedError:
             with self._lock:self._state,self._error='idle','准备已取消，可重新开始。'
         except Exception as exc:
@@ -505,7 +508,7 @@ class ResourceSetup:
                 pool=self._pool
                 self._pool=None
             if pool is not None:pool.close()
-            if self._state!='completed':
+            if not committed:
                 for destination,entry,identity in reversed(installed):
                     try:
                         safe_path(self.root,entry['path'])
@@ -516,9 +519,10 @@ class ResourceSetup:
 
     def cancel(self):
         with self._lock:
-            pool=self._pool
-            if self._thread and self._thread.is_alive():
+            pool=None
+            if self._state in ('running','cancelling'):
                 self._state='cancelling';self._cancel.set()
+                pool=self._pool
         if pool is not None:pool.close()
         return self.status()
 

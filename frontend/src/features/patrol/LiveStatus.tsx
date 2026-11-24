@@ -51,7 +51,11 @@ export function LiveStatus() {
   const progress = String(info['扫描进度'] ?? '')
   const pct = progressPercent(progress)
   const known = new Set([...TELEMETRY.map((t) => t.key), '扫描进度'])
-  const extra = Object.entries(info).filter(([k]) => !known.has(k))
+  // 只突出显示后端正在发布的倒计时，不以发起 POST 的时间推算。
+  const recoveryCountdown = snapshot.running ? Object.entries(info).find(([key, value]) =>
+    key.replace(/\([^)]*\)$/, '') === 'WASD' && typeof value === 'string' && value.startsWith('失败后继续：')) : undefined
+  const handoff = !demo && typeof info['跟飞前台交接'] === 'string' ? info['跟飞前台交接'] : null
+  const extra = Object.entries(info).filter(([k]) => !known.has(k) && k !== recoveryCountdown?.[0] && k !== '跟飞前台交接')
 
   // 多路线剩余进度与预计剩余时间（放运行时间旁边的小字）。
   // 数据源：后端 info 的「航线进度 x/n」（含正在飞的第 x 条）+ 已运行时长。
@@ -90,6 +94,12 @@ export function LiveStatus() {
         </Badge>
         <span className="font-mono text-2xl font-medium tracking-tight tabular-nums">{formatElapsed(elapsed)}</span>
       </div>
+      {handoff && <p role="status" className="mt-2 rounded-lg border border-warning/25 bg-warning/[0.06] px-3 py-2 text-xs font-medium">{handoff}</p>}
+      {recoveryCountdown && (
+        <p role="status" className="mt-2 rounded-lg border border-warning/25 bg-warning/[0.06] px-3 py-2 text-xs leading-relaxed font-medium">
+          {recoveryCountdown[1]}
+        </p>
+      )}
       {(remainingRoutes !== null || etaText) && (
         <div className="-mt-1 text-right text-xs text-muted-foreground" data-route-remaining>
           {routeIndex !== null && routeTotal !== null && (

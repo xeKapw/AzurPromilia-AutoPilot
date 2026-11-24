@@ -2,6 +2,7 @@ export interface DesktopCloseState {
   busy: boolean
   dirty: boolean
   active: boolean
+  recording?: 'recording' | 'stopped'
   connected: boolean
 }
 interface CloseDialogs {
@@ -15,6 +16,9 @@ export async function confirmDesktopClose(state: DesktopCloseState, dialogs: Clo
     return false
   }
   if (state.dirty && !(await dialogs.confirm('当前航线有未保存修改，关闭将丢弃。确认退出？'))) return false
+  if (state.recording && !(await dialogs.confirm(state.recording === 'recording'
+    ? '手飞录制仍在进行。关闭将停止录制，未保存的轨迹和按键记录将丢失。确认退出？'
+    : '手飞录制已停止，退出后将无法再从本次录制生成草稿。确认退出？'))) return false
   if (
     (state.active || !state.connected) &&
     !(await dialogs.confirm(
@@ -55,6 +59,7 @@ export function createDesktopCloseBridge<TDraft>(options: CloseBridgeOptions<TDr
         latest.busy ||
         latest.dirty !== initial.dirty ||
         latest.active !== initial.active ||
+        latest.recording !== initial.recording ||
         latest.connected !== initial.connected ||
         options.getDraft() !== originalDraft
       )

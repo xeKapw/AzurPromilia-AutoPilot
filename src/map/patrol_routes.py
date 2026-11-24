@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from src.map.daily_patrol import map_identity, segment_allowed
+from src.map.input_track import number as track_number, validate_input_track
+from src.map.route_actions import MAX_ACTIONS, RouteAction, validate_actions
 
 DEFAULT_PATH = Path(__file__).resolve().parents[2] / 'special_kibo_outputs/patrol_routes.json'
 #: 出厂默认航线：弗利斯 201-212、新芽谷地 101-112（用户语义：默认 12+12 条，
@@ -23,7 +25,7 @@ DEFAULT_PATH = Path(__file__).resolve().parents[2] / 'special_kibo_outputs/patro
 DEFAULT_ROUTE_IDS = frozenset(
     [str(n) for n in range(201, 213)] + [str(n) for n in range(101, 113)])
 _BASELINE_PATH = DEFAULT_PATH.with_name('patrol_routes_baseline.json')
-MAX_ROUTE_DOCUMENT_BYTES = 512 * 1024
+MAX_ROUTE_DOCUMENT_BYTES = 4 * 1024 * 1024
 _LOCK = threading.RLock()
 # list_routes 校验结果按（文件版本, 地图对象）缓存：实时地图每秒轮询，逐条航线对 384 顶点边界
 # 校验约 1.6 秒纯 Python，会抢 GIL 把巡航控制环拖过 1.8 秒看门狗。本进程写入时整体清空。
@@ -37,6 +39,40 @@ class RouteError(ValueError):
         super().__init__(message)
         self.issues = issues or [{'code': 'route_invalid', 'message': str(message)}]
 
+
+
+# 只保存录制/编辑的 Shift 区间。巡航动作分派不读取这个字段。
+SPRINT_KEYS = ('W', 'A', 'S', 'D', 'Space', 'Ctrl')
+MAX_SPRINT_INTERVALS = 4096
+
+
+@dataclass(frozen=True)
+class SprintInterval:
+    offset_seconds: float
+    duration_seconds: float
+    keys: tuple[str, ...]
+
+    def to_dict(self):
+        return dict(offset_seconds=self.offset_seconds, duration_seconds=self.duration_seconds, keys=list(self.keys))
+
+
+@dataclass(frozen=True)
+class DepartureRef:
+    """目录标识不依赖本地化显示名；同一张图的同类坐标必须唯一。"""
+    map_id: str
+    kind: str
+    x: float
+    y: float
+
+    def to_dict(self):
+        return dict(map_id=self.map_id, kind=self.kind, x=self.x, y=self.y)
+
+    def resolve(self, world_map):
+        if self.map_id != map_identity(world_map):
+            return None
+        catalog = world_map.teleports if self.kind == 'teleport' else world_map.bosses
+        hits = [tp for tp in catalog if (tp['x'], tp['y']) == (self.x, self.y)]
+        return hits[0] if len(hits) == 1 else None
 
 
 @dataclass(frozen=True)
@@ -61,10 +97,25 @@ class RouteWaypoint:
     ground_arrival: bool = False
     #: 陆行段（ground_arrival）开始前若仍在飞：按 T 退出飞行后等多少秒落地。默认 0。
     landing_seconds: float = 0.0
+    altitude_mode: str | None = None
+    sprint_intervals: tuple[SprintInterval, ...] = ()
+    departure_ref: DepartureRef | None = None
+    recording_gap_before: bool = False
+    track_t: float | None = None
+    actions: tuple[RouteAction, ...] = ()
+
+
+def effective_altitude_mode(seconds, mode=None):
+    """仅推导航点意图；不改原草稿，运行时仍须满足飞行条件。"""
+    return mode if mode is not None else ('smooth' if 0 < abs(seconds) <= 3 else 'stop')
 
 
 #: 落地等待上限（秒）。
 LANDING_SECONDS_MAX = 10.0
+
+
+def is_recorded_path(route_id, follow_mode=None):
+    return follow_mode == 'recorded_path' or bool(re.fullmatch(r'rec-[0-9a-f]{12}-(?:all|[1-9][0-9]*)', route_id or ''))
 
 
 @dataclass(frozen=True)
@@ -72,23 +123,146 @@ class PatrolRoute:
     route_id: str
     name: str
     waypoints: tuple[RouteWaypoint, ...]
+    follow_mode: str | None = None
+    input_track: dict | None = None
+    departure_input: str | None = None
+    departure_input_digest: str | None = None
+    actions_version: int | None = None
+    recorded_edit: dict | None = None
+    recorded_vertical: dict | None = None
+
+    @property
+    def recorded_path(self):
+        return self.input_track is not None or is_recorded_path(self.route_id, self.follow_mode)
 
     @property
     def positions(self):
         return [(p.x, p.y) for p in self.waypoints]
 
     def to_dict(self):
-        return {'id': self.route_id, 'name': self.name, 'waypoints': [
+        return {'id': self.route_id, 'name': self.name,
+                **({'input_track': deepcopy(self.input_track)} if self.input_track is not None else {}),
+                **({'departure_input':self.departure_input, 'departure_input_digest':self.departure_input_digest}
+                   if self.departure_input else {}),
+                **({'follow_mode': self.follow_mode} if self.follow_mode else {}),
+                **({'actions_version': self.actions_version} if self.actions_version is not None else {}),
+                **({'recorded_edit': deepcopy(self.recorded_edit)} if self.recorded_edit is not None else {}),
+                **({'recorded_vertical': deepcopy(self.recorded_vertical)} if self.recorded_vertical is not None else {}),
+                'waypoints': [
             {'id': p.waypoint_id, 'x': p.x, 'y': p.y, 'name': p.name,
              'must_reach': p.must_reach, 'altitude_seconds': p.altitude_seconds,
-             'ground_arrival': p.ground_arrival, 'landing_seconds': p.landing_seconds}
+             'ground_arrival': p.ground_arrival, 'landing_seconds': p.landing_seconds,
+             **({'actions': [action.to_dict() for action in p.actions]} if self.actions_version is not None else {}),
+             **({'track_t': p.track_t} if p.track_t is not None else {}),
+             **({'departure_ref': p.departure_ref.to_dict()} if p.departure_ref else {}),
+             **({'recording_gap_before': True} if p.recording_gap_before else {}),
+             **({'altitude_mode': p.altitude_mode} if p.altitude_mode is not None else {}),
+             **({'sprint_intervals': [item.to_dict() for item in p.sprint_intervals]} if p.sprint_intervals else {})}
             for p in self.waypoints]}
+
+
+def plan_authored_departure(route, world_map, units):
+    """单航线、全图与重试共用同一份运行投影；不迁移用户库。"""
+    first = route.waypoints[0]
+    ref = first.departure_ref
+    if (ref is None and route.recorded_path and first.must_reach and not first.ground_arrival
+            and not first.altitude_seconds and not first.landing_seconds and not first.sprint_intervals
+            and re.fullmatch(r'wp-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}', first.waypoint_id)
+            and route.waypoints[1].waypoint_id == 'w1'):
+        # 旧编辑器插入的空动作 UUID 点 + 录制首样本，不靠显示名或接近程度解除必达。
+        for kind, prefix in (('teleport', 'TP · '), ('boss', 'Boss · ')):
+            candidate = DepartureRef(map_identity(world_map), kind, first.x, first.y)
+            if first.name.startswith(prefix) and candidate.resolve(world_map) is not None:
+                ref = candidate
+                break
+    entries = []
+    for p in route.to_dict()['waypoints']:
+        p.update(point_id=p.pop('id'), kind='waypoint')
+        if route.actions_version is not None:
+            p['_actions_version'] = route.actions_version
+        entries.append(p)
+    if ref is not None:
+        target = ref.resolve(world_map)
+        if target is None:
+            raise RouteError('传送出发点已不在本图目录中')
+        entries[0]['departure_ref'] = ref.to_dict()
+        return entries, dict(target, catalog_kind=ref.kind, catalog_map_id=ref.map_id)
+    start = (first.x, first.y)
+    candidates = [tp for tp in [*world_map.teleports, *world_map.bosses]
+                  if math.dist((tp['x'], tp['y']), start) <= 500 * units
+                  and segment_allowed((tp['x'], tp['y']), start, world_map)]
+    return entries, min(candidates, key=lambda tp: math.dist((tp['x'], tp['y']), start), default=None)
+
+
+def consume_departure(task, route, origin, error, record_pass):
+    """只消费有身份的目录标记和有独立实测的原始录制起点；不按半径批量收点。"""
+    from src.map.wasd_navigation import NavigationError
+    teleport = task._first_report.get('teleport', {})
+    tp = teleport.get('target', {})
+    first = route[0]
+    ref = first.get('departure_ref')
+    if ref is None:
+        # 旧航线首点既有 2 世界单位容差、可用缓存；不外推到必达点或任何后续点。
+        xy = (tp.get('x'), tp.get('y'))
+        if (first.get('must_reach') or not all(type(v) in (float, int) and math.isfinite(v) for v in xy)
+                or math.dist((first['x'], first['y']), xy) > 2.):
+            return 0
+        count = 1
+    else:
+        # 明确的目录标记不是可追逐的世界目标；身份/落点不确定时停下，不退回追图标。
+        from src.map.tp_arrival import matches
+        current_minimap = matches(task, origin, error)
+        if ((ref['map_id'], ref['kind'], ref['x'], ref['y']) !=
+                (tp.get('catalog_map_id'), tp.get('catalog_kind'), tp.get('x'), tp.get('y'))
+                or ref['map_id'] != getattr(task, '_patrol_map_id', None)
+                or origin.context != getattr(task, '_wasd_context', None)
+                or teleport.get('landing_frame_id') != origin.frame_id
+                or not (current_minimap or teleport.get('arrival_visual_verified') is True and origin.verified
+                        and origin.source == 'bigmap_player_marker')
+                or not math.isfinite(error) or error < 0):
+            raise NavigationError('传送出发点身份或本次实测落点未确认；不追图标、不执行出发动作')
+        count = 1
+        if len(route) > 2 and getattr(task, '_patrol_recorded_path', False):
+            w1 = route[1]
+            if (w1['point_id'] == 'w1' and not w1.get('must_reach') and not w1.get('ground_arrival')
+                    and not w1.get('recording_gap_before') and not route[2].get('ground_arrival')):
+                distance = math.dist(origin.position.as_tuple(), (w1['x'], w1['y']))
+                # 位置中心与误差盘同时满足；若中心就在起点但实测过宽，不把它交给宽松普通到点门。
+                if distance <= 2 * task._patrol_units:
+                    if distance + error > 6 * task._patrol_units:
+                        raise NavigationError('录制起点落点误差过大；不执行出发动作')
+                    count = 2
+    for index in range(count):
+        entry = route[index]
+        task._patrol_budget()
+        task._patrol_waypoint_altitude(entry, index, origin.position, brake=False)
+        task._patrol_budget()
+        record_pass(dict(point_id=entry['point_id'], kind='tp_departure' if index == 0 else 'recorded_departure_action'))
+    return count
 
 
 def _text(value, identifier=False):
     if not isinstance(value, str) or len(value) > 160 or (identifier and not _ID.fullmatch(value)):
         raise RouteError('航线名称或 ID 无效')
     return value
+
+
+def _sprint_intervals(raw, remaining):
+    if not isinstance(raw, list) or len(raw) > remaining:
+        raise ValueError('Shift 区间数量超限或格式不是列表')
+    result = []
+    for interval in raw:
+        if not isinstance(interval, dict) or set(interval) != {'offset_seconds', 'duration_seconds', 'keys'}:
+            raise ValueError('Shift 区间需包含起始偏移、持续秒数和同时按住的键')
+        start, duration, keys = (interval[k] for k in ('offset_seconds', 'duration_seconds', 'keys'))
+        if (type(start) not in (float, int) or not 0 <= start <= 1800
+                or type(duration) not in (float, int) or not 0 < duration <= 1800):
+            raise ValueError('Shift 起始偏移须在 0～1800 秒内，持续时长须大于 0 且不超过 1800 秒')
+        if (not isinstance(keys, list) or len(keys) > len(SPRINT_KEYS) or any(k not in SPRINT_KEYS for k in keys)
+                or len(set(keys)) != len(keys)):
+            raise ValueError('Shift 组合键只接受不重复的 W/A/S/D/Space/Ctrl')
+        result.append(SprintInterval(float(start), float(duration), tuple(k for k in SPRINT_KEYS if k in keys)))
+    return tuple(result)
 
 
 def validate_route(data, world_map=None):
@@ -104,10 +278,28 @@ def validate_route(data, world_map=None):
         name = _text(data.get('name', ''))
     except RouteError:
         fail('航线名称或 ID 无效', 'route_name', '航线名称须为160字以内的文本。', field='name')
+    follow_mode = data.get('follow_mode')
+    if 'follow_mode' in data and follow_mode != 'recorded_path':
+        fail('未知的跟随方式', 'follow_mode', '手飞录制航线可设为 recorded_path；普通航线请省略此字段。', field='follow_mode')
     points = data.get('waypoints')
     if not isinstance(points, list) or not 2 <= len(points) <= 2048:
         fail('Route requires 2–2048 waypoints', 'waypoint_count', '航线需要2～2048个航点。', field='waypoints')
+    track = None
+    if 'input_track' in data:
+        try:
+            track = validate_input_track(data['input_track'])
+        except ValueError as exc:
+            fail(str(exc), 'input_track', str(exc), field='input_track')
+    actions_version = data.get('actions_version')
+    if 'actions_version' in data and (type(actions_version) is not int or actions_version != 1):
+        fail('未知动作版本。', 'actions_version', '仅支持动作版本1。', field='actions_version')
+    if track is not None and actions_version is not None:
+        fail('录制动作由原输入轨或派生进度调度。', 'track_action_conflict', '录制不能叠加普通到点动作。')
+    sample_times = {s['t'] for s in track['samples']} if track is not None else set()
+    previous_t = -1
     result, ids = [], set()
+    action_ids, remaining_actions = set(), MAX_ACTIONS
+    remaining_intervals = MAX_SPRINT_INTERVALS
     for index, p in enumerate(points):
         context = {'waypoint_index': index}
         if not isinstance(p, dict):
@@ -132,6 +324,11 @@ def validate_route(data, world_map=None):
         if (isinstance(altitude_seconds, bool) or not isinstance(altitude_seconds, (int, float))
                 or not -15 <= altitude_seconds <= 15 or not math.isfinite(altitude_seconds)):
             fail('altitude_seconds must be a finite number in [-15, 15] seconds (not boolean)', 'altitude_range', f'第{index+1}个航点的升降秒数须在−15～15之间。', field='altitude_seconds', **context)
+        altitude_mode = p.get('altitude_mode')
+        if 'altitude_mode' in p and altitude_mode not in ('stop', 'smooth'):
+            fail('altitude_mode must be stop or smooth', 'altitude_mode_value',
+                 f'第{index+1}个航点的升降方式须为 stop 或 smooth；自动方式请省略该字段。',
+                 field='altitude_mode', **context)
         ground_arrival = p.get('ground_arrival', False)
         if ground_arrival is None:
             ground_arrival = False
@@ -149,9 +346,71 @@ def validate_route(data, world_map=None):
             point_name = _text(p.get('name', ''))
         except RouteError:
             fail('航线名称或 ID 无效', 'waypoint_name', f'第{index+1}个航点的名称须为160字以内的文本。', field='name', **context)
+        try:
+            intervals = _sprint_intervals(p['sprint_intervals'], remaining_intervals) if 'sprint_intervals' in p else ()
+        except ValueError as exc:
+            fail(str(exc), 'sprint_intervals', str(exc), field='sprint_intervals', **context)
+        remaining_intervals -= len(intervals)
+        gap = p.get('recording_gap_before', False)
+        if type(gap) is not bool:
+            fail('录制缺口标记须为布尔值', 'recording_gap_before', '录制缺口标记须为布尔值。', field='recording_gap_before', **context)
+        ref = None
+        if 'departure_ref' in p:
+            raw = p['departure_ref']
+            if (index != 0 or must_reach or ground_arrival or gap or not isinstance(raw, dict)
+                    or set(raw) != {'map_id', 'kind', 'x', 'y'} or raw['kind'] not in ('teleport', 'boss')
+                    or not isinstance(raw['map_id'], str) or not 0 < len(raw['map_id']) <= 160
+                    or any(type(raw[k]) not in (int, float) or raw[k] != p[k] for k in ('x', 'y'))):
+                fail('传送出发点引用无效', 'departure_ref', '出发点须为首点、非必达，其坐标须与本图 TP / Boss 引用完全一致。', field='departure_ref', **context)
+            ref = DepartureRef(**raw)
+            if world_map is not None and ref.resolve(world_map) is None:
+                fail('未找到唯一的本图目录点', 'departure_catalog', '出发点与当前地图的 TP / Boss 目录不符。', field='departure_ref', **context)
+        track_t = p.get('track_t')
+        if 'track_t' in p:
+            if (ref is not None or track is None or not track_number(track_t, 0, track['duration'])
+                    or track_t <= previous_t or track_t not in sample_times):
+                fail('航点时间必须按顺序引用原始样本，传送标记不占时间。', 'track_t', '无效的原始样本时间。', field='track_t', **context)
+            previous_t = track_t
+        actions = ()
+        if 'actions' in p:
+            if actions_version != 1:
+                fail('动作列表需要明确版本。', 'actions_version', '请声明动作版本1。', field='actions', **context)
+            try:
+                actions = validate_actions(p['actions'], action_ids, remaining_actions)
+            except ValueError as exc:
+                fail(str(exc), 'route_actions', str(exc), field='actions', **context)
+            remaining_actions -= len(actions)
+        if actions_version is not None and (altitude_seconds or landing_seconds or altitude_mode is not None):
+            fail('独立动作不能与旧升降／落地字段重复。', 'legacy_action_conflict', '独立动作线路请清空旧动作字段。', **context)
+        if track is not None and (altitude_seconds or landing_seconds or intervals or altitude_mode is not None or actions):
+            fail('输入轨已是动作来源，不能再叠加航点升降、落地等待或冲刺动作。', 'track_action_conflict', '动作来源冲突。', **context)
         result.append(RouteWaypoint(pid, float(p['x']), float(p['y']), point_name, must_reach, float(altitude_seconds),
-                                    ground_arrival, float(landing_seconds)))
-    route = PatrolRoute(identity, name, tuple(result))
+                                    ground_arrival, float(landing_seconds), altitude_mode, intervals, ref, gap, track_t, actions))
+    mode, digest = data.get('departure_input'), data.get('departure_input_digest')
+    if 'departure_input' in data or 'departure_input_digest' in data:
+        from src.map.input_origin import departure_digest
+        try:
+            if mode != 'ground_space_confirmed' or type(digest) is not str or digest != departure_digest(data):
+                raise ValueError('输入轨或传送点的地面起飞确认已失效，请重新确认。')
+        except ValueError as exc:
+            fail(str(exc), 'departure_input', str(exc), field='departure_input')
+    edit = None
+    if 'recorded_edit' in data:
+        from src.map.recorded_route_edit import canonical_edit
+        try:
+            edit = canonical_edit(track, points, data['recorded_edit'])
+        except ValueError as exc:
+            fail(str(exc), 'recorded_edit', str(exc), field='recorded_edit')
+    vertical = None
+    if 'recorded_vertical' in data:
+        from src.map.recorded_vertical import canonical_vertical
+        try:
+            vertical = canonical_vertical(track, data['recorded_vertical'])
+        except ValueError as exc:
+            fail(str(exc), 'recorded_vertical', str(exc), field='recorded_vertical')
+    route = PatrolRoute(identity, name, tuple(result), follow_mode, track, mode, digest, actions_version, edit, vertical)
+    if len(json.dumps(route.to_dict(), ensure_ascii=False, separators=(',', ':')).encode('utf-8')) > MAX_ROUTE_DOCUMENT_BYTES:
+        fail('航线 JSON 超过 4 MiB。', 'route_size', '请按原始分段导出，不会截断输入轨。')
     if world_map is not None:
         for index, (a, b) in enumerate(zip(route.positions, route.positions[1:])):
             if not segment_allowed(a, b, world_map):
@@ -162,13 +421,22 @@ def validate_route(data, world_map=None):
 
 
 def parse_route_document(data, map_id, world_map=None):
-    """读取旧 Qt 版导出的 schema-1 文档或裸航线，返回已校验的草稿。"""
+    """校验版本化航线文档或裸航线，只生成导入草稿。"""
     if not isinstance(data, dict):
         raise RouteError('路线 JSON 必须是对象。')
     raw = data
     if 'schema_version' in data or 'route' in data:
-        if type(data.get('schema_version')) is not int or data['schema_version'] != 1:
-            raise RouteError('仅支持 schema_version 1。')
+        if type(data.get('schema_version')) is not int or data['schema_version'] not in (1, 2, 3):
+            raise RouteError('仅支持 schema_version 1、2 或 3。')
+        if isinstance(data.get('route'), dict):
+            has_vertical = 'recorded_vertical' in data['route']
+            if has_vertical and data['schema_version'] < 3:
+                raise RouteError('录制升降编辑需要 schema_version 3。')
+            if not has_vertical and data['schema_version'] == 3:
+                raise RouteError('schema_version 3 文档缺少录制升降编辑。')
+        if data['schema_version'] == 1 and isinstance(data.get('route'), dict) and any(
+                key in data['route'] for key in ('actions_version', 'recorded_edit')):
+            raise RouteError('独立动作和派生录制需要 schema_version 2。')
         if data.get('map_id') != map_id:
             raise RouteError('map_id 必须与当前地图相同。')
         raw = data.get('route')
@@ -284,6 +552,9 @@ def save_route(world_map, route, *, activate=True, path=None):
     with _LOCK:
         data = _read(target)
         state = data['maps'].setdefault(map_identity(world_map), {'active_route_id': None, 'routes': {}})
+        existing = state['routes'].get(parsed.route_id)
+        if existing is not None and 'input_track' in existing and parsed.input_track != existing['input_track']:
+            raise RouteError('原始输入轨不可改写；请保留原轨，通过派生编辑修改执行路径，或另存为新航线。')
         if parsed.route_id not in state['routes'] and len(state['routes']) >= 100:
             raise RouteError('每张地图最多 100 条航线')
         state['routes'][parsed.route_id] = parsed.to_dict()

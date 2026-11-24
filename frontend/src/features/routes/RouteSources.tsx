@@ -5,8 +5,9 @@ import { Select } from '@/components/ui/select'
 import { useMaps, useRouteDraftSource, useViewer } from '@/lib/queries'
 import type { Route, RoutePreviewResponse } from '@/lib/types'
 import { isTaskActive } from '@/lib/patrol-state'
+import { isRecordedRoute } from '@/lib/route-departure'
 import { useEngine } from '@/stores/engine'
-import { useRouteDraft, confirmRouteLeave, newId } from '@/stores/routeDraft'
+import { useRouteDraft, confirmRouteLeave, copyRoute } from '@/stores/routeDraft'
 import { useUi } from '@/stores/ui'
 
 /** 来源先预览，再明确载入未保存草稿；每次载入使用新ID，绝不覆盖原库。 */
@@ -19,7 +20,7 @@ export function RouteSources({ mid, onAdopt }: { mid: string; onAdopt?: () => vo
   const maps = useMaps()
   const source = useRouteDraftSource(mid)
   const viewer = useViewer(mid, run || null)
-  const active = useEngine((state) => isTaskActive(state.snapshot))
+  const active = useEngine(state => isTaskActive(state.snapshot) || state.snapshot.recording_active === true)
   const plans = viewer.data?.planned_routes.filter((route) => route.geometry_source === 'report_snapshot') ?? []
   const adopt = async (route: Route, note: string, revision: string) => {
     if (maps.data?.find((map) => map.id === mid)?.revision !== revision) {
@@ -27,11 +28,14 @@ export function RouteSources({ mid, onAdopt }: { mid: string; onAdopt?: () => vo
       setMessage('目录已变化，请重新创建候选。')
       return
     }
-    if (useUi.getState().mapId !== mid || !(await confirmRouteLeave(false))) return
+    if (useUi.getState().mapId !== mid || active) return
+    const mode = isRecordedRoute(route) ? 'record' : 'edit'
+    if (useUi.getState().routeMode !== mode) useUi.getState().setRouteMode(mode)
+    if (!(await confirmRouteLeave(false))) return
     useRouteDraft
       .getState()
       .install(
-        { ...route, id: newId('custom'), waypoints: route.waypoints.map((point) => ({ ...point, id: newId('wp') })) },
+        copyRoute(route),
         true,
       )
     setMessage(`${note} 已载入未保存草稿，请核对后保存。`)

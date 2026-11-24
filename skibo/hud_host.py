@@ -19,9 +19,10 @@ from statistics import median
 import threading
 import time
 
-from skibo.hud_model import CONFIG_KEY, HudGeometry
+from skibo.hud_model import CONFIG_KEY, HudGeometry, hud_enabled
 from skibo.patrol_hud import PatrolHud, _default_geometry, _window_geometry
 from src.core.file_util import read_json_file
+from viewer.result import published_waypoints
 
 _CONFIG_POLL_SECONDS = .5
 _APPEARANCE_POLL_SECONDS = .5
@@ -47,6 +48,10 @@ def _mapping(value):
 
 def _sequence(value):
     return list(value) if isinstance(value, (list, tuple)) else []
+
+
+def _route_id(row):
+    return row.get('route_id') or row.get('id')
 
 
 def _index(value):
@@ -176,7 +181,7 @@ def _lifecycle_snapshot(runtime):
         base = runtime.snapshot()
         if not isinstance(base, Mapping):
             raise ValueError('基础快照不是对象')
-        result.update((key, base[key]) for key in ('running', 'paused', 'enabled', 'elapsed') if key in base)
+        result.update((key, base[key]) for key in ('running', 'paused', 'enabled', 'elapsed', 'input_track_pose') if key in base)
         try:
             info = base.get('info')
             result['info'] = deepcopy(info) if isinstance(info, Mapping) else info
@@ -233,7 +238,7 @@ def _project_patrol(runtime, result):
         return result
     current = _mapping(report.get('current_route'))
     task_route = getattr(task, '_patrol_active_route_id', None)
-    route_id = current.get('route_id') or task_route
+    route_id = _route_id(current) or task_route
     if not isinstance(route_id, (str, int)) or isinstance(route_id, bool) or not str(route_id):
         return result
     # 路线切换的几个赋值不共享锁；不把旧路线和新位置混成一张快照。
@@ -241,9 +246,9 @@ def _project_patrol(runtime, result):
         return result
     patrol['route_id'] = str(route_id)
     planned = [_mapping(row) for row in _sequence(report.get('planned_routes'))]
-    route = next((row for row in planned if str(row.get('route_id')) == str(route_id)), {})
+    route = next((row for row in planned if str(_route_id(row)) == str(route_id)), {})
     active = _mapping(report.get('active_route'))
-    if str(active.get('route_id')) != str(route_id):
+    if str(_route_id(active)) != str(route_id):
         active = {}
     route_source = _mapping(report.get('route_source'))
     if str(route_source.get('route_id')) != str(route_id):
@@ -259,31 +264,35 @@ def _project_patrol(runtime, result):
         candidate = _sequence(report.get('route_entries') or report.get('planned_route'))
         if candidate and any(_xy(row) is not None for row in candidate):
             entries = candidate
-    patrol['points'] = [_xy(row) for row in entries]
+    patrol['points'] = [None if _mapping(row).get('departure_ref') else _xy(row) for row in entries]
     patrol['total_waypoints'] = len(entries) or None
     # 当前目标cursor含跳过点，不能冒充已通过；仅消费当前路线的到点记录。
     autopilot = _mapping(report.get('autopilot'))
     passed = report.get('run_passed')
     if (str(autopilot.get('route_id')) == str(route_id) and isinstance(passed, list)):
-        ids = {str(_mapping(entry).get('point_id') or _mapping(entry).get('waypoint_id') or f'wp-{i+1}')
-               for i, entry in enumerate(entries)}
-        confirmed = {str(row.get('point_id')) for row in passed if isinstance(row, dict)
-                     and row.get('kind') not in ('skipped', None)
-                     and row.get('status') != 'skipped' and str(row.get('point_id')) in ids}
-        patrol['passed_waypoints'] = len(confirmed)
+        patrol['passed_waypoints'] = sum(status == 'reached' for status, _ in
+                                         published_waypoints(entries, passed, route_id).values())
     cursor = _index(report.get('route_cursor'))
     if cursor is not None and cursor < len(entries):
         target = report.get('current_target')
         if target is None or _xy(target) == patrol['points'][cursor]:
             patrol['cursor'] = cursor
-    patrol['position'] = _xy(getattr(task, '_special_pose', None))
+    if 'input_track_pose' in result or getattr(task, '_input_track_display', None) is not None:
+        pose = _mapping(result.get('input_track_pose'))
+        if (result.get('running') is True and result.get('paused') is not True
+                and pose.get('map_id') == getattr(task, '_patrol_map_id', None)
+                and pose.get('route_id') == route_id and pose.get('source') == 'input_track_sift'
+                and time.time()*1000 < pose.get('expires_at_ms', 0)):
+            patrol['position'], patrol['heading'] = _xy(pose), _finite(pose.get('heading'))
+    else:
+        patrol['position'] = _xy(getattr(task, '_special_pose', None))
     index = _index(current.get('index'))
     # planned_routes 在任务选线后建立；不能回读全图航线库充当本轮总数。
     total = len(planned) if planned else _index(getattr(task, '_patrol_route_total', None))
     if total is not None and total > 0:
         patrol['total_routes'] = total
     planned_index = next((i for i, row in enumerate(planned)
-                          if str(row.get('route_id')) == str(route_id)), None)
+                          if str(_route_id(row)) == str(route_id)), None)
     if planned:
         index = planned_index if index is None or index == planned_index else None
     if index is not None and total is not None and index < total:
@@ -323,7 +332,9 @@ class HudHost:
         self._config_path = None
         self._config_stamp = None
         self._config_next_poll = 0.
-        self._saved_hud_enabled = False
+        self._saved_hud_enabled = True
+        self._manual_stop = threading.Event()
+        self._manual_thread = None
 
     def _allowed(self):
         return (getattr(self.runtime, 'simulate', None) is False
@@ -334,9 +345,22 @@ class HudHost:
         with self._lock:
             if not self._closed and self._hud is None and self._allowed():
                 self._hud = self._factory(self.snapshot, self.config, self.queue_start, self.queue_stop,
-                                          geometry_provider=self._geometry_provider)
+                                          geometry_provider=self._geometry_provider, recording_stop=self._stop_recording)
                 self._hud.start()
+                reconcile = getattr(self.api, 'reconcile_manual_observation', None)
+                if callable(reconcile):
+                    self._manual_thread = threading.Thread(target=self._observe_idle, name='hud-observation', daemon=True)
+                    self._manual_thread.start()
         return self
+
+    def _observe_idle(self):
+        while not self._manual_stop.is_set():
+            try:
+                if self._allowed():
+                    self.api.reconcile_manual_observation()
+            except Exception:
+                pass  # 可读状态由观察服务发布，HUD 线程不能因此退出。
+            self._manual_stop.wait(.5)
 
     def close(self, timeout=1.0) -> bool:
         deadline = time.monotonic() + max(0.0, min(float(timeout), 1.0))
@@ -346,9 +370,14 @@ class HudHost:
             self._start_pending = False
             hud = self._hud
             workers = tuple(self._workers.values())
-        complete = True
+        self._manual_stop.set()
+        manual = getattr(self.api, 'close_manual_observation', None)
+        complete = manual(timeout=max(0., deadline-time.monotonic())) is not False if callable(manual) else True
+        if self._manual_thread is not None and self._manual_thread is not threading.current_thread():
+            self._manual_thread.join(max(0., deadline-time.monotonic()))
+            complete = not self._manual_thread.is_alive() and complete
         if hud is not None:
-            complete = hud.close(timeout=max(0.0, deadline - time.monotonic())) is not False
+            complete = hud.close(timeout=max(0.0, deadline - time.monotonic())) is not False and complete
             if complete:
                 with self._lock:
                     if self._hud is hud:
@@ -364,6 +393,25 @@ class HudHost:
         if self.config().get(CONFIG_KEY) is not True:
             return None
         try:
+            if getattr(self.runtime, 'recording_active', False) is True:
+                binding = self.api.recording_window()
+                if not binding:
+                    return None
+                hwnd, pid = binding
+                geometry = _window_geometry(hwnd)
+                checked = HudGeometry.from_client(geometry)
+                return geometry if checked and (checked.hwnd, checked.process_id) == (hwnd, pid) else None
+            if getattr(self.runtime, 'manual_observation_active', False) is True:
+                binding = self.api.manual_observation_window()
+                if not binding:
+                    return None
+                hwnd, pid = binding
+                geometry = _window_geometry(hwnd)
+                checked = HudGeometry.from_client(geometry)
+                return geometry if checked and (checked.hwnd, checked.process_id) == (hwnd, pid) else None
+            state = self.snapshot()
+            if not state.get('hud_visible'):
+                return None
             task = getattr(self.runtime, 'task', None)
             interaction = getattr(task, '_background_interaction', None)
             if interaction is None:
@@ -441,7 +489,14 @@ class HudHost:
                 return {'ok': False, 'error': str(exc)}
         return {'ok': True, 'pending': True}
 
+    def _stop_recording(self, session_id):
+        if self._closed or not self._allowed() or getattr(self.runtime, 'recording_active', False) is not True:
+            return {'ok': False, 'error': '录制已结束'}
+        return self.api.recording_stop(session_id)
+
     def queue_start(self):
+        if getattr(self.runtime, 'recording_active', False) is True:
+            return {'ok': False, 'error': '请先结束手飞录制'}
         return self._queue('start')
 
     def queue_stop(self):
@@ -470,9 +525,14 @@ class HudHost:
                     if stat.st_size > _MAX_CONFIG_BYTES:
                         return False
                     saved = read_json_file(self._config_path, strict=True)
-                    self._saved_hud_enabled = isinstance(saved, Mapping) and saved.get(CONFIG_KEY) is True
+                    self._saved_hud_enabled = hud_enabled(saved)
                     self._config_stamp = stamp
                 return self._saved_hud_enabled
+        except FileNotFoundError:
+            with self._config_lock:
+                self._config_stamp = None
+                self._saved_hud_enabled = True
+            return True
         except (OSError, TypeError, ValueError):
             # 读不到或格式坏时保守隐藏，不覆盖损坏文件，也不继续使用上次 true。
             with self._config_lock:
@@ -486,10 +546,15 @@ class HudHost:
         task = getattr(self.runtime, 'task', None)
         if task is None or getattr(task, 'metadata_only', False):
             return {CONFIG_KEY: False}
+        if getattr(self.runtime, 'recording_active', False) is True:
+            return {CONFIG_KEY: True}  # 用户显式开始的录制 HUD；不修改巡航 HUD 的保存值。
+        manual = getattr(self.api, 'manual_observation_status', None)
+        if callable(manual) and manual().get('status') == 'observing':
+            return {CONFIG_KEY: True}  # 仅由用户勾选的常驻坐标偏好启动，独立于巡航开关。
         source = getattr(task, 'config', None)
         config = _mapping(source)
         # 外部 true 不启用内存里仍关闭的旧宿主；只允许磁盘值撤销显示。
-        enabled = config.get(CONFIG_KEY) is True and self._saved_display_enabled(source)
+        enabled = hud_enabled(config) and self._saved_display_enabled(source)
         config[CONFIG_KEY] = enabled
         if not enabled:
             with self._lock:
@@ -533,7 +598,17 @@ class HudHost:
 
     def snapshot(self):
         if self.config().get(CONFIG_KEY) is not True:
-            return {'patrol': _empty_patrol()}
+            return {'patrol': _empty_patrol(), 'hud_visible': False}
+        if getattr(self.runtime, 'recording_active', False) is True:
+            recording = self.api.recording_status()['recording']
+            return {'recording': recording, 'stop_only': True, 'hud_visible': recording.get('status') == 'recording',
+                    'appearance': self._appearance_snapshot()}
+        manual = getattr(self.api, 'manual_observation_status', None)
+        if callable(manual):
+            observation = manual()
+            if observation.get('status') == 'observing':
+                return {'manual_observation': observation, 'hud_visible': True,
+                        'appearance': self._appearance_snapshot()}
         try:
             state = patrol_snapshot(self.runtime)
         except Exception as exc:
@@ -549,6 +624,10 @@ class HudHost:
             info = state.get('info')
             state['info'] = {'操作提示': error, **(_mapping(info) if isinstance(info, Mapping)
                                               else {'状态': info} if info else {})}
+        task = getattr(self.runtime, 'task', None)
+        mode = _mapping(getattr(task, 'config', None)).get('运行模式', '全地图巡航')
+        state['hud_visible'] = (mode == '全地图巡航' and any(
+            state.get(key) is True for key in ('running', 'paused', 'enabled', 'stop_only')))
         state['appearance'] = self._appearance_snapshot()
         return state
 

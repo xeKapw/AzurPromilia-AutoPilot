@@ -6,11 +6,11 @@ import { Button } from '@/components/ui/button'
 import { DialogHost } from '@/components/ui/dialog'
 import { DiscoveriesPanel } from '@/features/discoveries/DiscoveriesPanel'
 import { HistoryPanel } from '@/features/history/HistoryPanel'
-import { MapOverlay } from '@/features/map/MapOverlay'
+import { CoordinatesPreference, MapOverlay } from '@/features/map/MapOverlay'
 import { pill } from '@/features/map/overlay-style'
 import { PatrolPanel } from '@/features/patrol/PatrolPanel'
 import { RoutesPanel } from '@/features/routes/RoutesPanel'
-import { useAppearanceSync } from '@/lib/useAppearance'
+import { useAppearanceSync, useUiPreferencesSync } from '@/lib/useAppearance'
 import { useEngineStream } from '@/lib/useEngineStream'
 import { useDesktopCloseGuard } from '@/lib/useDesktopCloseGuard'
 import { cn } from '@/lib/utils'
@@ -62,6 +62,7 @@ export default function App() {
   useEngineStream()
   useDesktopCloseGuard()
   useAppearanceSync()
+  useUiPreferencesSync()
   const { page, panelOpen, setPanelOpen, navCollapsed } = useUi()
   const onMap = MAP_PAGES.includes(page)
 
@@ -105,8 +106,9 @@ export default function App() {
               onMap && panelOpen ? 'w-[400px]' : 'w-0 border-l-0',
             )}
           >
-            <div className="h-full w-[400px]">
-              <TaskPanel page={page} />
+            <div className="flex h-full w-[400px] flex-col">
+              <div className="min-h-0 flex-1"><TaskPanel page={page} /></div>
+              {page === 'routes' && <CoordinatesPreference />}
             </div>
           </aside>
           {(page === 'settings' || page === 'appearance') && (

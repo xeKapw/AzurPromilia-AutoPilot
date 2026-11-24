@@ -221,6 +221,7 @@ export default async function workspacePolish(page, options, { check, until, nav
   await page.getByRole('option').filter({ hasText: '航线201' }).first().click()
   const before = (await api('/api/maps/island/routes')).route_store
   const original = before.routes.find((route) => route.id === '201')
+  await page.getByRole('button', { name: '航线更多操作', exact: true }).click()
   await page.getByRole('button', { name: '复制', exact: true }).click()
   const list = page.getByRole('list', { name: '航点时间线', exact: true })
   await until(async () => (await list.locator('[data-waypoint-id]').count()) === 2, '时间线未载入两点航线')

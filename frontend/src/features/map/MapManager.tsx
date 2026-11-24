@@ -9,7 +9,7 @@ import { useConfigPending, useMapManagement, useMapWrite } from '@/lib/queries'
 import type { MapImportResponse } from '@/lib/types'
 import { isTaskActive } from '@/lib/patrol-state'
 import { useEngine } from '@/stores/engine'
-import { confirmRouteLeave, useRouteDraft } from '@/stores/routeDraft'
+import { confirmAllRouteLeave, useRouteDraft } from '@/stores/routeDraft'
 
 /** 地图在本机校验后才发布；不下载素材，不把替换文件伪装为普通读取。 */
 export function MapManager() {
@@ -20,12 +20,12 @@ export function MapManager() {
   const [message, setMessage] = useState('')
   const info = useMapManagement(open)
   const write = useMapWrite()
-  const active = useEngine((state) => isTaskActive(state.snapshot))
+  const active = useEngine(state => isTaskActive(state.snapshot) || state.snapshot.recording_active === true)
   const configPending = useConfigPending()
   const routeSaving = useRouteDraft((state) => state.saving)
   const busy = write.isPending || configPending || active || routeSaving
   const run = async (action: 'preview' | 'import' | 'reload') => {
-    if (action !== 'preview' && !(await confirmRouteLeave(false))) return
+    if (action !== 'preview' && !(await confirmAllRouteLeave(false))) return
     if (
       action === 'import' &&
       !(await confirmAction(

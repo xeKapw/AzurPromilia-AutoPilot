@@ -103,11 +103,15 @@ class EventHub:
         self.publish({'type': 'state', 'data': snapshot})
 
     async def _poll(self) -> None:
+        interval = self.poll_interval
         while True:
-            await asyncio.sleep(self.poll_interval)
+            await asyncio.sleep(interval)
             try:
                 snap = await asyncio.to_thread(self.runtime.snapshot)
             except Exception:
                 continue
             if isinstance(snap, dict):
+                # 只在输入轨运行且有客户端时缩短取样间隔；不在视觉/按键线程广播。
+                interval = min(.12, self.poll_interval) if (self.clients and snap.get('running')
+                    and 'input_track_pose' in snap) else self.poll_interval
                 self._publish_snapshot(snap)

@@ -1,4 +1,4 @@
-"""默认关闭的独立巡航 HUD，不创建引擎、输入通道或捕获会话。
+"""独立巡航 HUD；只消费宿主快照，不创建引擎、输入通道或捕获会话。
 
 主模块接口：PatrolHud(snapshot_provider, config_provider, start_callback,
 stop_callback, geometry_provider=None).start()；宿主退出时 close()。
@@ -23,7 +23,7 @@ import time
 from skibo.hud_model import (
     BUTTON_RECT, CONFIG_KEY, HUD_HEIGHT, HUD_WIDTH, MINIMAP_RECT, MISSING,
     HudGeometry, HudState, Rect, contains, hud_enabled, project_minimap,
-    project_snapshot, union_rect,
+    project_snapshot, union_rect, heading_chevron,
 )
 
 logger = logging.getLogger(__name__)
@@ -165,7 +165,8 @@ class PatrolHud:
     """start 幂等；close 永久关闭，至多等待 1 秒，不改变任务运行状态。"""
 
     def __init__(self, snapshot_provider, config_provider, start_callback, stop_callback,
-                 geometry_provider=None):
+                 geometry_provider=None, recording_stop=None):
+        self._recording_stop = recording_stop
         self._snapshot_provider = snapshot_provider
         self._config_provider = config_provider
         self._start_callback = start_callback
@@ -232,6 +233,11 @@ class PatrolHud:
             if self._stop.is_set() or not hud_enabled(self._config_provider()):
                 self._hide()
                 return False
+            snapshot = self._snapshot_provider()
+            if isinstance(snapshot, Mapping) and snapshot.get('hud_visible') is False:
+                self._hide()
+                return False
+            state = project_snapshot(snapshot)
             geometry = HudGeometry.from_client(self._geometry_provider())
             if geometry is None or geometry.client_rect() is None or _is_suspended(geometry.hwnd):
                 self._hide()
@@ -241,7 +247,15 @@ class PatrolHud:
             if not self._window.eligible(geometry):
                 self._hide()
                 return False
-            state = project_snapshot(self._snapshot_provider())
+            self._next_visible_poll = VISIBLE_POLL_SECONDS
+            if state.recording_id or state.coordinates_only:
+                pose = (snapshot.get('recording') if state.recording_id else snapshot.get('manual_observation')) or {}
+                current = pose.get('current') or {}
+                self._next_visible_poll = min(.15, max(.01, current.get('expires_at_ms', 0)/1000 - time.time())) if current else .15
+            if isinstance(snapshot, Mapping) and state.running and 'input_track_pose' in snapshot:
+                # 只加快显示消费者，不改变截图、识别或派发频率。到期前重读，不延用旧 HUD 点。
+                fix = snapshot['input_track_pose'] or {}
+                self._next_visible_poll = min(.15, max(.01, fix.get('expires_at_ms', 0)/1000 - time.time())) if fix else .15
             if self._action_error:
                 state = replace(state, info=self._action_error)
             if self._geometry is not None and self._geometry.hwnd != geometry.hwnd:
@@ -280,9 +294,15 @@ class PatrolHud:
 
     def _dispatch_action(self, action):
         # 只有原生按钮完整点击进入此处，轮询/显示/配置切换都不会触发任务。
-        if self._stop.is_set() or not self._visible or action not in ('start', 'stop'):
+        if self._stop.is_set() or not self._visible or not isinstance(action, str):
             return
         try:
+            if action.startswith('record-stop:'):
+                if self._recording_stop is not None and project_snapshot(self._snapshot_provider()).action == action:
+                    self._call_action(lambda: self._recording_stop(action.split(':', 1)[1]))
+                return
+            if action not in ('start', 'stop'):
+                return
             if action == 'stop':
                 # 原生按钮已检查可见性/前台；急停不再等待 provider 或新的启动门控。
                 self._call_action(self._stop_callback)
@@ -304,7 +324,7 @@ class PatrolHud:
         try:
             while not self._stop.is_set():
                 visible = self._refresh()
-                interval = VISIBLE_POLL_SECONDS if visible else HIDDEN_POLL_SECONDS
+                interval = self._next_visible_poll if visible else HIDDEN_POLL_SECONDS
                 deadline = time.monotonic() + interval
                 while not self._stop.is_set():
                     if self._geometry is not None and _is_suspended(self._geometry.hwnd):
@@ -560,7 +580,7 @@ class _Win32Window:
                 return c.HTTRANSPARENT
             x, y = self._mouse_point(lparam)
             left, top, _, _ = self._geometry.screen_rect(self._state.height)
-            return c.HTCLIENT if contains(BUTTON_RECT, x - left, y - top) else c.HTTRANSPARENT
+            return c.HTCLIENT if self._state.action and contains(BUTTON_RECT, x - left, y - top) else c.HTTRANSPARENT
         if message == c.WM_ERASEBKGND:
             return 1
         if message == c.WM_PAINT:
@@ -572,13 +592,14 @@ class _Win32Window:
             return 0
         if message == c.WM_LBUTTONDOWN:
             self._pressed_action = None
-            if self._shown and contains(BUTTON_RECT, *self._mouse_point(lparam)) and self.eligible(self._geometry):
+            if (self._state.action and self._shown and contains(BUTTON_RECT, *self._mouse_point(lparam))
+                    and self.eligible(self._geometry)):
                 self._pressed_action = self._state.action
                 self.gui._TrackMouseEvent((c.TME_LEAVE, hwnd, 0))
             return 0
         if message == c.WM_LBUTTONUP:
             action, self._pressed_action = self._pressed_action, None
-            if (action == self._state.action and self._shown
+            if (action and action == self._state.action and self._shown
                     and contains(BUTTON_RECT, *self._mouse_point(lparam)) and self.eligible(self._geometry)):
                 self._on_action(action)
             return 0
@@ -632,15 +653,16 @@ class _Win32Window:
             text(state.route_title, (8, 7, 220, 28), font='title')
             status_color = 'warning' if state.paused or state.stop_only else (
                 'primary' if state.running else 'muted_foreground')
-            x, y, width, height = BUTTON_RECT
-            action_color = 'destructive' if state.action == 'stop' else 'primary'
-            rounded((x, y, x + width, y + height),
-                    'stop_background' if state.action == 'stop' else 'start_background', radius=12)
-            text(state.button_text, (x, y, x + width, y + height), color=action_color,
-                 font='small', centered=True)
-            x, y, width, height = MINIMAP_RECT
+            if state.action:
+                x, y, width, height = BUTTON_RECT
+                action_color = 'destructive' if state.action != 'start' else 'primary'
+                rounded((x, y, x + width, y + height),
+                        'stop_background' if state.action != 'start' else 'start_background', radius=12)
+                text(state.button_text, (x, y, x + width, y + height), color=action_color,
+                     font='small', centered=True)
+            x, y, width, height = state.minimap_rect
             rounded((x, y, x + width, y + height), 'card')
-            minimap = project_minimap(state)
+            minimap = project_minimap(state, state.minimap_rect)
             g.SelectObject(dc, self._pens['muted_foreground'])
             g.SelectObject(dc, g.GetStockObject(c.NULL_BRUSH))
             for path in minimap.paths:
@@ -655,11 +677,23 @@ class _Win32Window:
                 g.Ellipse(dc, px - 4, py - 4, px + 5, py + 5)
             if minimap.position is not None:
                 px, py = minimap.position
-                dot(px, py, 'warning', radius=4)
+                arrow = heading_chevron(minimap.position, state.heading)
+                if arrow:
+                    g.SelectObject(dc, self._pens['primary'])
+                    g.Polyline(dc, arrow)
+                else:
+                    dot(px, py, 'warning', radius=4)
             elif not minimap.paths:
                 text('等待定位', (x, y, x + width, y + height),
                      color='muted_foreground', font='small', centered=True)
 
+            if state.recording_id or state.coordinates_only:
+                text(state.guide, (8, 109, 274, 133), color='warning', font='small')
+            if state.coordinates_only:
+                text('当前坐标', (180, 35, 274, 55), color='muted_foreground', font='small')
+                text(state.coordinate_text, (180, 56, 274, 82), font='body')
+                text('只读观察', (180, 82, 274, 102), color='muted_foreground', font='small')
+                return
             # 状态/错误复用一行；三组小图形+数值避免说明标签撑开右栏。
             dot(183, 41, 'warning' if state.info else status_color, radius=2)
             text(state.info or state.status, (190, 33, 272, 50),
@@ -667,12 +701,13 @@ class _Win32Window:
             g.SelectObject(dc, self._pens['muted_foreground'])
             g.SelectObject(dc, g.GetStockObject(c.NULL_BRUSH))
             g.Ellipse(dc, 179, 60, 188, 69)  # 航点
-            text(f'{state.passed_waypoints}/{state.total_waypoints}', (196, 54, 272, 77), font='metric')
+            text(state.point_metric, (196, 54, 272, 77), font='metric')
             g.Polyline(dc, [(179, 92), (182, 85), (188, 92), (191, 85)])  # 航线
-            text(f'{state.remaining_routes}/{state.total_routes}', (196, 79, 272, 102), font='metric')
-            g.Ellipse(dc, 178, 112, 191, 125)  # 时间
-            g.Polyline(dc, [(184, 114), (184, 119), (188, 121)])
-            text(state.task_eta, (196, 106, 272, 132), font='body')
+            text(state.route_metric, (196, 79, 272, 102), font='metric')
+            if not state.recording_id:
+                g.Ellipse(dc, 178, 112, 191, 125)  # 时间
+                g.Polyline(dc, [(184, 114), (184, 119), (188, 121)])
+                text(state.task_eta, (196, 106, 272, 132), font='body')
         finally:
             g.RestoreDC(dc, saved)
             g.EndPaint(hwnd, paint)

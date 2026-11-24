@@ -1,6 +1,7 @@
 import { useId } from 'react'
 import { Input } from '@/components/ui/input'
-import { numericKey, numericLabel, numericRange, parseNumeric, type NumericField } from '@/lib/numeric-edit'
+import { numericKey, numericLabel, numericRange, parsePointNumeric, stepAltitude, type NumericField } from '@/lib/numeric-edit'
+import { upgradeRouteActions } from '@/lib/route-departure'
 import { useRouteDraft } from '@/stores/routeDraft'
 import { cn } from '@/lib/utils'
 
@@ -20,8 +21,10 @@ export function WaypointNumber({
 }) {
   const key = numericKey(pointId, field)
   const edit = useRouteDraft((state) => state.numericEdits[key])
+  const route = useRouteDraft(s => s.route)
+  const point = route && upgradeRouteActions(route).waypoints.find(p => p.id === pointId)
   const text = edit?.text ?? String(value),
-    parsed = parseNumeric(text, field),
+    parsed = parsePointNumeric(text, field, point ?? undefined),
     errorId = useId()
   const commit = () => useRouteDraft.getState().commitNumeric(key)
   const [low, high] = numericRange(field)
@@ -43,10 +46,10 @@ export function WaypointNumber({
           !parsed.ok
             ? parsed.message
             : field === 'altitude_seconds'
-              ? '−15～15秒；Enter提交，Esc取消输入'
+              ? '−15～15 秒；正数上升、负数下降。上下键每次 0.1 秒，Shift 加上下键每次 1 秒；Enter 提交，Esc 取消输入'
               : field === 'landing_seconds'
                 ? `退出飞行后等待落地的秒数（${low}～${high}）；Enter提交，Esc取消输入`
-                : '世界坐标；Enter提交，Esc取消输入'
+                : field.startsWith('action:') ? '动作持续或等待秒数；Enter提交，Esc取消输入' : field.startsWith('sprint:') ? `${numericLabel(field)}（0～1800 秒，持续时长必须大于 0）；Enter 提交，Esc 取消输入` : '世界坐标；Enter提交，Esc取消输入'
         }
         className={cn(
           'mt-1 h-7 min-w-0 px-2 font-mono text-xs tabular-nums aria-invalid:border-destructive',
@@ -80,9 +83,11 @@ export function WaypointNumber({
             (event.key === 'ArrowUp' || event.key === 'ArrowDown')
           ) {
             event.preventDefault()
+            if (field === 'altitude_seconds' && !parsed.ok) return
             const start = parsed.ok ? parsed.value : value
-            const next =
-              Math.round((start + (event.key === 'ArrowUp' ? 1 : -1) * (event.shiftKey ? 1 : 0.1)) * 1e10) / 1e10
+            const direction = event.key === 'ArrowUp' ? 1 : -1
+            const next = field === 'altitude_seconds' ? stepAltitude(start, direction, event.shiftKey) :
+              Math.round((start + direction * (event.shiftKey ? 1 : 0.1)) * 1e10) / 1e10
             if (next >= low && next <= high) {
               useRouteDraft.getState().stageNumeric(pointId, field, String(next))
               commit()

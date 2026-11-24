@@ -11,7 +11,7 @@ _飞遍星原，记录每一次特别的发现。_
 [![QQ群](https://img.shields.io/badge/QQ%E7%BE%A4-807843214-12B7F5?logo=qq&logoColor=white)](https://qm.qq.com/q/3B9UPDpwjC)
 [![Telegram](https://img.shields.io/badge/Join-Telegram_Group-26A5E4?logo=telegram&logoColor=white)](https://t.me/+-qh-4D7o15wwYTU1)
 
-**项目状态：Alpha（开发中，暂无正式安装包）**
+**项目状态：Beta · `cbt-3`（私有源码预览，暂无正式安装包）**
 
 </div>
 
@@ -35,17 +35,20 @@ APAP面向《蓝色星原：旅谣》（Azur Promilia）。目前优先适配 **
 * [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)
 
 ```powershell
-git clone https://github.com/xeKapw/Autopilot-AzurPromilia.git
+git clone --branch cbt-3 https://github.com/xeKapw/Autopilot-AzurPromilia.git
 cd Autopilot-AzurPromilia
 uv sync --locked
 .\tools\frontend.ps1 ci
 .\tools\frontend.ps1 run build
-.venv\Scripts\python.exe -B app_desktop.py
+$demoData = Join-Path $env:LOCALAPPDATA 'APAP-cbt-3-demo'
+.venv\Scripts\python.exe -B app_desktop.py --simulate --data-root $demoData
 ```
 
-默认进入界面演示，不连接游戏。真实运行需自行准备地图、识别模板和OCR模型，并使用管理员权限显式添加`--real`；进入界面后仍需手动开始。详细步骤见[源码快速开始](docs/PUBLIC_SOURCE_QUICKSTART.md)。
+上述命令使用独立的演示数据目录，不连接游戏。真实运行需自行准备地图、识别模板和OCR模型，并使用管理员权限显式添加`--real`；进入界面后仍需手动开始。详细步骤见[源码快速开始](docs/PUBLIC_SOURCE_QUICKSTART.md)。
 
-> 目前仍是开发预览。不同路线、设备和光效下的效果可能不同，特殊奇波的正式服连续识别仍待验证。目录标记属于刷新点关联，不是目标实测坐标。本项目非官方工具，不保证账号安全，请自行了解并遵守游戏规则。
+> `cbt-3` 对应 v50 的源码检查点，包含录制航线跟飞、短暂失读恢复和有条件的异常刹车。本次以离线测试和 Mock 验收，不代表实机已飞通整条路线。源码只保留项目默认路线，不附个人录制或实测数据。
+>
+> 不同路线、设备和光效下的效果可能不同，特殊奇波的正式服连续识别仍待验证。目录标记属于刷新点关联，不是目标实测坐标。本项目非官方工具，不保证账号安全，请自行了解并遵守游戏规则。
 
 ## 📝 TODO
 

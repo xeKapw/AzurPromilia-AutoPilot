@@ -86,7 +86,9 @@ def _prepare_local_cache(components=None):
     identity = hashlib.sha256()
     for relative, _data, digest, version in components:
         identity.update(f'{relative}\0{version}\0{digest}\n'.encode('utf-8'))
-    local = os.environ.get('LOCALAPPDATA')
+    # 源码 CMD 会把界面配置放在交付盘；该盘即使有盘符，也可能被 .NET 判为 Internet 区。
+    # 只让已校验的程序集使用启动前的用户本地目录，不改变默认信任策略或 WebView 配置。
+    local = os.environ.get('SKIBO_NATIVE_LOCALAPPDATA', os.environ.get('LOCALAPPDATA'))
     if not local or not Path(local).is_absolute() or str(local).startswith(('\\\\', '//')):
         raise DesktopRuntimeError('无法确定本机用户组件缓存目录。')
     parent = Path(local) / 'APAP' / 'native-runtime'

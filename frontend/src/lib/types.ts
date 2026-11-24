@@ -1,6 +1,32 @@
 /* 后端契约类型（来源：skibo/server/app.py + skibo/webui/api.py）。
    后端字段变动时同步更新这里；FastAPI 的 /openapi.json 可作对照。 */
 
+export interface PatrolRecovery {
+  token: string
+  map_id: string
+  route_id: string
+  waypoint: number
+  pending: number
+  policy: 'rejoin' | 'teleport' | 'defer'
+  label: string
+  execution: 'teleport'
+  skipped_altitudes: number
+}
+
+export interface PatrolIdentity {
+  run_id: string
+  map_id: string
+  /** 自动短程规划沿用显式空 ID；缺失字段不匹配。 */
+  route_id: string
+}
+
+export interface ActivePatrolPlan extends PatrolIdentity {
+  name: string
+  waypoints: PlannedWaypoint[]
+  /** 运行时计划带半径，不表示实际覆盖或访问。 */
+  coverage_radius_units: number | null
+}
+
 export interface Snapshot {
   phase: string
   running: boolean
@@ -8,14 +34,39 @@ export interface Snapshot {
   enabled: boolean
   /** 已接受启动、尚在校验/排队；同样锁定配置，仍可停止。 */
   preparing?: boolean
+  /** 手飞录制独占游戏观察，不是巡航任务，不显示暂停/恢复。 */
+  recording_active?: boolean
+  /** 当前执行范围；空值表示还没有已冻结的路线或已退出。不可从历史或航线库补齐。 */
+  patrol?: { active_plan: ActivePatrolPlan; current_target: WorldPoint | null } | null
+  /** 缺字段表示普通路线；null 表示输入轨当前没有可展示的实测，不得回退旧 info。 */
+  input_track_pose?: null | {
+    source: 'input_track_sift'; run_id: string; map_id: string; route_id: string
+    /** 同一次显示接手的身份及原生采样序号；不能跨 run/暂停接手复用。 */
+    pose_token: string; frame_seq: number
+    x: number; y: number; captured_at: number; uncertainty_world: number
+    heading: number | null; expires_at_ms: number
+  }
   /** 引擎 task.info，键是中文（如 当前航点 / 发现计数 / 当前坐标 / 当前朝向 / 配准状态） */
   info: Record<string, string | number | boolean | null>
   elapsed: number
   boot_error: string
+  recovery?: PatrolRecovery
+  recovery_reason?: string
 }
 
 export type EngineAction = 'start' | 'pause' | 'resume' | 'stop'
-export type EngineCommand = EngineAction | { action: EngineAction; expected_perception?: string }
+export interface RecordedFollowPreflight {
+  ok: true
+  mode: 'recorded_follow'
+  map_id: string
+  route_id: string
+  route_fingerprint: string
+  launch_token: string
+  expires_in_seconds: number
+}
+export type EngineCommand = EngineAction
+  | { action: 'start'; mode?: never; expected_perception?: string; recovery_token?: string }
+  | ({ action: 'start'; expected_perception?: string } & Pick<RecordedFollowPreflight, 'mode' | 'map_id' | 'route_id' | 'launch_token'>)
 export type PerceptionMode = 'existing' | 'shadow' | 'eggtrial'
 
 export interface PerceptionModel {
@@ -155,11 +206,95 @@ export interface TilesMeta {
   world_size?: [number, number]
 }
 
+export type AltitudeMode = 'stop' | 'smooth'
+
+export interface WaypointAction {
+  id: string
+  kind: 'takeoff' | 'land' | 'ascend' | 'descend'
+  seconds?: number
+  mode?: AltitudeMode
+}
+
+export interface RecordedEditSpan {
+  id: string
+  start_t: number
+  end_t: number
+  start_id: string
+  end_id: string
+  net_vertical_seconds: number
+}
+
+export interface RecordedEdit {
+  version: 1
+  source_digest: string
+  spans: RecordedEditSpan[]
+}
+
+export interface RecordedVerticalOverride {
+  source_id: string
+  start: number
+  seconds: number
+}
+
+export interface RecordedVertical {
+  version: 1
+  source_digest: string
+  overrides: RecordedVerticalOverride[]
+}
+
+export type RecordedVerticalChange = RecordedVerticalOverride | { source_id: string; start: null; seconds: null }
+
+export type SprintKey = 'W' | 'A' | 'S' | 'D' | 'Space' | 'Ctrl'
+export interface SprintInterval {
+  offset_seconds: number
+  duration_seconds: number
+  keys: SprintKey[]
+}
+
+export interface DepartureRef extends WorldPoint {
+  map_id: string
+  kind: 'teleport' | 'boss'
+}
+
+export type TrackPhase = 'air' | 'ground' | 'unknown'
+export interface TrackSample extends WorldPoint { t: number; phase: TrackPhase; segment: number; heading?: number | null }
+export interface TrackInterval {
+  id: string; key: SprintKey | 'Shift'; start: number; end: number
+  phase: TrackPhase | 'takeoff' | 'landing'; segment: number
+}
+export interface PlaybackCheck {
+  ok: true
+  valid: boolean
+  mode: 'input_track' | 'recorded_path' | 'waypoint' | 'derived_feedback'
+  source_duration?: number | null
+  issues: string[]
+  air_speed: number | null
+  ground_speed: number | null
+  first_input: { key: string; at: number; duration: number; w_overlap: number } | null
+  departure: string | null
+  duration: number | null
+  map_revision: string
+}
+
+export interface InputTrack {
+  origin_policy?: 'stable_v1'
+  version: 1; reference_speed: number | null; ground_reference_speed?: number | null; duration: number
+  samples: TrackSample[]; intervals: TrackInterval[]; turns: { t: number; dx: number; dy: number; segment: number }[]
+  turn_source: 'raw_relative' | 'unavailable'; issues: string[]
+}
+
 export interface Waypoint extends WorldPoint {
+  actions?: WaypointAction[]
+  track_t?: number
+  departure_ref?: DepartureRef
+  recording_gap_before?: boolean
+  /** 可选的手飞 Shift 记录；不是巡航命令。 */
+  sprint_intervals?: SprintInterval[]
   id: string
   name: string
   must_reach: boolean
   altitude_seconds: number
+  altitude_mode?: AltitudeMode
   ground_arrival: boolean
   /** 到达本点的移动方式切换后等待落地的秒数（0～10，默认0）；旧航线可能缺省。 */
   landing_seconds?: number
@@ -171,6 +306,13 @@ export interface Waypoint extends WorldPoint {
 }
 
 export interface Route {
+  actions_version?: 1
+  recorded_edit?: RecordedEdit
+  recorded_vertical?: RecordedVertical
+  departure_input?: 'ground_space_confirmed'
+  departure_input_digest?: string
+  input_track?: InputTrack
+  follow_mode?: 'recorded_path'
   id: string
   name: string
   is_default?: boolean
@@ -188,6 +330,42 @@ export interface RouteIssue {
   start_waypoint_id?: string
   end_waypoint_id?: string
 }
+export interface RecordedDepartureGeometry {
+  source_bearing: number
+  target_bearing: number
+  source_heading: number
+  change_deg: number
+  turn_deg: number
+  distance_m: number
+  blocked: boolean
+  reason: string | null
+}
+export interface SavedShapePreview {
+  points: Waypoint[]
+  locks: string[]
+  removed: number
+  moved: number
+  source_start: number | null
+  departure?: RecordedDepartureGeometry | null
+}
+export interface RecordedEditPreview {
+  ok: true
+  route: Route
+  source_digest: string
+  execution: { mode: 'derived_feedback'; departure?: RecordedDepartureGeometry | null; [key: string]: unknown }
+}
+
+export interface UiPreferences {
+  last_map_id: string
+  last_routes: Record<string, { route_id: string; run_id: string }>
+  persistent_coordinates: boolean
+}
+export interface UiPreferencesResponse {
+  ok: true
+  readonly: boolean
+  preferences: UiPreferences
+}
+
 export interface RouteCheckResponse {
   ok: boolean
   readonly: boolean
@@ -211,6 +389,7 @@ export interface RouteStore {
 export interface RouteStoreResponse {
   ok: boolean
   readonly: boolean
+  route_id?: string
   /** 只读模式的写请求仅返回 ok / readonly，不改航线库。 */
   route_store?: RouteStore
 }
@@ -226,7 +405,7 @@ export interface RouteResetRequest {
 
 /** 与旧 Qt 导出文件兼容；导入也接受裸 Route。 */
 export interface RouteDocument {
-  schema_version: 1
+  schema_version: 1 | 2 | 3
   map_id: string
   route: Route
 }
@@ -261,20 +440,58 @@ export interface RunSummary {
 }
 
 export interface PlannedWaypoint extends WorldPoint {
+  departure_ref?: DepartureRef
+  recording_gap_before?: boolean
+  track_t?: number
   id?: string
   point_id?: string
   name?: string
   must_reach?: boolean
   altitude_seconds?: number
+  altitude_mode?: AltitudeMode
   ground_arrival?: boolean
   landing_seconds?: number
   reached?: boolean
-  status?: 'reached' | 'skipped' | 'target' | 'unreached'
+  status?: 'reached' | 'skipped' | 'target' | 'unreached' | 'unconfirmed'
   skip_reason?: string
   kind?: string
+  arrival_evidence?: 'native_sift_ordered_cross_section'
+}
+
+export interface RecordedPlayback {
+  prior_m_s: number | null
+  planning_m_s: number | null
+  observed_m_s: number | null
+  source: 'prior' | 'prior_or_vo' | 'native_sift' | null
+  speed_note: string | null
+  counts: { stopped: number; smooth: number } | null
+  w_overlap?: { ascend: number; descend: number; unproven: number } | null
+  stop_reason: string | null
+  interruption?: { waypoint: number | null; reason: string }
+  arrow_wait: boolean
+}
+
+export interface RecordedFollowHistory {
+  route_id: string
+  status: string | null
+  stop_reason: string | null
+  progress_m: number | null
+  confirmed_releases: { key: 'Space' | 'Ctrl' | 'S'; held_seconds: number | null }[]
+  release_error: string | null
+  cleanup_error: string | null
+  raw: Record<string, unknown> | null
 }
 
 export interface PlannedRouteInfo {
+  follow_mode?: 'recorded_path'
+  input_track?: InputTrack
+  recorded_vertical?: RecordedVertical
+  attempted?: boolean
+  recorded_playback?: RecordedPlayback
+  dispatch_summary?: {
+    processed: number | null; reason: string | null
+    failure?: { seq: number; same_time_seq: number; kind: 'down' | 'up' | 'turn'; state: 'sent' | 'not_sent' | 'unconfirmed'; late_ms: number | null }
+  }
   route_id: string
   name: string
   waypoints: PlannedWaypoint[]
@@ -282,7 +499,8 @@ export interface PlannedRouteInfo {
   total_waypoints?: number
   reached_count?: number
   unreached_count?: number
-  execution_status?: 'completed' | 'partially_completed' | 'unreached'
+  unconfirmed_count?: number
+  execution_status?: 'completed' | 'partially_completed' | 'unreached' | 'unconfirmed'
 }
 
 /** /api/maps/{mid}/viewer 的 state；字段很多，这里只列前端已用到的，其余按需补 */
@@ -307,9 +525,13 @@ export interface ViewerState {
   total_planned_waypoints?: number
   total_reached_waypoints?: number
   total_unreached_waypoints?: number
+  total_unconfirmed_waypoints?: number
+  recorded_follow?: RecordedFollowHistory
   trajectory: TrajectoryPoint[]
+  projection_version?: 'trajectory-shape-v1'
+  trajectory_sweep?: TrajectorySweep | null
   report_coverage?: { radius_units?: number } | null
-  run_passed?: boolean | null
+  run_passed?: unknown[] | boolean | null
   pulse_count?: number
   trajectory_note?: string
   geometry_source_note?: string
@@ -457,11 +679,62 @@ export interface GateRow {
 }
 
 export interface TrajectoryPoint extends WorldPoint {
-  kind: 'verified' | 'estimated'
+  kind: 'verified' | 'estimated' | 'input_track_fix'
+  break_before?: boolean
+  break_reasons?: string[]
   segment_id: string | number
+  seq?: number
+  run_id?: string
+  map_id?: string
+  route_id?: string
+  source?: string
   capture_timestamp?: number
-  /** 引擎侧定位误差（世界单位）；watch 档轨迹用它拒绝画覆盖带。 */
+  capture_clock?: string
+  capture_role?: string
+  frame_timestamp?: number
+  frame_clock?: string
+  frame_seq?: number
+  phase?: string
+  action_epoch?: number
+  action_keys?: string[]
+  pause_epoch?: number
+  anchor_epoch?: number
+  resume_epoch?: number
+  holding?: boolean
+  speed_world?: number
+  /** 原始定位误差；只用于显示有界去齿，不改控制或覆盖资格。 */
   uncertainty_world?: number
+}
+export interface TrajectorySweep {
+  radius_units: number
+  radius_m?: number | null
+  mode: 'estimated' | 'observation' | 'mixed'
+  actual_coverage_eligible: false
+  daily_visits_eligible: false
+  note: string
+}
+export interface ObservationDelta {
+  contract: 'patrol-observation-v1'
+  projection_version: 'trajectory-shape-v1'
+  map_id: string
+  stream_id: string | null
+  run_id: string | null
+  state: 'unavailable' | 'running' | 'paused' | 'stale' | 'stopped' | 'finalized'
+  points: TrajectoryPoint[]
+  reset: boolean
+  first_seq: number
+  last_seq: number
+  next_seq: number
+  more: boolean
+  truncated: boolean
+  truncated_before_seq: number
+  discontinuity: { reason: string; from_seq: number; to_seq: number } | null
+  poll_after_ms: number
+  sweep: TrajectorySweep | null
+}
+export interface ObservationView extends Omit<ObservationDelta, 'points'> {
+  points: TrajectoryPoint[]
+  received_at_ms: number
 }
 /** 仅展示服务端的门控结论；前端不根据距离重新判定。 */
 export interface DiscoveryGate {
@@ -488,7 +761,17 @@ export interface DiscoveryMember {
   coordinate_status?: string
   position_source?: string | null
 }
-export interface DiscoveryClassificationSource {
+export interface DiscoverySourceStorage {
+  /** 实时快照的路径是计划写入位置；旧记录不提供这两个字段。 */
+  storage?: 'live'
+  persisted?: boolean
+}
+interface DiscoverySourceProvenance extends DiscoverySourceStorage {
+  file?: string
+  json_pointer?: string
+  record_id?: unknown
+}
+export interface DiscoveryClassificationSource extends DiscoverySourceStorage {
   kind: 'sidecar' | 'record' | 'unknown'
   file: string
   json_pointer: string
@@ -599,7 +882,7 @@ export interface Discovery {
   classification_evidence?: Record<string, unknown> | null
   classification_provenance?: DiscoveryClassificationSource | null
   coordinate_correction?: DiscoveryCoordinateCorrection | null
-  source_provenance?: { file?: string; json_pointer?: string; record_id?: unknown } | null
+  source_provenance?: DiscoverySourceProvenance | null
   evidence_image?: DiscoveryImage
   raw_record?: Record<string, unknown>
   dismissed?: boolean
@@ -659,6 +942,53 @@ export interface ConfigWriteResponse {
 }
 
 export type TakeoffMode = '双击空格' | '长按空格'
+export interface RecordingPoint extends WorldPoint {
+  t: number
+  segment: number
+  heading: number | null
+}
+export interface RecordingAction {
+  id: string
+  segment: number
+  kind: string
+  keys: string[]
+  start: number
+  end: number
+  seconds: number
+  confirmed: boolean
+}
+export interface ManualRecording {
+  route_id?: string
+  current?: null | { x: number; y: number; heading: number | null; captured_at: number; expires: number; expires_at_ms: number }
+  guide?: {
+    text?: string
+    substep?: 'idle' | 'focus_window' | 'open_map' | 'expose_arrow' | 'close_map' | 'wait_still' | 'ready' | 'recording' | 'review' | 'relocalize' | 'finishing' | 'stopped'
+    phase: 'idle' | 'anchor' | 'origin' | 'ready' | 'recording' | 'gap' | 'review' | 'finishing' | 'stopped'
+    end_state: 'none' | 'held' | 'settling' | 'pending_fix' | 'covered'
+    phase_name: 'air' | 'ground' | null
+  }
+  session_id: string | null
+  map_id: string | null
+  status: 'idle' | 'recording' | 'stopped'
+  stage: string
+  elapsed: number
+  seq: number
+  points: RecordingPoint[]
+  heading: number | null
+  actions: RecordingAction[]
+  issues: string[]
+  takeoff_mode: string
+}
+export interface RecordingPreview {
+  ok: true
+  route: Route
+  issues: string[]
+  stats: { samples: number; waypoints: number; gaps: number }
+  /** 每个缺口对应目标航点的零基索引。 */
+  gap_edges: number[]
+  altitude_groups: { waypoint_id: string; net_seconds: number; mode: string | null;
+    inputs: { id: string; seconds: number; start: number; end: number }[] }[]
+}
 export interface TakeoffConfirmResponse extends ConfigWriteResponse {
   mode: TakeoffMode
   confirmed: true
@@ -713,6 +1043,8 @@ export interface HealthStatus {
   simulate: boolean
   clients: number
   native_window?: boolean
+  recorded_follow_focus_wait_s?: number
+  recorded_follow_auto_focus?: boolean
 }
 
 export interface MapUploadFile {

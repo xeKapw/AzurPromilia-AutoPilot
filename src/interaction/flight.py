@@ -1,6 +1,7 @@
 """Foreground-only flight primitives; release owned keys even while paused."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 
 import logging
@@ -145,8 +146,60 @@ class SprintSnapshot:
         return self.late_seconds > 0
 
 
+@dataclass(frozen=True)
+class VerticalHoldReceipt:
+    """辅助键的适配器证据，不代表游戏已消费输入或发生了升降。
+
+    时间点都是绝对 monotonic。pressed_at 是 down 返回 True 的时间，不是
+    游戏或 OS 的事件时间；dispatch_started_at 标记最早可能按下的时间。
+    仅能确认已配对的 up，不把适配器的幂等清理应答报为真实松键。
+    """
+    action_token: int
+    direction_epoch: int
+    direction: str
+    key: str
+    requested_seconds: float
+    registered_at: float
+    admission_deadline: float
+    status: str = 'checking'
+    reason: str | None = None
+    dispatch_started_at: float | None = None
+    dispatch_finished_at: float | None = None
+    pressed_at: float | None = None
+    deadline: float | None = None
+    ended_at: float | None = None
+    release_attempted_at: float | None = None
+    release_acknowledged_at: float | None = None
+    released_at: float | None = None
+    down_confirmed: bool = False
+    release_confirmed: bool = False
+    vertical_owned: bool = False
+    sampled_at: float = 0.
+    held_seconds: float = 0.
+    late_seconds: float = 0.
+    dispatch_late_seconds: float = 0.
+    post_guarded: bool = False
+    safety_reason: str | None = None
+
+    @property
+    def late(self):
+        return self.late_seconds > 0 or self.dispatch_late_seconds > 0
+
+
+def _key_identity(key):
+    # 保守合并左右修饰键；' ' 与 space、后台与前台的命名别名同等处理。
+    key = str(key).lower()
+    return {'lshift': 'shift', 'rshift': 'shift', 'shift_l': 'shift', 'shift_r': 'shift',
+            'lctrl': 'ctrl', 'rctrl': 'ctrl', 'ctrl_l': 'ctrl', 'ctrl_r': 'ctrl',
+            'lalt': 'alt', 'ralt': 'alt', 'alt_l': 'alt', 'alt_r': 'alt',
+            'escape': 'esc', ' ': 'space'}.get(key, key)
+
+
 class FlightController:
     HEARTBEAT_SECONDS = 1.8
+    VERTICAL_POST_SECONDS = .6
+    MAX_VERTICAL_HOLD_SECONDS = 3.0  # 普通辅助接口，不改变缺省准入墙。
+    MAX_ROUTE_VERTICAL_HOLD_SECONDS = 15.0  # 仅限指定准入墙和持续守卫的航点动作。
     DIRECTIONS = ("W", "A", "S", "D", "WA", "WD", "SA", "SD")
 
     def __init__(self, task, *, forward_key=DEFAULT_FORWARD_KEY,
@@ -178,6 +231,16 @@ class FlightController:
         self._hold_record = None
         self._hold_owned_key = None
         self._hold_deadline = None
+        # 升降预约不借用连续 W、冲刺或同步按键的所有权/截止。
+        self._vertical_sequence = 0
+        self._vertical_records = {}
+        self._vertical_current = None
+        self._vertical_active_guard = None
+        # 仅路线升降使用：辅助键正常松开后，W 仍归原 token 守卫，直到后置确认。
+        self._vertical_tail = None
+        self._vertical_pause_wall = None
+        self._vertical_interaction = None
+        self._vertical_pair_count = None
         self._interrupt_reason = None
         self.last_pulse = None
         self._verified_at = time.monotonic()
@@ -189,6 +252,7 @@ class FlightController:
         self._direction_sampled = None
         self._direction_epoch = 0
         self._direction_pending = []
+        self._forward_hold_limit = None  # 只约束当前已持 W 的方向代次，不另派发输入。
         # 仅显式授权启用；高水位不随 receipt 淘汰清除，旧 ID 永不复活。
         self._forward_opt_in = False
         self._forward_sequence = 0
@@ -198,16 +262,332 @@ class FlightController:
         self._pulse_running = False
         self._yaw_io_lock = threading.Lock()
 
+    def _vertical_key(self, direction):
+        key, opposite = ((self.ascend_key, self.descend_key) if direction == 'ascend'
+                         else (self.descend_key, self.ascend_key))
+        if not isinstance(key, str) or (not key.strip() and key != ' '):
+            return None
+        # space 同时是默认起飞/上升键；只在已确认持续 W 的飞行守卫下允许
+        # 这一标准复用。任何其它自定义起飞冲突均保守拒绝。
+        identity = _key_identity(key)
+        if identity not in ('space', 'ctrl') and not (
+                len(identity) == 1 and identity.isascii() and identity.isalnum()):
+            return None  # 实验首版不借用系统键、组合键或适配器不通用的键。
+        blocked = {_key_identity(other) for other in (
+            'w', 'a', 's', 'd', self.forward_key, self.sprint_key, self.dismount_key, opposite)}
+        if (_key_identity(self.takeoff_key) == identity
+                and not (direction == 'ascend' and identity == DEFAULT_TAKEOFF_KEY)):
+            return None
+        return key if identity not in blocked else None
+
+    def _pure_forward_locked(self):
+        return (self._direction_mode and self._direction == 'W'
+                and self._physical_direction_locked() == 'W'
+                and (not self._forward_opt_in or self._forward_deadline is not None))
+
+    def _vertical_receipt_locked(self, token):
+        record = self._vertical_records.get(token)
+        if record is None:
+            return None
+        sampled = time.monotonic()
+        tail = record['released_at'] if record['release_confirmed'] else sampled
+        start, deadline = record['pressed_at'], record['deadline']
+        dispatched = record['dispatch_finished_at']
+        return VerticalHoldReceipt(
+            **record, sampled_at=sampled,
+            vertical_owned=(token == self._vertical_current and record['key'] in self._held_keys),
+            held_seconds=max(0., tail - start) if start is not None else 0.,
+            late_seconds=max(0., tail - deadline) if deadline is not None else 0.,
+            dispatch_late_seconds=(max(0., dispatched - record['admission_deadline'])
+                                   if dispatched is not None else 0.))
+
+    def start_vertical_hold(self, direction, duration, *, action_token, screen_guard,
+                            admission_deadline=None, active_guard=None, guard_after_release=False):
+        """在当前纯 W epoch 预约辅助键，不等待持键结束，也不续 W 心跳。
+
+        action_token 必须为本控制器递增正整数；登记过的 token 不可重放、
+        续期或夺取新动作。过长、冲突等未登记请求返回 None；已登记返回
+        冻结回执，调用方可用同 token 读取最终 down/up。准入截止用调用方
+        的绝对 monotonic 决策墙（省略则登记+3s）；守卫在状态锁外检查，
+        不是新截图线程。active_guard 若提供，须为线程安全、快速的缓存
+        谓词，严禁截图或其它 I/O；watchdog 在状态锁外检查，失效即取消
+        并只松键。没有 active_guard 时仍受原 W 心跳、安全门与辅助截止约束。
+        只有明确确认的 down 才建立持键截止，且绝不改写。
+        键盘 I/O 仍串行，慢调用/线程调度不能保证硬实时：跨准入墙的 down
+        回来后立即清理，不开放持键窗口；回执保留实际派发与释放边缘。
+        """
+        try:
+            if (direction not in ('ascend', 'descend') or type(action_token) is not int
+                    or action_token <= 0 or not callable(screen_guard)
+                    or (active_guard is not None and not callable(active_guard))
+                    or (guard_after_release and active_guard is None)
+                    or type(duration) not in (int, float) or not math.isfinite(duration)
+                    or not 0 < duration <= self.MAX_ROUTE_VERTICAL_HOLD_SECONDS
+                    or (duration > self.MAX_VERTICAL_HOLD_SECONDS
+                        and (active_guard is None or admission_deadline is None))
+                    or (admission_deadline is not None and (type(admission_deadline) not in (int, float)
+                        or not math.isfinite(admission_deadline)))):
+                return None
+        except (OverflowError, TypeError, ValueError):
+            return None
+        with self._lock:
+            key = self._vertical_key(direction)
+            if (key is None or not self._verify_locked()
+                    or self._vertical_current is not None or self._vertical_tail is not None
+                    or action_token <= self._vertical_sequence
+                    or self._forward_hold_limit is not None
+                    or self._sprint_deadline is not None or self._sprint_owned_key is not None
+                    or self._hold_running or self._hold_owned_key is not None or self._pulse_running
+                    or self._pulse_deadline is not None or self._release_deadline is not None
+                    or not self._pure_forward_locked()):
+                return None
+            now = time.monotonic()
+            if admission_deadline is None:
+                admission_deadline = now + self.MAX_VERTICAL_HOLD_SECONDS
+            elif admission_deadline <= now:
+                return None
+            self._vertical_sequence = self._vertical_current = action_token
+            if len(self._vertical_records) >= 64:
+                del self._vertical_records[next(iter(self._vertical_records))]
+            record = dict(action_token=action_token, direction_epoch=self._direction_epoch,
+                          direction=direction, key=key, requested_seconds=float(duration),
+                          registered_at=now, admission_deadline=float(admission_deadline),
+                          status='checking', reason=None, dispatch_started_at=None,
+                          dispatch_finished_at=None, pressed_at=None, deadline=None, ended_at=None,
+                                  release_attempted_at=None, release_acknowledged_at=None, released_at=None,
+                                  down_confirmed=False, release_confirmed=False,
+                                  post_guarded=guard_after_release, safety_reason=None)
+            self._vertical_records[action_token] = record
+            self._vertical_active_guard = active_guard
+        # 迟到的守卫（包括否定/异常）无权清理另一个已开始的动作。
+        guard_error = None
+        try:
+            accepted = bool(screen_guard())
+        except Exception as exc:
+            guard_error = f'屏幕门控异常：{type(exc).__name__}: {exc}'[:400]
+            accepted = False
+        with self._lock:
+            if self._vertical_current != action_token or not self._verify_locked():
+                return self._vertical_receipt_locked(action_token)
+            if self._vertical_current == action_token:
+                if not accepted:
+                    self._vertical_fail_locked('screen_guard_denied', guard_error or
+                                               '屏幕门控拒绝（画面未知/加载中/探测过旧）')
+                else:
+                    self._dispatch_vertical_locked(record)
+            return self._vertical_receipt_locked(action_token)
+
+    @staticmethod
+    def _vertical_adapter_count(interaction, key):
+        # 内置适配器的 up 会在无配对记录时幂等返回 True。只有在配对数确实
+        # 减少时才将该 True 解释为发送了 up；通用/fake bool 适配器无账本时
+        # 以其公开派发契约为准。调用方已持适配器的输入锁（若有）。
+        counts = getattr(interaction, '_pressed_keys', None)
+        identity = getattr(interaction, '_key_identity', None)
+        if isinstance(counts, dict) and callable(identity):
+            return counts.get(identity(key), 0)
+        return None
+
+    def _dispatch_vertical_locked(self, record):
+        key = record['key']
+        interaction = None
+        try:
+            interaction = self.task.executor.interaction
+            with getattr(interaction, '_input_lock', None) or nullcontext():
+                # 适配器锁也可能排队；在锁拿到之后才做最终检查，不能补发过时动作。
+                if (not self._verify_locked() or self._vertical_current != record['action_token']):
+                    return
+                # active_guard 只允许读守卫缓存，不得取输入锁、截图或做 I/O。
+                # 拿到适配器锁后再读一次，避免排队期间失鲜仍发送。
+                guard = self._vertical_active_guard
+                if guard is not None:
+                    try:
+                        fresh = guard() is True
+                    except Exception:
+                        fresh = False
+                    if not fresh:
+                        self._vertical_fail_locked('active_guard_denied', '升降辅助键派发前飞行守卫已失效')
+                        return
+                count = self._vertical_adapter_count(interaction, key)
+                if count:
+                    self._end_vertical_locked('key_owned_elsewhere')
+                    return
+                dispatch_at = time.monotonic()
+                if dispatch_at >= record['admission_deadline']:
+                    self._end_vertical_locked('admission_expired')
+                    return
+                record['dispatch_started_at'] = dispatch_at
+                self._vertical_interaction = interaction
+                self._held_keys.add(key)  # 即使适配器抛异常也保留清理所有权。
+                self._released_at.pop(key, None)
+                try:
+                    confirmed = interaction.send_key_down(key, activate=False) is True
+                finally:
+                    record['dispatch_finished_at'] = time.monotonic()
+                if confirmed:
+                    stamp = record['dispatch_finished_at']
+                    record.update(down_confirmed=True, pressed_at=stamp,
+                                  deadline=stamp + record['requested_seconds'], status='active')
+                    self._pressed_at[key] = stamp
+                    self._vertical_pair_count = self._vertical_adapter_count(interaction, key)
+                else:
+                    self._vertical_fail_locked('dispatch_unconfirmed', '升降辅助键按下未确认')
+                    return
+        except Exception:
+            self._vertical_fail_locked('dispatch_unconfirmed', '升降辅助键派发异常')
+            return
+        # down 可能在调用返回前就生效；原准入墙跨过后立即清理而非等待 duration。
+        if record['dispatch_finished_at'] >= record['admission_deadline']:
+            self._finish_vertical_locked('dispatch_late')
+        self._verify_locked()
+
+    def _end_vertical_locked(self, reason):
+        if self._vertical_current is None:
+            return
+        record = self._vertical_records[self._vertical_current]
+        if record['ended_at'] is None:
+            record.update(status='ended', ended_at=time.monotonic(), reason=reason)
+        self._vertical_active_guard = None
+        if record['key'] not in self._held_keys:
+            self._vertical_current = None
+
+    def _vertical_fail_locked(self, reason, detail):
+        self._end_vertical_locked(reason)
+        self._interrupt_reason = self._interrupt_reason or detail
+        self._cancel.set()
+        self.release_all()
+
+    def _finish_vertical_locked(self, reason):
+        token = self._vertical_current
+        if self._vertical_pause_wall is not None and reason != 'deadline_expired' and token is not None:
+            self._fail_vertical_owner_locked(token, 'hold_not_owned')
+            return False
+        if token is not None and reason == 'deadline_expired' and self._vertical_records[token]['post_guarded']:
+            self._vertical_tail = (token, self._direction_epoch, self._vertical_active_guard, self._vertical_interaction)
+        self._end_vertical_locked(reason)
+        if self._vertical_current is None:
+            return True
+        record = self._vertical_records[token]
+        try:
+            self._up(record['key'])
+        except Exception:
+            # _up 保留未确认的 owner；统一由下方 fail-closed 再清理一次。
+            pass
+        if not record['release_confirmed']:
+            self._vertical_fail_locked('release_unconfirmed', '升降辅助键松开未确认')
+            return False
+        return True
+
+    def _expire_vertical_locked(self):
+        if self._vertical_current is None:
+            return
+        record = self._vertical_records[self._vertical_current]
+        if not self._pure_forward_locked() or record['direction_epoch'] != self._direction_epoch:
+            self._finish_vertical_locked('direction_changed')
+        elif record['pressed_at'] is None and time.monotonic() >= record['admission_deadline']:
+            self._finish_vertical_locked('admission_expired')
+        elif record['deadline'] is not None and time.monotonic() >= record['deadline']:
+            self._finish_vertical_locked('deadline_expired')
+
+    def _vertical_pair_locked(self, token, epoch):
+        if (self._vertical_current != token or self._direction_epoch != epoch or not self._pure_forward_locked()
+                or self._vertical_interaction is not self.task.executor.interaction):
+            return False
+        record = self._vertical_records[token]
+        io = self._vertical_interaction
+        return (record['status'] == 'active' and record['down_confirmed'] and self._vertical_pair_count == 1
+                and self._held_keys == {self.forward_key, record['key']}
+                and self._vertical_adapter_count(io, self.forward_key) == self._vertical_adapter_count(io, record['key']) == 1)
+
+    def vertical_arrow_pause(self, token, epoch, deadline, *, recover=False):
+        """只在原配对上的固定墙前安装/解除等待，不派发、不刷新心跳；迟到或别的代次不能解除。"""
+        with self._lock:
+            io = self.task.executor.interaction
+            with getattr(io, '_input_lock', None) or nullcontext():
+                if (not self._verify_locked() or not self._vertical_pair_locked(token, epoch)
+                        or not self._vertical_records[token]['post_guarded']):
+                    return False
+                if recover:
+                    if self._vertical_pause_wall is None:
+                        return False
+                    self._vertical_pause_wall = None
+                else:
+                    if self._vertical_pause_wall is not None or not math.isfinite(deadline):
+                        return False
+                    wall = min(deadline, self._vertical_records[token]['deadline'])
+                    if time.monotonic() >= wall:
+                        return False
+                    self._vertical_pause_wall = wall
+                return True
+
+    def finish_vertical_confirmation(self, token, epoch):
+        """后置确认只移交同代 W；动作截止、失权或守卫否决均不可逆。"""
+        with self._lock:
+            tail = self._vertical_tail
+            if tail is None or tail[:2] != (token, epoch) or not self._verify_locked():
+                return False
+        # 与 watchdog 相同：守卫读取可与停止/换代交错，不持输入状态锁。
+        if not self._check_vertical_active_guard(token, epoch, tail[2]):
+            return False
+        with self._lock:
+            if (self._vertical_tail is not tail or not self._verify_locked()
+                    or self._vertical_pause_wall is not None):
+                return False
+            self._vertical_tail = None
+            return True
+
+    def _fail_vertical_owner_locked(self, token, reason):
+        self._vertical_records[token]['safety_reason'] = reason
+        self._vertical_fail_locked(reason, reason)
+
+    def _verify_vertical_wait_locked(self):
+        tail = self._vertical_tail
+        wall = self._vertical_pause_wall
+        if tail is None and wall is None:
+            return
+        token = tail[0] if tail else self._vertical_current
+        if token is None:
+            return
+        record = self._vertical_records[token]
+        if wall is not None and time.monotonic() >= wall:
+            self._fail_vertical_owner_locked(token, 'arrow_pause_deadline')
+        elif wall is not None and not self._vertical_pair_locked(token, record['direction_epoch']):
+            self._fail_vertical_owner_locked(token, 'hold_not_owned')
+        elif tail is not None:
+            if (tail[1] != self._direction_epoch or not self._pure_forward_locked()
+                    or tail[3] is not self.task.executor.interaction
+                    or self._vertical_adapter_count(tail[3], self.forward_key) not in (None, 1)):
+                self._fail_vertical_owner_locked(token, 'hold_not_owned')
+            elif time.monotonic() >= record['deadline'] + self.VERTICAL_POST_SECONDS:
+                self._fail_vertical_owner_locked(token, 'no_post_release_frame')
+
+    def vertical_hold_snapshot(self, action_token=None):
+        """读取冻结回执；不续期、不续心跳，未登记/淘汰返回 None。"""
+        if action_token is not None and type(action_token) is not int:
+            return None
+        with self._lock:
+            self._verify_locked()
+            token = self._vertical_sequence if action_token is None else action_token
+            return self._vertical_receipt_locked(token)
+
+    def stop_vertical_hold(self, action_token, *, reason='stopped'):
+        """只停止指定 token；完成后幂等读取释放结果，不松 W、不续心跳。"""
+        if type(action_token) is not int:
+            return False
+        with self._lock:
+            record = self._vertical_records.get(action_token)
+            if record is None:
+                return False
+            if self._vertical_current == action_token:
+                self._verify_locked()
+                if (self._vertical_current == action_token
+                        and not self._finish_vertical_locked(reason)):
+                    return False
+            return record['dispatch_started_at'] is None or record['release_confirmed']
+
     def _sprint_key_valid(self):
-        # 与输入适配层一致地忽略大小写，并保守合并左右修饰键别名。
-        def identity(key):
-            key = str(key).lower()
-            return {'lshift': 'shift', 'rshift': 'shift', 'shift_l': 'shift', 'shift_r': 'shift',
-                    'lctrl': 'ctrl', 'rctrl': 'ctrl', 'ctrl_l': 'ctrl', 'ctrl_r': 'ctrl',
-                    'lalt': 'alt', 'ralt': 'alt', 'alt_l': 'alt', 'alt_r': 'alt',
-                    'escape': 'esc', ' ': 'space'}.get(key, key)
         return (isinstance(self.sprint_key, str) and bool(self.sprint_key.strip())
-                and identity(self.sprint_key) not in {identity(key) for key in (
+                and _key_identity(self.sprint_key) not in {_key_identity(key) for key in (
                     *'wasd', self.forward_key, self.ascend_key, self.descend_key,
                     self.takeoff_key, self.dismount_key)})
 
@@ -234,7 +614,8 @@ class FlightController:
                 self.release_all()
             raise ValueError('冲刺需要有限绝对截止、非负冷却、独立键位和屏幕门控')
         with self._lock:
-            if self._hold_running or not self._verify_locked() or self._sprint_deadline is not None:
+            if (self._hold_running or not self._verify_locked() or self._vertical_current is not None
+                    or self._forward_hold_limit is not None or self._sprint_deadline is not None):
                 return False
             now = time.monotonic()
             cd = max(float(cd), self.sprint_cooldown)
@@ -403,7 +784,8 @@ class FlightController:
                 if (not self._forward_valid_locked(authorization_id)
                         or not self._verify_locked(refresh=True)):
                     return False
-                for held in sorted(self._held_keys.difference((self.forward_key, self._sprint_owned_key))):
+                for held in sorted(self._held_keys.difference(
+                        (self.forward_key, self._sprint_owned_key, self._vertical_owned_key))):
                     self._up(held)
                 self._direction_mode = True
                 if not self._down(self.forward_key):
@@ -443,6 +825,44 @@ class FlightController:
                 forward_owned=self.forward_key in self._held_keys,
                 late_seconds=late)
 
+    def limit_forward_hold_until(self, deadline):
+        """只为当前纯 W 安装绝对 monotonic 松键墙，不续心跳或发新键。"""
+        if type(deadline) not in (int, float) or not math.isfinite(deadline):
+            return False
+        with self._lock:
+            if (not self._verify_locked() or self._forward_opt_in or self._vertical_current is not None
+                    or self._sprint_deadline is not None or not self._pure_forward_locked()):
+                return False
+            previous = self._forward_hold_limit
+            self._forward_hold_limit = (self._direction_epoch,
+                min(previous[1], deadline) if previous is not None else float(deadline))
+            self._expire_forward_hold_limit_locked()
+            return self._forward_hold_limit is not None
+
+    def clear_forward_hold_limit(self):
+        """供交回新鲜原生定位时解除；截止已到或方向已变不能挽回。"""
+        with self._lock:
+            if not self._verify_locked() or self._forward_hold_limit is None:
+                return False
+            self._forward_hold_limit = None
+            return True
+
+    def _expire_forward_hold_limit_locked(self):
+        limit = self._forward_hold_limit
+        if limit is None:
+            return
+        epoch, deadline = limit
+        if epoch != self._direction_epoch or not self._pure_forward_locked():
+            self._forward_hold_limit = None
+        elif time.monotonic() >= deadline:
+            self._forward_hold_limit = None
+            try:
+                self._up(self.forward_key)
+            except Exception:
+                self._interrupt_reason = self._interrupt_reason or '短时续航截止松键未确认'
+                self._cancel.set()
+                self.release_all()
+
     def _allowed(self):
         return not self._cancel.is_set() and game_input_allowed(self.task)
 
@@ -456,12 +876,18 @@ class FlightController:
         elif self._held_keys and now - self._verified_at > self.HEARTBEAT_SECONDS:
             reason = "看门狗心跳超时"
         if reason:
+            token = self._vertical_current or (self._vertical_tail and self._vertical_tail[0])
+            if token:
+                self._vertical_records[token]['safety_reason'] = ('heartbeat_deadline' if reason == '看门狗心跳超时' else 'input_guard')
             self._interrupt_reason = self._interrupt_reason or reason
             self._cancel.set()
             self.release_all()
             return False
         # 心跳/取消先判定，不能用到期松键掩盖已经发生的安全门控失败。
         self._expire_hold_locked()
+        self._expire_vertical_locked()
+        self._verify_vertical_wait_locked()
+        self._expire_forward_hold_limit_locked()
         if self._cancel.is_set():
             return False
         if refresh:
@@ -478,12 +904,38 @@ class FlightController:
         with self._lock:
             return self._interrupt_reason
 
+    def _check_vertical_active_guard(self, token, epoch, guard):
+        # 只读已发布缓存；不持状态锁、更不能在这里截屏。旧结果不能影响新 owner。
+        failure = '升降辅助键飞行守卫已过期或拒绝'
+        try:
+            if guard() is True:
+                return True
+        except Exception as exc:
+            failure = f'升降辅助键飞行守卫异常：{type(exc).__name__}: {exc}'[:400]
+        with self._lock:
+            if (self._direction_epoch == epoch and ((self._vertical_current == token and self._vertical_active_guard is guard)
+                    or (self._vertical_tail is not None and self._vertical_tail[:3] == (token, epoch, guard)))):
+                self._vertical_records[token]['safety_reason'] = 'active_guard_denied'
+                self._vertical_fail_locked('active_guard_denied', failure)
+                return False
+        return True
+
     def _watch_input(self):
         # 计划释放裕度（planned release margin）+ 派发偏差：看门狗的独立提前
         # 松键必须早于硬墙，否则与 finally 的正常释放竞争并抢先锁定误判。
         # 硬墙判定带 50ms 宽容差：释放包络恰好在墙上（调度抖动）不属于超时，
         # 只有明确越墙才取消控制器——取消是永久的，误取消会杀掉后续所有脉冲。
         while not self._done.wait(0.01):
+            guard = None
+            with self._lock:
+                # 先查活动缓存，避免同一轮既发现过期又误报正常截止。
+                if self._vertical_active_guard is not None and self._vertical_owned_key is not None:
+                    guard = self._vertical_active_guard
+                    token, epoch = self._vertical_current, self._direction_epoch
+                elif self._vertical_tail is not None:
+                    token, epoch, guard, _ = self._vertical_tail
+            if guard is not None and not self._check_vertical_active_guard(token, epoch, guard):
+                return
             with self._lock:
                 if not self._verify_locked():
                     return
@@ -613,9 +1065,59 @@ class FlightController:
                     return False
             return True
 
+    @property
+    def _vertical_owned_key(self):
+        if self._vertical_current is not None:
+            record = self._vertical_records[self._vertical_current]
+            if record['dispatch_started_at'] is not None:
+                return record['key']
+        return None
+
+    def _up_vertical_locked(self, key):
+        record = self._vertical_records[self._vertical_current]
+        self._end_vertical_locked(self._interrupt_reason or 'stopped')
+        # 永远在实际 down 所用的适配器上配对，即使任务已换了输入对象。
+        interaction = self._vertical_interaction
+        try:
+            with getattr(interaction, '_input_lock', None) or nullcontext():
+                before = self._vertical_adapter_count(interaction, key)
+                record['release_attempted_at'] = time.monotonic()
+                if interaction.send_key_up(key) is not True:
+                    raise RuntimeError('升降辅助键松开未确认')
+                stamp = time.monotonic()
+                record['release_acknowledged_at'] = stamp
+                after = self._vertical_adapter_count(interaction, key)
+                paired = (before is None and self._vertical_pair_count is None
+                          or before == self._vertical_pair_count == 1 and after == 0)
+                if record['down_confirmed'] and paired:
+                    record.update(release_confirmed=True, released_at=stamp)
+                    self._released_at[key] = stamp
+                elif before is not None and (after != 0 or (not record['down_confirmed'] and before != 1)):
+                    # 配对仍在，或 down 不确定且无可清理的配对；保留可能残键。
+                    raise RuntimeError('升降辅助键残键未确认')
+                elif record['down_confirmed']:
+                    # 外部停/暂停可能已释放；没有事件时刻，不能伪造确认。
+                    record['reason'] = 'release_unconfirmed'
+                    self._interrupt_reason = self._interrupt_reason or '升降辅助键松开未确认'
+                    self._cancel.set()
+        except Exception:
+            if record['down_confirmed']:
+                record['reason'] = 'release_unconfirmed'
+            raise
+        self._held_keys.remove(key)
+        self._vertical_current = self._vertical_interaction = self._vertical_pair_count = None
+
     def _up(self, key):
         with self._lock:
+            if key == self._vertical_owned_key and key in self._held_keys:
+                self._up_vertical_locked(key)
+                return
             if key == self.forward_key:
+                if self._vertical_current is not None:
+                    # release_all 已为两键标记终止，随后逐键各自清理。
+                    record = self._vertical_records[self._vertical_current]
+                    if record['ended_at'] is None:
+                        self._finish_vertical_locked(self._interrupt_reason or 'forward_stopped')
                 self._finish_forward_locked('stopped')
                 if self._sprint_deadline is not None:
                     self.stop_sprint(self._interrupt_reason or 'forward_stopped')
@@ -658,6 +1160,8 @@ class FlightController:
         # 只忽略本接口实际派发并仍拥有的辅助键，失败释放的尾账也不能丢。
         if self._sprint_owned_key in keys and self._sprint_record['pressed_at'] is not None:
             keys = keys.difference((self._sprint_owned_key,))
+        if self._vertical_owned_key in keys:
+            keys = keys.difference((self._vertical_owned_key,))
         for direction in self.DIRECTIONS:
             if frozenset(self._direction_keys(direction)) == keys:
                 return direction
@@ -683,12 +1187,41 @@ class FlightController:
         direction = self._physical_direction_locked()
         if direction == self._direction:
             return
+        self._forward_hold_limit = None
         previous = self._direction or self._direction_previous
         self._queue_direction_locked(now, ended=True)
         self._direction = direction
         self._direction_previous = previous
         self._direction_started = self._direction_sampled = now if direction else None
         self._direction_epoch += 1
+
+    def repress_owned_forward(self, *, guard, deadline):
+        """仅对已配对的纯 W 作一次 up/down；不续原心跳，排队/松键后失权均不补按。"""
+        with self._lock:
+            if (not callable(guard) or not math.isfinite(deadline) or not self._verify_locked()
+                    or not self._pure_forward_locked() or self._held_keys != {self.forward_key}
+                    or self._forward_opt_in or self._forward_hold_limit is not None
+                    or self._hold_running or self._pulse_running or self._vertical_current is not None
+                    or self._sprint_owned_key is not None):
+                return False
+            interaction = self.task.executor.interaction
+            original_wall = self._verified_at + self.HEARTBEAT_SECONDS
+            key = self.forward_key
+            with getattr(interaction, '_input_lock', None) or nullcontext():
+                def admitted():
+                    return (time.monotonic() < min(deadline, original_wall) and self._verify_locked()
+                            and interaction is self.task.executor.interaction and guard() is True)
+                if (not admitted() or not self._pure_forward_locked()
+                        or self._vertical_adapter_count(interaction, key) != 1):
+                    return False
+                self._up(key)
+                if (not admitted() or self._held_keys or self._vertical_adapter_count(interaction, key) != 0):
+                    return False
+                if (self._down(key) and admitted() and self._pure_forward_locked()
+                        and self._vertical_adapter_count(interaction, key) == 1):
+                    return True
+                self.release_all()
+                return False
 
     def refresh_direction(self, *, screen_guard):
         """Renew only after a caller-owned fresh world/flight check.
@@ -699,12 +1232,12 @@ class FlightController:
         if not callable(screen_guard):
             raise ValueError("连续移动需要屏幕门控")
         with self._lock:
-            if self._hold_running or not self._verify_locked():
+            if self._hold_running or self._vertical_pause_wall is not None or not self._verify_locked():
                 return False
         if not self._check_screen_guard(screen_guard):
             return False
         with self._lock:
-            return not self._hold_running and self._verify_locked(refresh=True)
+            return not self._hold_running and self._vertical_pause_wall is None and self._verify_locked(refresh=True)
 
     def start_direction(self, key, *, screen_guard):
         """Hold one of eight fixed-camera axes; preserve common physical keys."""
@@ -713,8 +1246,12 @@ class FlightController:
         with self._lock:
             if self._hold_running:
                 return False
-            if key != 'W' and (self._sprint_deadline is not None or self._sprint_owned_key is not None):
-                if not self.stop_sprint('direction_changed'):
+            if key != 'W':
+                if (self._vertical_current is not None
+                        and not self._finish_vertical_locked('direction_changed')):
+                    return False
+                if ((self._sprint_deadline is not None or self._sprint_owned_key is not None)
+                        and not self.stop_sprint('direction_changed')):
                     return False
             if self._forward_opt_in:
                 if 'W' in key:
@@ -734,8 +1271,13 @@ class FlightController:
                 self._direction_previous = None
                 self._direction_mode = True
             try:
+                # 守卫等待期间可能另有升降预约；新方向必须先结束它。
+                if (key != 'W' and self._vertical_current is not None
+                        and not self._finish_vertical_locked('direction_changed')):
+                    return False
                 # All obsolete/conflicting keys are up before any new key-down.
-                for held in sorted(self._held_keys.difference((*requested, self._sprint_owned_key))):
+                for held in sorted(self._held_keys.difference(
+                        (*requested, self._sprint_owned_key, self._vertical_owned_key))):
                     self._up(held)
                 for wanted in requested:
                     if wanted not in self._held_keys and not self._down(wanted):
@@ -1060,6 +1602,7 @@ class FlightController:
         with self._lock:
             if (self._hold_running or self._hold_owned_key is not None
                     or self._direction_mode or self._forward_current is not None
+                    or self._vertical_current is not None
                     or self._sprint_deadline is not None or self._sprint_owned_key is not None
                     or self._pulse_running or self._pulse_deadline is not None
                     or self._release_deadline is not None
@@ -1156,7 +1699,8 @@ class FlightController:
         requested_at = time.monotonic()
         with self._lock:
             self._expire_forward_locked()
-            if self._hold_running or self._forward_current is not None or self._pulse_running:
+            if (self._hold_running or self._forward_current is not None or self._pulse_running
+                    or self._vertical_current is not None):
                 return None
             self._pulse_running = True
         try:
@@ -1370,17 +1914,22 @@ class FlightController:
 
     def release_all(self):
         with self._lock:
+            self._vertical_tail = self._vertical_pause_wall = None
+            self._forward_hold_limit = None
             if self._hold_running or self._hold_owned_key is not None:
                 self._hold_record['reason'] = (self._interrupt_reason
                     or ('cancelled' if self._cancel.is_set() else self._hold_record['reason'] or 'released_all'))
                 self._hold_deadline = None
                 if self._hold_owned_key not in self._held_keys:
                     self._hold_owned_key = None
+            self._end_vertical_locked(self._interrupt_reason or
+                                      ('cancelled' if self._cancel.is_set() else 'released_all'))
             self._finish_forward_locked('stopped')
             if self._sprint_deadline is not None:
                 self._sprint_record['expired_reason'] = self._interrupt_reason or 'released_all'
                 self._sprint_deadline = None
-            for key in tuple(sorted(self._held_keys)):
+            vertical_key = self._vertical_owned_key
+            for key in sorted(self._held_keys, key=lambda key: (key != vertical_key, key)):
                 try:
                     self._up(key)
                 except Exception:

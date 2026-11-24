@@ -85,7 +85,7 @@ class ScreenCapture:
     """默认直读客户区BitBlt；显式auto保留WGC及GDI回退策略。"""
 
     def __init__(self, hwnd: int | None = None, *, backend: str | None = None,
-                 wgc_factory=None, geometry_reader=None):
+                 wgc_factory=None, geometry_reader=None, target_guard=None):
         requested = normalize_capture_backend(
             backend if backend is not None else os.environ.get("SKIBO_CAPTURE_BACKEND", "bitblt"))
         self.requested_backend = requested
@@ -99,6 +99,7 @@ class ScreenCapture:
         self._last_hwnd = 0
         self._wgc_disabled_hwnd = 0
         self.hwnd = hwnd or 0
+        self._target_guard = target_guard
         self._last_frame: np.ndarray | None = None
         self._last_timestamp: float = 0.0
         self._frames = FrameRegistry()
@@ -111,6 +112,8 @@ class ScreenCapture:
         return self._frames.timestamp_for_frame(frame)
 
     def ensure_hwnd(self) -> int:
+        if self._target_guard is not None:
+            return self.hwnd if self._target_guard(self.hwnd) else 0
         if self.hwnd and win32gui.IsWindow(self.hwnd):
             return self.hwnd
         self.hwnd = find_game_hwnd() or 0

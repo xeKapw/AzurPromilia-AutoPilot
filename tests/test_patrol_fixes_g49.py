@@ -241,7 +241,7 @@ class TakeoffAltitudeTests(unittest.TestCase):
         flight = SimpleNamespace(takeoff=Mock(return_value=True), ascend=Mock(return_value=True),
                                  hold=Mock(return_value=True), release_all=Mock(),
                                  ascend_key='space', descend_key='ctrl')
-        return SimpleNamespace(_flight=flight, config={}, _patrol_world_guard=None,
+        return SimpleNamespace(_flight=flight, config={}, _first_report={}, _patrol_world_guard=None,
                                _patrol_flight_state=lambda stage: stage == 'after_takeoff')
 
     def test_route_takeoff_does_not_climb_and_station_plan_keeps_seven_seconds(self):

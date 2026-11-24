@@ -30,6 +30,8 @@ class ViewerContracts(unittest.TestCase):
             self.write(f'assets/map/{mid}.json', {'name': name, 'world_size': [4096, 4096],
                        'boundary': [[-2000, -2000], [2000, -2000], [2000, 2000], [-2000, 2000]]})
         self.write('configs/SpecialKiboScanTask.json', {'米↔单位换算': 1})
+        # 合成地图不应载入开发机上的发行基线。
+        self.enterContext(patch('skibo.desktop.resource_root', return_value=self.root / 'mock_resources'))
         self.viewer = ViewerData(root=self.root)
 
     def write(self, path, value):
@@ -72,6 +74,137 @@ class ViewerContracts(unittest.TestCase):
         self.assertEqual(third['geometry_source'], 'report_snapshot')
         self.assertEqual(third['run_route_id'], '201')
         self.assertEqual(third['runs'][0]['route_summary'], '航线 201, 202')
+
+    def test_recorded_playback_projects_only_matching_route_and_confirmed_actions(self):
+        rid = 'custom-renamed'
+        plan = dict(source='native_sift', prior_m_s=8, planning_m_s=13, last_sift_m_s=11,
+                    windows=2, captured_at=12345, veto=None, raw_path='private')
+        auto = dict(route_id=rid, recorded_planning=plan,
+                    altitude_resume_failure={'stage': 'waiting_fresh_arrow', 'samples': ['private']})
+        path = self.report(planned_routes=[dict(route(rid), follow_mode='recorded_path'), route('ordinary')],
+            autopilot_routes=[auto], autopilot={'route_id': 'ordinary'}, altitude_actions=[
+                dict(route_id=rid, actual_mode='smooth'),
+                dict(route_id=rid, actual_mode='stopped', fallback_reason='no_stopping_room'),
+                dict(route_id=rid, actual_mode='stopped', mode_reason='航点指定停车升降'),
+                dict(route_id=rid, actual_mode=None, mode='stopped', status='fallback'),
+                dict(route_id='ordinary', actual_mode='stopped'), dict(actual_mode='stopped')])
+        before = path.read_bytes()
+        recorded, ordinary = self.viewer.state('felis', 'run')['planned_routes']
+        self.assertEqual(recorded['recorded_playback'], dict(prior_m_s=8, planning_m_s=13, observed_m_s=11,
+            source='native_sift', speed_note=None, counts={'stopped': 2, 'smooth': 1},
+            stop_reason='下一航段未留出足够安全停车距离', arrow_wait=True, w_overlap=None))
+        self.assertNotIn('recorded_playback', ordinary)
+        self.assertEqual(before, path.read_bytes())
+
+    def test_active_altitude_interruption_is_not_a_stationary_fallback(self):
+        from src.map.altitude_diagnostics import ALTITUDE_INTERRUPTION_REASONS
+        rid, other = 'rec-123456789abc-all', 'rec-123456789abc-2'
+        code = 'arrow_pause_deadline'
+        text = ALTITUDE_INTERRUPTION_REASONS[code]
+        action = dict(route_id=rid, actual_mode='smooth', status='interrupted', waypoint_index=4,
+                      interruption_reason=code)
+        self.report(planned_routes=[route(rid), route(other)], altitude_actions=[action,
+            dict(action, waypoint_index=5, actual_mode=None, status='not_dispatched'),
+            dict(action, route_id=other, waypoint_index=1, interruption_reason='unknown-code')])
+        first, second = [r['recorded_playback'] for r in self.viewer.state('felis')['planned_routes']]
+        self.assertEqual(first['interruption'], dict(waypoint=5, reason=text))
+        self.assertIsNone(first['stop_reason'])
+        self.assertEqual(second['interruption'], dict(waypoint=2, reason='该记录未区分具体中断原因'))
+
+    def test_dispatch_diagnostic_preserves_v22_uncertainty_and_scope(self):
+        from viewer.data import annotate_recorded_playback
+        row = dict(route_id='one', mode='input_track_v1', reason='错过输入时刻，不追发', dispatched=376)
+        plans = [dict(route_id='one'), dict(route_id='two')]
+        report = dict(input_track_runs=[row]); annotate_recorded_playback(plans, report)
+        self.assertEqual(plans[0]['dispatch_summary'], dict(processed=376,reason=row['reason']))
+        self.assertNotIn('dispatch_summary',plans[1])
+        row['dispatch_diagnostics'] = {'first_failure':dict(seq=377,same_time_seq=2,kind='turn',state='not_sent',late_ms=51.1,raw='ignored')}
+        annotate_recorded_playback(plans, report)
+        self.assertEqual(plans[0]['dispatch_summary']['failure'],dict(seq=377,same_time_seq=2,kind='turn',state='not_sent',late_ms=51.1))
+        row['dispatch_diagnostics']['first_failure']['seq'] = False
+        annotate_recorded_playback(plans, report); self.assertNotIn('failure', plans[0]['dispatch_summary'])
+
+    def test_recorded_follow_history_uses_measured_progress_and_only_confirmed_releases(self):
+        rid = 'rec-123456789abc-all'
+        follow = dict(route_id=rid, mode='recorded_follow', status='rejected', reason='缺少实测定位',
+                      progress_m=27.25, release_error='Ctrl', brake_confirmed=1,
+                      vertical_actions=[dict(key='Space', released=True, held_seconds=.7),
+                                        dict(key='Ctrl', released=1, held_seconds=.8),
+                                        dict(key='Ctrl', seconds=2), dict(key='Ctrl', released=False),
+                                        dict(key='invalid', released=True)])
+        # 明确的运行来源约束回执归属，且原始报告不受投影修改。
+        path = self.report(status='ReplayDenied: 缺少实测定位', planned_routes=[route(rid), route('ordinary')],
+                           route_source=dict(kind='recorded_follow', route_ids=[rid]),
+                           current_route={'route_id': rid}, route_cursor=1, run_passed=[dict(x=0, y=0)],
+                           input_track_runs=[dict(follow, route_id='other', progress_m=999), follow])
+        before = path.read_bytes()
+        state = self.viewer.state('felis', 'run')
+        summary = state['recorded_follow']
+        self.assertEqual((summary['route_id'], summary['stop_reason'], summary['progress_m']),
+                         (rid, '缺少实测定位', 27.25))
+        self.assertEqual(summary['confirmed_releases'], [dict(key='Space', held_seconds=.7)])
+        self.assertEqual(summary['release_error'], 'Ctrl')
+        self.assertEqual(summary['raw'], follow)
+        self.assertEqual(state['status'], 'ReplayDenied: 缺少实测定位')
+        followed, ordinary = state['planned_routes']
+        self.assertEqual([wp['status'] for wp in followed['waypoints']], ['unconfirmed', 'unconfirmed'])
+        self.assertTrue(all('reached' not in wp for wp in followed['waypoints']))
+        self.assertEqual(followed['execution_status'], 'unconfirmed')
+        self.assertEqual([wp['status'] for wp in ordinary['waypoints']], ['unreached', 'unreached'])
+        self.assertEqual((state['total_unreached_waypoints'], state['total_unconfirmed_waypoints']), (2, 2))
+        self.assertEqual(before, path.read_bytes())
+
+    def test_recorded_follow_preflight_missing_geometry_and_explicit_waypoint_receipt(self):
+        rid = 'rec-123456789abc-all'
+        source = dict(kind='recorded_follow', route_ids=[rid])
+        self.report(route_source=source, status='stopped')
+        state = self.viewer.state('felis', 'run')
+        self.assertEqual(state['planned_routes'], [])
+        self.assertIsNone(state['recorded_follow']['progress_m'])
+        self.assertEqual(state['recorded_follow']['confirmed_releases'], [])
+        follow = dict(route_id=rid, mode='recorded_follow', status='complete', progress_m=0, brake_confirmed=True)
+        self.report(route_source=source, planned_routes=[route(rid)], input_track_runs=[follow],
+                    routes_completed=[dict(route_id=rid, status='complete', passed=[dict(point_id='a', kind='verified')])])
+        state = self.viewer.state('felis', 'run')
+        self.assertEqual(state['recorded_follow']['progress_m'], 0)
+        self.assertEqual(state['recorded_follow']['confirmed_releases'], [dict(key='S', held_seconds=None)])
+        self.assertEqual([wp['status'] for wp in state['planned_route']], ['reached', 'unconfirmed'])
+        self.assertEqual((state['total_reached_waypoints'], state['total_unreached_waypoints'],
+                          state['total_unconfirmed_waypoints']), (1, 0, 1))
+
+    def test_full_key_overlap_needs_a_completed_vertical_and_same_physical_w_epoch(self):
+        from viewer.data import _confirmed_w_overlap
+        w = dict(event='W_motion_receipt', clock='monotonic', epoch=6, pressed_at=21.,
+                 ended_at=26., released_at=26., release_confirmed=True)
+        receipt = dict(direction_epoch=6, direction='ascend', key='space', dispatch_started_at=22., pressed_at=22.01,
+                       requested_seconds=1., down_confirmed=True, released_at=23.02, release_confirmed=True)
+        action = dict(actual_mode='smooth', status='completed', hold_receipt=receipt)
+        lower = dict(receipt, direction='descend', key='ctrl', dispatch_started_at=24., pressed_at=24.01, released_at=25.02)
+        both = [action, dict(action, hold_receipt=lower)]
+        self.assertEqual(_confirmed_w_overlap(both, [w]), dict(ascend=1, descend=1, unproven=0))
+        for no_proof in (dict(epoch=4), dict(ended_at=22.5), dict(pressed_at=22.5), dict(clock='perf_counter'),
+                         dict(release_confirmed=False)):
+            self.assertEqual(_confirmed_w_overlap([action], [dict(w, **no_proof)])['unproven'],1)
+        self.assertEqual(_confirmed_w_overlap([dict(action,status='interrupted'),
+            dict(action,hold_receipt=dict(receipt,release_confirmed=False)),
+            dict(action,hold_receipt=dict(receipt,released_at=22.1))], [w])['unproven'],3)
+
+    def test_recorded_playback_distinguishes_estimate_old_observation_and_missing_evidence(self):
+        rid = 'rec-123456789abc-all'
+        for windows, stamp, observed in [(1, 0., 11), (0, 10, None), (True, 1, None), (1, None, None)]:
+            with self.subTest(windows=windows, stamp=stamp):
+                self.report(planned_routes=[route(rid)], autopilot={'route_id': rid, 'recorded_planning': dict(
+                    prior_m_s=False, planning_m_s=9, source='prior_or_vo', last_sift_m_s=11,
+                    windows=windows, captured_at=stamp, veto='arrow_or_guard')})
+                diag = self.viewer.state('felis')['planned_routes'][0]['recorded_playback']
+                self.assertEqual((diag['observed_m_s'], diag['prior_m_s'], diag['counts']), (observed, None, None))
+                self.assertEqual((diag['source'], diag['speed_note']), ('prior_or_vo', '箭头或飞行条件未确认'))
+                self.assertFalse(diag['arrow_wait'])  # 测速未获准不等于因箭头保护停车。
+        self.report(planned_routes=[route(rid)], autopilot={'route_id': 'other', 'recorded_planning': {'prior_m_s': 18}},
+                    altitude_actions=[dict(route_id=rid, actual_mode='stopped', mode_reason='航点指定停车升降')])
+        diag = self.viewer.state('felis')['planned_routes'][0]['recorded_playback']
+        self.assertTrue(all(diag[k] is None for k in ('prior_m_s', 'planning_m_s', 'observed_m_s', 'source')))
+        self.assertEqual(diag['stop_reason'], '航点指定停车升降')
 
     def test_metadata_only_fallback_is_current_not_historical(self):
         self.store(route('201', 700))

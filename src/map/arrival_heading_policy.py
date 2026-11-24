@@ -105,6 +105,9 @@ def resolve_arrival_heading(*, overrides, map_id: str, tp_xy,
         try:
             value = normalize_heading(probe())
         except Exception as exc:
+            from src.map.wasd_navigation import NavigationError
+            if isinstance(exc, (NavigationError, InterruptedError)):
+                raise
             continue
         if value is not None:
             return HeadingResolution(value, source, f"{source} 现场识别")

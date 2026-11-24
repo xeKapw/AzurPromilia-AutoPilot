@@ -79,7 +79,7 @@ class DesktopCloseGuard:
                 workers = (getattr(runner, 'thread', None), getattr(self.runtime, '_boot_thread', None))
                 # task.disable先清enabled，不能据此推断工作线程退出或输入释放已确认。
                 threads_alive = any(worker is not None and worker.is_alive() for worker in workers)
-                idle = not any(state.get(key) for key in ('enabled', 'running', 'paused'))
+                idle = not any(state.get(key) for key in ('enabled', 'running', 'paused', 'recording_active'))
                 if idle and not (callable(busy) and busy()) and not threads_alive and not getattr(runner, 'stopping', False):
                     if getattr(runner, 'cleanup_error', None):
                         raise RuntimeError('任务输入释放尚未确认，已保留窗口，请先停止后重试')

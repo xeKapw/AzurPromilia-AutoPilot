@@ -34,7 +34,7 @@ class TeleportRegistrationTests(unittest.TestCase):
             storage_root=Path(temp.name), _first_report={}, _patrol_map_id='felis',
             _patrol_units=3.2768, _wasd_context=SimpleNamespace(camera_id='synthetic'),
             _patrol_control_settings={'mode': module.PATROL_CONTROL_FIXED},
-            _patrol_budget=Mock(), _flight=SimpleNamespace(hold=Mock()),
+            _patrol_budget=Mock(), _perception_reset=Mock(), _flight=SimpleNamespace(hold=Mock()),
             _first_fresh_frame=Mock(return_value=(self.old, 99.)),
             _diagnostic_screen=Mock(return_value='bigmap'),
             _classify_screen=Mock(return_value=SimpleNamespace(map_level=ADVENTURE_MAP, map_name='弗利斯城邦')),
@@ -75,6 +75,14 @@ class TeleportRegistrationTests(unittest.TestCase):
         self.assertEqual(self.task._patrol_map_input.call_count, 2)
         self.task._patrol_map_input.assert_any_call(1700, 900, allow_panel=True)
         self.assertEqual(self.task._first_report['teleport']['registration_frames'][0]['reason'], 'target_map_confirmed')
+
+    def test_catalog_departure_uses_cache_only_as_prior(self):
+        self.cache.return_value.lookup.return_value = {'old': True}
+        with self.assertRaises(ArrivalReached):
+            Task._patrol_teleport(self.task, dict(x=160.3, y=-83.2, name='简易星脉',
+                catalog_kind='teleport', catalog_map_id='felis'), None, None)
+        self.cache.return_value.lookup.assert_called_once()
+        self.task._patrol_wait_tp_arrival.assert_called_once_with({'old': True})
 
     def test_none_then_valid_retries_new_frame_without_extra_transfer(self):
         self.task._bigmap_registrar.solve_affine.side_effect = [None, self.matrix]
@@ -139,7 +147,8 @@ class TeleportRegistrationTests(unittest.TestCase):
 
     def test_retry_wrong_map_rejected_before_second_affine(self):
         self.task._bigmap_registrar.solve_affine.return_value = None
-        self.task._patrol_current_map_name.side_effect = ['弗利斯城邦', '新芽山谷']
+        self.task._classify_screen.side_effect = [SimpleNamespace(map_level=ADVENTURE_MAP, map_name=name)
+                                                  for name in ('弗利斯城邦', '新芽山谷')]
         with self.assertRaisesRegex(NavigationError, '地图身份未确认'):
             self.teleport()
         self.assertEqual(self.task._bigmap_registrar.solve_affine.call_count, 1)
@@ -163,7 +172,8 @@ class TeleportRegistrationTests(unittest.TestCase):
         with self.assertRaises(ArrivalReached):
             self.teleport()
         self.assertEqual(self.task._patrol_ensure_target_adventure_map.call_count, 1)
-        self.assertEqual(self.task._patrol_current_map_name.call_count, 1)
+        self.assertEqual(self.task._classify_screen.call_count, 1)
+        self.task._patrol_current_map_name.assert_not_called()
         self.assertEqual(sum(bool(call.kwargs.get('wheel')) for call in self.task._patrol_map_input.call_args_list), 3)
 
 

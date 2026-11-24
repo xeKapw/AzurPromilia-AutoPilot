@@ -24,11 +24,11 @@ class FirstRunMapTests(unittest.TestCase):
         self.runtime = EngineRuntime(self.root)
         self.addCleanup(self.runtime.shutdown)
 
-    def world(self, name, *, image=False, corrupt=False):
+    def world(self, mid, *, name=None, image=False, corrupt=False):
         directory = self.root/'assets/map'
         directory.mkdir(parents=True, exist_ok=True)
-        path = directory/(name + '.json')
-        path.write_text(json.dumps({'name': name, 'base_image': name + '.png',
+        path = directory/(mid + '.json')
+        path.write_text(json.dumps({'name': name or mid, 'base_image': mid + '.png',
             'boundary': [[0, 0], [20, 0], [20, 20], [0, 20]]}), encoding='utf-8')
         if corrupt:
             path.with_suffix('.png').write_bytes(b'not an image')
@@ -43,11 +43,16 @@ class FirstRunMapTests(unittest.TestCase):
         path.write_text(json.dumps(value), encoding='utf-8')
         return path
 
-    def boot(self, task=None):
-        task = task or SimpleNamespace(default_config={}, config={}, info={},
+    def boot(self):
+        task = SimpleNamespace(default_config={}, config={}, info={},
             after_init=Mock(), ocr_engine=SimpleNamespace(initialize=Mock(return_value=True)),
             enabled=False, paused=False, exit_event=Mock())
-        factory = Mock(return_value=task)
+
+        def construct(*, navigation_map_name, **_kwargs):
+            task.default_config['地图'] = navigation_map_name
+            return task
+
+        factory = Mock(side_effect=construct)
         runner = Mock(return_value=SimpleNamespace(current_task=None, exit_event=Mock(), stop=Mock(return_value=True)))
         with patch('src.tasks.onetime.special_kibo_scan_task.SpecialKiboScanTask', factory), \
              patch('src.core.task_engine.TaskRunner', runner), \
@@ -85,17 +90,48 @@ class FirstRunMapTests(unittest.TestCase):
         self.assertIsNone(self.runtime.task)
         self.assertIn('待下载地图', self.runtime.snapshot()['phase'])
 
-    def test_only_second_map_installed_boots_with_first_available_default(self):
-        self.world('A')
-        self.world('B', image=True)
+    def test_fresh_boot_prefers_sprout_by_id_without_writing_config(self):
+        self.world('felis', name='A', image=True)
+        self.world('sprout_valley', name='Z', image=True)
+        before = snapshot_tree(self.root)
         factory, runner, _panic, task = self.boot()
-        factory.assert_called_once_with(data_root=self.root, ui_icons=False)
+        factory.assert_called_once_with(data_root=self.root, ui_icons=False, navigation_map_name='Z')
         task.after_init.assert_called_once()
         task.ocr_engine.initialize.assert_called_once()
-        self.assertEqual(task.default_config['地图'], 'B')
+        self.assertEqual(task.default_config['地图'], 'Z')
         runner.assert_called_once_with(task)
         self.assertIs(self.runtime.task, task)
         self.assertFalse(self.runtime.snapshot()['boot_error'])
+        self.assertEqual(snapshot_tree(self.root), before)
+
+    def test_felis_is_used_when_sprout_has_no_decodable_image(self):
+        self.world('felis', name='A', image=True)
+        sprout = self.world('sprout_valley', name='Z')
+        for corrupt in (False, True):
+            with self.subTest(corrupt=corrupt):
+                if corrupt:
+                    sprout.with_suffix('.png').write_bytes(b'not an image')
+                world, shape = navigation_map(self.root)
+                self.assertEqual(world.source_path.stem, 'felis')
+                self.assertEqual(shape, (12, 16, 3))
+        factory, _, _, _ = self.boot()
+        factory.assert_called_once_with(data_root=self.root, ui_icons=False, navigation_map_name='A')
+
+    def test_other_maps_keep_existing_name_order(self):
+        self.world('first_id', name='Z', image=True)
+        self.world('last_id', name='A', image=True)
+        self.assertEqual(navigation_map(self.root)[0].name, 'A')
+
+    def test_saved_felis_overrides_preferred_sprout_without_rewriting(self):
+        self.world('felis', name='弗利斯城邦', image=True)
+        self.world('sprout_valley', name='新芽山谷', image=True)
+        path = self.config({'地图': '弗利斯', '其他': 23})
+        before = snapshot_tree(self.root)
+        self.assertEqual(navigation_map(self.root)[0].name, '弗利斯城邦')
+        factory, _, _, _ = self.boot()
+        factory.assert_called_once_with(data_root=self.root, ui_icons=False, navigation_map_name='弗利斯城邦')
+        self.assertTrue(path.is_file())
+        self.assertEqual(snapshot_tree(self.root), before)
 
     def test_explicit_available_map_does_not_require_other_base_image(self):
         self.world('A', corrupt=True)
@@ -200,7 +236,7 @@ class LauncherFirstRunTests(unittest.TestCase):
                 dev=False, debug=False, port=12345, token='fixture')
             runtime, server = Mock(), SimpleNamespace(should_exit=False, _kibo_thread=Mock())
             app = SimpleNamespace(state=SimpleNamespace(api=SimpleNamespace(desktop_chrome=None)))
-            window = SimpleNamespace(events=SimpleNamespace(closing=MagicMock()))
+            window = SimpleNamespace(events=SimpleNamespace(shown=MagicMock(), loaded=MagicMock(), closing=MagicMock()))
             webview = SimpleNamespace(create_window=Mock(return_value=window), start=Mock())
             before = Path.cwd()
             try:

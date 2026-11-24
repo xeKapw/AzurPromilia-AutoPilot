@@ -3,6 +3,7 @@ import { ArrowDown, ArrowUp, GripVertical, Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Segmented } from '@/components/ui/segmented'
 import type { Route, Waypoint } from '@/lib/types'
+import { actionDescription, altitudeAction } from '@/lib/route-departure'
 import { numericValue } from '@/lib/numeric-edit'
 import { WaypointNumber } from './WaypointNumber'
 import { cn } from '@/lib/utils'
@@ -47,6 +48,7 @@ export function WaypointTimeline({
     >
       {route.waypoints.map((point, index) => {
         const next = route.waypoints[index + 1]
+        const action = route.actions_version !== 1 && selected !== point.id ? altitudeAction(point) : null
         return (
           <li key={point.id} data-waypoint-id={point.id}>
             <div data-waypoint-body className={cn('relative rounded-lg', selected === point.id && 'bg-accent/60')}>
@@ -67,6 +69,7 @@ export function WaypointTimeline({
                 <button
                   type="button"
                   aria-label={`选择航点 ${index + 1}`}
+                  aria-description={action?.description}
                   aria-pressed={selected === point.id}
                   onClick={() => select(point)}
                   className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md py-1 text-left focus-visible:ring-[3px] focus-visible:ring-ring"
@@ -81,13 +84,20 @@ export function WaypointTimeline({
                   >
                     {index + 1}
                   </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm">{point.name || '未命名航点'}</span>
+                  <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
+                    <span className="max-w-full truncate text-sm">{point.name || '未命名航点'}</span>
                     <span className="mt-0.5 block truncate font-mono text-[10px] text-muted-foreground">
                       {point.x.toFixed(1)}, {point.y.toFixed(1)}
                       {point.must_reach ? ' · 必达' : ''}
-                      {point.altitude_seconds ? ` · 升降${point.altitude_seconds}秒` : ''}
                     </span>
+                    {!!point.sprint_intervals?.length && <span className="rounded-full border px-1.5 text-xs text-muted-foreground" title="记录的 Shift 区间，仅作元数据，不自动执行">Shift × {point.sprint_intervals.length}</span>}
+                    {selected !== point.id && !!point.actions?.length && <span className="mt-1 flex flex-wrap gap-1 text-[10px]">{point.actions.map(item => <span key={item.id} className="rounded-full bg-accent px-1.5 text-accent-foreground">{actionDescription(item)}</span>)}</span>}
+                    {action && (
+                      <span className="mt-1 flex flex-wrap gap-1 text-[10px]" data-altitude-badges>
+                        <span className="rounded-full bg-accent px-1.5 text-accent-foreground">{action.secondsLabel}</span>
+                        <span className="rounded-full border px-1.5 text-muted-foreground">{action.movement}</span>
+                      </span>
+                    )}
                   </span>
                 </button>
                 <GripVertical aria-hidden className="size-3.5 shrink-0 text-muted-foreground/40" />
@@ -158,7 +168,7 @@ export function WaypointTimeline({
                   ]}
                 />
                 {/* 引擎在陆行段开始前若仍在飞行，会按 T 退出飞行骑乘再等这么久落地；飞行段不读此值，故只在陆行段显示。 */}
-                {next.ground_arrival && (
+                {route.actions_version !== 1 && next.ground_arrival && (
                   <label
                     className="flex items-center gap-1 text-[10px] text-muted-foreground"
                     title="开始陆行前检测到飞行时按 T 退出飞行，再等待这么多秒落地（0～10，默认 0）。"

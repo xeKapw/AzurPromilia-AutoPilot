@@ -77,6 +77,22 @@ class SnapshotTests(unittest.TestCase):
         report['autopilot']['route_id'] = '205'
         self.assertIsNone(patrol_snapshot(self.runtime)['patrol']['passed_waypoints'])
 
+    def test_edited_and_recovery_ids_only_count_public_rows(self):
+        report = self.runtime.task._first_report
+        report['planned_routes'] = [dict(id='206', waypoints=[dict(id=p, x=i, y=0) for i,p in enumerate('abcd')])]
+        report.update(current_route={'id':'206','index':0}, autopilot={'route_id':'206'}, route_cursor=3,
+            run_passed=[dict(point_id='b', kind='minimap_navigation_arrival',
+                             arrival_evidence='native_sift_ordered_cross_section'),
+                        dict(point_id='b', kind='minimap_navigation_arrival'),
+                        dict(point_id='c', kind='skipped'), dict(point_id='a', kind='diagnostic'),
+                        dict(point_id='d', kind='minimap_navigation_arrival', event='waypoint_position_verified')])
+        for key in ('id','route_id'):
+            report['planned_routes'][0][key] = '206'
+            state = patrol_snapshot(self.runtime)['patrol']
+            self.assertEqual((state['passed_waypoints'], state['total_waypoints']), (1,4))
+        report['run_passed'] = [dict(kind='tp_departure'),dict(kind='verified')]
+        self.assertEqual(patrol_snapshot(self.runtime)['patrol']['passed_waypoints'], 2)
+
     def test_route_name_and_totals_come_from_this_run_not_map_catalog(self):
         task = self.runtime.task
         report = task._first_report
@@ -105,6 +121,15 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(patrol_snapshot(self.runtime)['patrol']['route_name'], '单线编辑名')
         report['route_source']['route_id'] = 'other'
         self.assertIsNone(patrol_snapshot(self.runtime)['patrol']['route_name'])
+
+    def test_directory_departure_marker_does_not_draw_a_leg_to_recorded_origin(self):
+        report=self.runtime.task._first_report
+        report['planned_routes'][1]['waypoints'].insert(0,
+            dict(x=0.,y=0.,departure_ref=dict(map_id='forest',kind='teleport',x=0.,y=0.)))
+        report['route_cursor']=2
+        state=patrol_snapshot(self.runtime)['patrol']
+        self.assertIsNone(state['points'][0])
+        self.assertEqual(state['points'][1:],[[10.,20.],[30.,40.]])
 
     def test_only_reads_report_and_snapshot_and_copies_mutable_values(self):
         task = self.runtime.task
@@ -434,15 +459,15 @@ class HostTests(unittest.TestCase):
         self.assertLessEqual(self.controller.close.call_args.kwargs['timeout'], 1)
         self.assertFalse(self.host.config()[CONFIG_KEY])
 
-    def test_disabled_config_keeps_only_controller_and_does_not_start_task(self):
+    def test_missing_config_defaults_on_and_does_not_start_task(self):
         self.runtime.task.config = {}
         self.host.start()
         config = self.factory.call_args.args[1]
-        self.assertFalse(config().get(CONFIG_KEY, False))
+        self.assertTrue(config()[CONFIG_KEY])
         self.api.command.assert_not_called()
         self.runtime.panic_stop.assert_not_called()
-        self.runtime.task.config[CONFIG_KEY] = True
-        self.assertTrue(config()[CONFIG_KEY])
+        self.runtime.task.config[CONFIG_KEY] = False
+        self.assertFalse(config()[CONFIG_KEY])
 
     def test_disabled_host_does_not_read_snapshot_or_bound_window_and_reenables(self):
         self.runtime.task._interaction = SimpleNamespace(hwnd=202)
@@ -598,14 +623,18 @@ class HostTests(unittest.TestCase):
             config = self.runtime.task.config = Config(str(path))
             with patch.object(host_module.time, 'monotonic', return_value=10.) as clock:
                 self.assertTrue(self.host.config()[CONFIG_KEY])
-                for i, text in enumerate(('{broken', '{}', '[]', json.dumps({CONFIG_KEY: 'true'}))):
+                for i, text in enumerate(('{broken', '[]', json.dumps({CONFIG_KEY: 'true'}))):
                     path.write_text(text, encoding='utf-8')
                     clock.return_value = 11. + i
                     self.assertFalse(self.host.config()[CONFIG_KEY])
                     self.assertEqual(path.read_text(encoding='utf-8'), text)
+                path.write_text('{}', encoding='utf-8')
+                clock.return_value = 15.
+                self.assertTrue(self.host.config()[CONFIG_KEY])
+                self.assertEqual(path.read_text(encoding='utf-8'), '{}')
                 path.unlink()
                 clock.return_value = 16.
-                self.assertFalse(self.host.config()[CONFIG_KEY])
+                self.assertTrue(self.host.config()[CONFIG_KEY])
                 path.write_text(json.dumps({CONFIG_KEY: True}), encoding='utf-8')
                 clock.return_value = 17.
                 self.assertTrue(self.host.config()[CONFIG_KEY])
@@ -744,7 +773,7 @@ class HostTests(unittest.TestCase):
             self.assertIsNone(self.host.geometry())
             find.assert_not_called()
 
-    def test_unbound_active_or_unknown_hides_but_idle_can_find_readonly(self):
+    def test_unbound_active_unknown_and_idle_never_find_another_window(self):
         with patch.object(host_module, '_window_geometry') as bound, \
                 patch.object(host_module, '_default_geometry', return_value='待机几何') as find:
             for lifecycle in ({'running': True}, {'running': False, 'paused': True},
@@ -757,8 +786,9 @@ class HostTests(unittest.TestCase):
             bound.assert_not_called()
             self.runtime.snapshot.side_effect = None
             self.runtime.snapshot.return_value = {'running': False, 'paused': False, 'enabled': False}
-            self.assertEqual(self.host.geometry(), '待机几何')
-            find.assert_called_once_with()
+            self.assertIsNone(self.host.geometry())
+            self.assertFalse(self.host.snapshot()['hud_visible'])
+            find.assert_not_called()
 
     def test_bound_invalidated_background_never_uses_native_or_global_target(self):
         self.runtime.task._background_interaction = SimpleNamespace(_hwnd=101, _invalidated=True)

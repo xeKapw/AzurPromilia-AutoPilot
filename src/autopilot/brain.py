@@ -17,6 +17,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from src.map.patrol_recovery import FailureCode
+
 from .geometry import angle_diff
 from .guidance import GuidanceConfig, plan_corner, project, pursuit_course, stop_distance, yaw_pixels
 
@@ -89,6 +91,8 @@ class Command:
     brake: bool = False
     request: str | None = None      # 'anchor' | 'action' | 'skip' | 'done' | 'fail'
     reason: str = ""
+    continue_only: bool = False  # 短时续航：绝不派发新的 W。
+    route_failure: FailureCode | None = None
 
 
 class Brain:
@@ -288,17 +292,17 @@ class Brain:
     def _cruise(self, t, st, fixes, wp, dist, dt, cmd):
         nxt = self.route[self.cursor + 1] if self.cursor + 1 < len(self.route) else None
         a, b = self.leg()
-        tt, _, length = project(st.position, a, b)
-        remaining = max(0.0, (1.0 - tt) * length) if length > 0 else dist
-        plan_speed = max(st.speed, self.cfg.cruise_speed * st.speed_gain)
+        remaining = self._remaining(st, a, b, dist)
+        plan_speed = self._planning_speed(st)
         if self._plan is None or not self._plan_latched:
             force = ("final" if wp.final else "must_reach" if wp.must_reach else
-                     "action" if wp.has_action else "" if self.cfg.arc_enabled else "arc_disabled")
+                     "action" if self._stationary_action(wp) else "" if self.cfg.arc_enabled else "arc_disabled")
             rate = st.turn_rate
             if st.turn_rate_samples < self.cfg.turn_rate_min_samples:
                 rate = min(rate, self.cfg.turn_rate_prior)
             plan = plan_corner(self.g, a, b, None if nxt is None else nxt.xy, speed=plan_speed,
                                turn_rate=rate, arrival_radius=wp.radius, force_stop=force)
+            plan = self._transit_plan(wp, plan)
             self._plan = plan
             horizon = max(plan.lead if math.isfinite(plan.lead) else 0.0,
                           stop_distance(self.g, plan_speed, brake=self.cfg.brake_enabled)) + plan_speed * self.cfg.plan_latch_s
@@ -306,9 +310,10 @@ class Brain:
                 self._plan_latched = True
                 self.events.append(dict(event="corner_plan", at=t, cursor=self.cursor, plan=plan.to_dict()))
         plan = self._plan
-        on_the_fly = not (wp.final or wp.must_reach or wp.has_action)
-        if on_the_fly and self._minimap_arrival(t, wp, fixes):
-            self._pass(t, "minimap_navigation_arrival", "sift", t)
+        on_the_fly = not (wp.final or wp.must_reach or self._stationary_action(wp))
+        proof = self._transit_proof(t, wp, fixes) if on_the_fly else None
+        if proof is not None:
+            self._pass(t, "minimap_navigation_arrival", "sift", proof)
             self._advance(t)
             if plan.mode == "stop" or self.cursor >= len(self.route):
                 self._begin_stop(t, after=ALIGN if self.cursor < len(self.route) else DONE,
@@ -348,10 +353,28 @@ class Brain:
             return
         self._steer(t, st, cmd, dt, reset=False)
 
+    def _transit_plan(self, wp, plan):
+        return plan
+
+    def _stationary_action(self, wp):
+        return wp.has_action
+
+    def _transit_proof(self, t, wp, fixes):
+        return t if self._minimap_arrival(t, wp, fixes) else None
+
+    def _remaining(self, st, a, b, dist):
+        tt, _, length = project(st.position, a, b)
+        return max(0., (1.-tt)*length) if length > 0 else dist
+
+    def _planning_speed(self, st):
+        return max(st.speed, self.cfg.cruise_speed * st.speed_gain)
+
+    def _pursuit(self, st, i, speed):
+        return pursuit_course(self.g, st.position, *self.leg(i), speed)
+
     def _steer(self, t, st, cmd, dt, *, reset):
         i = self.cursor + 1 if (self._switched and self.cursor + 1 < len(self.route)) else self.cursor
-        a, b = self.leg(i)
-        desired = pursuit_course(self.g, st.position, a, b, st.speed)
+        desired = self._pursuit(st, i, st.speed)
         changed = self._switched_now(i)
         if self._course is None or reset or changed or abs(angle_diff(desired, self._course)) > 20.0:
             self._course = desired
@@ -521,11 +544,16 @@ class Brain:
         return bool(st.holding and (st.last_fix_at is None or t - st.last_fix_at > self.cfg.lost_fix_age_s))
 
     def _minimap_arrival(self, t, wp, fixes, *, since=None):
+        return self._minimap_arrival_stamp(t, wp, fixes, since=since) is not None
+
+    def _minimap_arrival_stamp(self, t, wp, fixes, *, since=None):
         start = self._cursor_at if since is None else max(self._cursor_at, since)
         inside = {f["captured_at"] for f in fixes if f["source"] == "sift" and f["captured_at"] >= start
                   and 0.0 <= t - f["captured_at"] <= self.cfg.arrival_fix_max_age
                   and math.dist(f["position"], wp.xy) <= wp.radius}
-        return len(inside) >= 2 and max(inside) - min(inside) >= self.cfg.arrival_min_span
+        if len(inside) >= 2 and max(inside) - min(inside) >= self.cfg.arrival_min_span:
+            return max(inside)
+        return None
 
     def _stationary_proof(self, now, wp, fixes):
         if self._stopped_at is None:

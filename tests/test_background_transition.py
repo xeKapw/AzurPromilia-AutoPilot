@@ -44,7 +44,7 @@ def load_methods(clock):
     write_image = Mock(return_value=True)
     namespace = dict(time=clock, math=math, NavigationError=NavigationError,
                      BACKGROUND_CONFIG_KEY=BACKGROUND_CONFIG_KEY,
-                     cv2=SimpleNamespace(imwrite=write_image))
+                     write_image=write_image)
     exec(compile(module, str(path), 'exec'), namespace)
     return namespace['TransitionMethods'], write_image
 
@@ -74,6 +74,7 @@ def harness(steps, *, background=True):
             self._capture = SimpleNamespace(status=Mock(return_value={
                 'requested': 'wgc', 'active': 'WGC', 'last_error': '', 'frame_age_ms': 1.0}))
             self.log_info = Mock()
+            self._perception_reset = Mock()
             self._force_foreground = Mock(side_effect=AssertionError('不得抢前台'))
             self.get_game_hwnd = Mock(side_effect=AssertionError('不得重新选择窗口'))
             self.send_key = Mock(side_effect=AssertionError('不得回退全局输入'))
@@ -128,8 +129,10 @@ def harness(steps, *, background=True):
             self.classified.append(frame)
             return frame.screen
 
-        def hold(self, key, duration):
+        def hold(self, key, duration, *, screen_guard=None):
             self._first_check_input('hold')
+            if screen_guard is not None and not screen_guard():
+                return False
             pressed = clock.monotonic()
             self.queued += 1
             clock.advance(duration)
@@ -158,9 +161,22 @@ class BackgroundTransitionTests(unittest.TestCase):
         self.assertEqual(task.loop_calls, [(15, False)])
         write_image.assert_not_called()
 
+    def test_bounded_position_reanchor_never_reopens_same_map(self):
+        task, clock, _ = harness([step(), step(delay=2.1), step(delay=.2)], background=False)
+        checkpoints = Mock()
+        deadline = clock.perf_counter()+5.
+        with self.assertRaises(NavigationError):
+            task._first_transition('bigmap', deadline_perf=deadline, checkpoint=checkpoints)
+        task._flight.hold.assert_called_once()
+        self.assertEqual(task._last_transition_diagnostic['deadline_perf'], deadline)
+        self.assertEqual(task._last_transition_diagnostic['timeout_seconds'], 5.)
+        self.assertEqual(task.loop_calls, [(5., False)])
+        self.assertIn(unittest.mock.call(transition_key='m'), checkpoints.call_args_list)
+
     def test_already_target_has_no_dispatch(self):
         task, _, _ = harness([step('bigmap')])
         task._first_transition('bigmap')
+        task._perception_reset.assert_called_once_with('map_transition')
         task._flight.hold.assert_not_called()
         self.assertEqual(task._last_transition_diagnostic['status'], 'already_target')
 

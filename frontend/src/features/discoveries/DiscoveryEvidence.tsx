@@ -3,7 +3,7 @@ import { Button } from '@/components/ui/button'
 import { Select } from '@/components/ui/select'
 import { located } from '@/features/map/data'
 import { mapController } from '@/features/map/controller'
-import type { Discovery, DiscoveryGate, RunSummary } from '@/lib/types'
+import type { Discovery, DiscoveryGate, DiscoverySourceStorage, RunSummary } from '@/lib/types'
 import { EvidenceImage } from './EvidenceImage'
 import { fixedSiteAssociationText } from './fixed-egg-catalog'
 import {
@@ -25,6 +25,12 @@ import {
 
 const summaryClass =
   'cursor-pointer rounded-sm font-medium text-muted-foreground focus-visible:ring-[3px] focus-visible:ring-ring'
+const liveSourceLabel = '实时快照（未落盘）'
+
+function isUnpersisted(source?: DiscoverySourceStorage | null) {
+  return source?.persisted === false || (source?.storage === 'live' && source.persisted !== true)
+}
+
 function Fields({ rows }: { rows: [string, ReactNode][] }) {
   return (
     <dl className="grid grid-cols-[88px_minmax(0,1fr)] gap-x-3 gap-y-2 text-xs">
@@ -82,9 +88,13 @@ export function DiscoveryEvidence({
   const member = members.find((entry) => entry.ref === focusRef) ?? members[0]
   const record = member?.record ?? null
   const source = record?.source_provenance
-  const origin = sourceLocation(source?.file, source?.json_pointer)
+  const liveSource = isUnpersisted(source)
+  const origin = liveSource ? null : sourceLocation(source?.file, source?.json_pointer)
   const classification = record?.classification_provenance
-  const classOrigin = sourceLocation(classification?.file, classification?.json_pointer)
+  // 修正文件有独立的落盘状态；原记录分类则跟随原始来源。
+  const liveClassification = classification != null
+    && (isUnpersisted(classification) || (liveSource && classification.kind !== 'sidecar'))
+  const classOrigin = liveClassification ? null : sourceLocation(classification?.file, classification?.json_pointer)
   const correction = record?.coordinate_correction
   const bossCheck = record?.raw_record?.boss_coordinate_check
   const siteAssociation = fixedSiteAssociationText(record?.raw_record?.fixed_site_association)
@@ -204,7 +214,9 @@ export function DiscoveryEvidence({
                   classification?.kind === 'sidecar'
                     ? '分类修正文件'
                     : classification?.kind === 'record'
-                      ? '原始记录'
+                      ? liveClassification
+                        ? liveSourceLabel
+                        : '原始记录'
                       : '未提供可识别分类来源',
                 ],
                 [
@@ -225,7 +237,7 @@ export function DiscoveryEvidence({
               <div className="mt-3">
                 <Fields
                   rows={[
-                    ['分类来源位置', classOrigin ?? '未提供'],
+                    ['分类来源位置', liveClassification ? liveSourceLabel : classOrigin ?? '未提供'],
                     ['分类修正文件', classification?.sidecar?.file ?? '未提供'],
                     ['修正记录位置', classification?.sidecar?.json_pointer ?? '未提供'],
                   ]}
@@ -333,8 +345,10 @@ export function DiscoveryEvidence({
               rows={[
                 ['记录引用', record.ref],
                 ['会话ID', record.run_id],
-                ['原文件', source?.file ?? '未提供'],
-                ['JSON位置', source?.json_pointer ?? '未提供'],
+                ...(liveSource
+                  ? [['原始来源', liveSourceLabel]]
+                  : [['原文件', source?.file ?? '未提供'], ['JSON位置', source?.json_pointer ?? '未提供']]
+                ) satisfies [string, ReactNode][],
               ]}
             />
             <div className="mt-3 flex flex-wrap gap-2">

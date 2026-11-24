@@ -7,6 +7,7 @@ import json
 import io
 import os
 from pathlib import Path
+import shutil
 import socket
 import tempfile
 import time
@@ -32,6 +33,85 @@ DEFAULTS = {'地图': '契约测试地图', '飞行速度(单位)': 12.0, '输�
             '截图后端': 'bitblt', '起飞方式': '双击空格', '_起飞方式已确认': False,
             MAP_EXPLORATION_CONFIG_KEY: {'felis': {'choice': 'high', 'mask': False}},
             MINIMAP_MASK_CONFIG_KEY: False}
+
+
+class FirstRunSchemaContracts(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='kibo-first-map-schema-')
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.maps = self.root / 'assets/map'
+        self.maps.mkdir(parents=True)
+        for mid, name in (('felis', '弗利斯城邦'), ('sprout_valley', '新芽山谷')):
+            (self.maps / f'{mid}.json').write_text(json.dumps({
+                'name': name, 'world_size': [8192, 8192], 'base_image': f'{mid}.png',
+                'boundary': [[-4096, -4096], [4096, -4096], [4096, 4096], [-4096, 4096]],
+            }), encoding='utf-8')
+        relative = Path('special_kibo_outputs/patrol_routes_baseline.json')
+        (self.root / relative).parent.mkdir()
+        shutil.copyfile(Path(__file__).resolve().parents[1] / relative, self.root / relative)
+        self.runtime = MockRuntime(self.root)
+        self.addCleanup(self.runtime.shutdown)
+        self.enterContext(patch('src.image.detection_assets.read_image',
+                                side_effect=AssertionError('Mock schema 不解码底图')))
+
+    def snapshot(self):
+        return {p.relative_to(self.root): (p.read_bytes(), p.stat().st_mtime_ns)
+                for p in self.root.rglob('*') if p.is_file()}
+
+    def assert_schema(self, client, mid, name, start, *, default=None):
+        response = client.get('/api/config/schema')
+        self.assertEqual(response.status_code, 200, response.text)
+        schema = response.json()
+        self.assertTrue(schema['ready'], schema)
+        self.assertEqual(schema['map_id'], mid, schema.get('route_options_error'))
+        self.assertEqual(schema['route_options_error'], '')
+        items = {item['key']: item for cat in schema['categories'] for item in cat['items']}
+        self.assertEqual(items['地图']['value'], name)
+        self.assertEqual(items['地图']['default'], default or name)
+        self.assertEqual(set(items['巡航航线']['options']), {str(n) for n in range(start, start + 12)})
+        self.assertEqual(items['巡航航线']['value'], [])
+
+    def open_client(self):
+        app = create_app(self.runtime, self.root, token=TOKEN, readonly=False)
+        client = self.enterContext(TestClient(app, base_url='http://127.0.0.1'))
+        self.assertTrue(app.state.api._meta_ready.wait(10), app.state.api._meta_error)
+        return client
+
+    def test_both_originals_or_pure_definitions_select_sprout_and_101_series(self):
+        with_images = (False, True)
+        for present in with_images:
+            with self.subTest(images=present):
+                if present:
+                    for mid in ('felis', 'sprout_valley'):
+                        (self.maps / f'{mid}.png').write_bytes(PNG)
+                before = self.snapshot()
+                self.assert_schema(self.open_client(), 'sprout_valley', '新芽山谷', 101)
+                self.assertEqual(self.snapshot(), before)
+
+    def test_only_felis_original_keeps_browsing_sprout(self):
+        (self.maps / 'felis.png').write_bytes(PNG)
+        before = self.snapshot()
+        client = self.open_client()
+        self.assert_schema(client, 'felis', '弗利斯城邦', 201)
+        self.assertTrue(client.get('/api/maps/sprout_valley/geometry').json()['ok'])
+        self.assertEqual(client.get('/api/ui-preferences').json()['preferences']['last_map_id'], 'sprout_valley')
+        self.assertEqual(self.snapshot(), before)
+
+    def test_explicit_saved_map_and_browse_preferences_do_not_override_each_other(self):
+        from skibo.ui_preferences import UiPreferences
+
+        config = self.root / 'configs/SpecialKiboScanTask.json'
+        config.parent.mkdir()
+        config.write_text('{"地图": "弗利斯"}', encoding='utf-8')
+        for mid in ('felis', 'sprout_valley'):
+            (self.maps / f'{mid}.png').write_bytes(PNG)
+        UiPreferences(self.root).patch({'last_map_id': 'sprout_valley'})
+        before = self.snapshot()
+        client = self.open_client()
+        self.assert_schema(client, 'felis', '弗利斯城邦', 201, default='新芽山谷')
+        self.assertEqual(client.get('/api/ui-preferences').json()['preferences']['last_map_id'], 'sprout_valley')
+        self.assertEqual(self.snapshot(), before)
 
 
 class ServerContracts(unittest.TestCase):
@@ -975,7 +1055,7 @@ class ServerContracts(unittest.TestCase):
         before = self.disk_snapshot()
         writes = [('POST', '', {'route': self.route()}), ('POST', '/301/activate', None),
                   ('POST', '/reset', {'route_id': '201'}), ('DELETE', '/301', None),
-                  ('POST', '/import', self.route())]
+                  ('POST', '/import', self.route()), ('POST', '/confirm-ground-space', {'route': self.route()})]
         for method, path, body in writes:
             for headers, status in (({}, 401), ({'X-Kibo-Token': 'wrong'}, 401),
                                      ({**HEADERS, 'Host': 'attacker.example'}, 403)):
@@ -1062,7 +1142,7 @@ class ServerContracts(unittest.TestCase):
         document = {'schema_version': 1, 'map_id': 'felis', 'route': self.route()}
         invalid = [[], None, '不是对象', {}, {**document, 'map_id': 'other'},
                    {**document, 'route': None}, {'schema_version': 1, 'route': self.route()}]
-        invalid += [{**document, 'schema_version': version} for version in (2, True, 1.0, '1')]
+        invalid += [{**document, 'schema_version': version} for version in (3, True, 1.0, '1')]
         bad_route = copy.deepcopy(document)
         bad_route['route']['waypoints'][1]['id'] = bad_route['route']['waypoints'][0]['id']
         invalid.append(bad_route)

@@ -9,6 +9,7 @@
 from contextlib import contextmanager
 import ctypes
 import ctypes.wintypes
+from itertools import islice
 import math
 import time
 
@@ -18,10 +19,72 @@ from src.interaction.foreground import force_foreground
 
 user32 = ctypes.windll.user32
 MOUSEEVENTF_MOVE = 0x0001
+_INPUT_MOUSE = 0
+_MAX_MOUSE_BATCH = 24
 _BUTTON_FLAGS = {
     "left": (0x0002, 0x0004),
     "right": (0x0008, 0x0010),
 }
+
+
+# Win32 INPUT 使用自然对齐；ULONG_PTR 随进程的指针宽度变化。
+class _MouseInput(ctypes.Structure):
+    _fields_ = [
+        ('dx', ctypes.c_int32), ('dy', ctypes.c_int32),
+        ('mouseData', ctypes.c_uint32), ('dwFlags', ctypes.c_uint32),
+        ('time', ctypes.c_uint32), ('dwExtraInfo', ctypes.c_size_t),
+    ]
+
+
+class _KeyboardInput(ctypes.Structure):
+    _fields_ = [
+        ('wVk', ctypes.c_uint16), ('wScan', ctypes.c_uint16),
+        ('dwFlags', ctypes.c_uint32), ('time', ctypes.c_uint32),
+        ('dwExtraInfo', ctypes.c_size_t),
+    ]
+
+
+class _HardwareInput(ctypes.Structure):
+    _fields_ = [
+        ('uMsg', ctypes.c_uint32), ('wParamL', ctypes.c_uint16),
+        ('wParamH', ctypes.c_uint16),
+    ]
+
+
+class _InputPayload(ctypes.Union):
+    _fields_ = [('mi', _MouseInput), ('ki', _KeyboardInput), ('hi', _HardwareInput)]
+
+
+class _Input(ctypes.Structure):
+    _fields_ = [('type', ctypes.c_uint32), ('payload', _InputPayload)]
+
+
+def send_relative_mouse_batch(values, permission) -> int:
+    """一次保序提交至多 24 个相对位移；空批、超限或许可拒绝时返回 0。
+
+    每包是有符号 32 位整数对。系统的部分回执原样返回，不重试、不切换前台。
+    """
+    deltas = tuple(islice(values, _MAX_MOUSE_BATCH + 1))
+    count = len(deltas)
+    if not 1 <= count <= _MAX_MOUSE_BATCH:
+        return 0
+
+    inputs = (_Input * count)()
+    for packet, (dx, dy) in zip(inputs, deltas):
+        if not all(type(delta) is int and -(1 << 31) <= delta < (1 << 31)
+                   for delta in (dx, dy)):
+            raise ValueError('相对位移须为有符号 32 位整数')
+        packet.type = _INPUT_MOUSE
+        packet.payload.mi = _MouseInput(dx, dy, 0, MOUSEEVENTF_MOVE, 0, 0)
+
+    # 索引查找返回独立的 ctypes 包装器，不改写 pynput 共用的属性缓存原型。
+    send_input = user32['SendInput']
+    send_input.argtypes = (ctypes.c_uint32, ctypes.POINTER(_Input), ctypes.c_int)
+    send_input.restype = ctypes.c_uint32
+    input_size = ctypes.sizeof(_Input)
+    if not permission():
+        return 0
+    return int(send_input(count, inputs, input_size))
 
 
 @contextmanager

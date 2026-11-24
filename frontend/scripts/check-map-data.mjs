@@ -16,6 +16,10 @@ const {
   isFresh,
   located,
   trajectorySegments,
+  activePatrolPlan,
+  activePatrolPaths,
+  currentPatrolObservations,
+  samePatrol,
   playerPose,
   headingRotation,
   plannedRouteIds,
@@ -102,6 +106,39 @@ assert.deepEqual(
   trajectorySegments([point(1, 'verified'), point(2, 'verified')]).map((s) => s.length),
   [1, 1],
 )
+
+const plan = { run_id: 'live-run', map_id: 'felis', route_id: '202', name: '冻结路线', coverage_radius_units: 45,
+  waypoints: [{ x: 0, y: 0 }, { x: 3, y: 4, ground_arrival: true }, { x: 10, y: 11, recording_gap_before: true }] }
+const live = { running: true, patrol: { active_plan: plan }, info: { 当前航线: '202' } }
+assert.equal(activePatrolPlan(live, 'felis'), plan)
+assert.equal(activePatrolPlan({ ...live, running: false, paused: true }, 'felis'), plan)
+assert.equal(activePatrolPlan({ ...live, recording_active: true }, 'felis'), null)
+assert.equal(activePatrolPlan({ ...live, running: false, enabled: true }, 'felis'), null)
+assert.equal(activePatrolPlan({ ...live, info: { 当前航线: '201' } }, 'felis'), null)
+assert.equal(activePatrolPlan(live, 'sprout_valley'), null)
+assert.equal(activePatrolPlan({ ...live, patrol: null }, 'felis'), null)
+assert.deepEqual(activePatrolPaths(plan), [plan.waypoints.slice(0, 2), plan.waypoints.slice(2)])
+assert.equal(samePatrol(plan, { ...plan, run_id: 'old-run' }), false)
+assert.equal(samePatrol(plan, { ...plan, route_id: '' }), false)
+const observed = { run_id: plan.run_id, map_id: plan.map_id, state: 'running', sweep: { mode: 'mixed', radius_units: 45 },
+  points: [ { ...point(1), run_id: plan.run_id, map_id: plan.map_id, route_id: '202' },
+    { ...point(2, 'input_track_fix'), run_id: plan.run_id, map_id: plan.map_id, route_id: '201' },
+    { ...point(3), run_id: plan.run_id, map_id: plan.map_id, route_id: '202' } ] }
+assert.equal(currentPatrolObservations({ ...observed, run_id: 'old-run' }, plan), null)
+assert.equal(currentPatrolObservations({ ...observed, state: 'unavailable' }, plan), null)
+assert.equal(currentPatrolObservations({ ...observed, state: 'finalized' }, plan).points.length, 2)
+assert.equal(currentPatrolObservations(observed, null), null)
+const scoped = currentPatrolObservations(observed, plan)
+assert.deepEqual(scoped.points.map(p => p.x), [1, 3])
+assert.equal(scoped.points[1].break_before, true)
+assert.equal(scoped.sweep.mode, 'estimated')
+assert.equal(currentPatrolObservations(observed, { ...plan, route_id: 'never' }).sweep, null)
+const boundedPlan = { ...plan, route_id: '' }
+assert.equal(activePatrolPlan({ ...live, patrol: { active_plan: boundedPlan }, info: { 当前航线: '' } }, 'felis'), boundedPlan)
+assert.equal(samePatrol(boundedPlan, { ...boundedPlan, route_id: undefined }), false)
+assert.deepEqual(currentPatrolObservations({ ...observed, points: [
+  { ...observed.points[0], route_id: undefined }, { ...observed.points[2], route_id: '' },
+] }, boundedPlan).points.map(p => p.x), [3])
 
 const store = { active_route_id: '202', routes: [{ id: '201' }, { id: '202' }] }
 assert.deepEqual([...plannedRouteIds('全地图巡航', '航点位巡航', [], store)], ['201', '202'])
@@ -230,3 +267,13 @@ console.log('地图数据契约：坐标门控、四向朝向、地图归属、�
 const missingSession = structuredClone(profiles)
 delete missingSession.maps.felis.teleporters.one.samples[0].session_id
 assert.equal(tpDiagnostics(missingSession, tpGeometry).length, 0)
+const chinese = structuredClone(profiles)
+chinese.maps.felis.teleporters.one.samples[0].context.map_id = '弗利斯'
+chinese.maps.felis.teleporters.one.samples[0].heading_deg = 70
+chinese.maps.felis.teleporters.one.samples[0].heading_quality.source = 'minimap_arrow'
+const historical = tpDiagnostics(chinese, { ...tpGeometry, name: '弗利斯' })[0]
+assert.equal(historical.heading, 70)
+assert.equal(historical.sameArrivalHeading, false)
+assert.equal(historical.headingSource, 'minimap_arrow')
+assert.equal(historical.capturedAt, null)
+console.log('TP历史：稳定外层地图与中文别名、历史70°方向来源和缺失捕获时刻不伪造通过')

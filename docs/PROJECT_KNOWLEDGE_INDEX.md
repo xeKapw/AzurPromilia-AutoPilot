@@ -1,6 +1,6 @@
 # 开发代码索引
 
-状态和待办只看[当前计划](PROJECT_RELEASE_PLAN.md)。此页只列可复用入口，不承载历史报告。
+状态和待办看[当前计划](PROJECT_RELEASE_PLAN.md)。此页只列入口；原始实测报告和逐次巡航失败清单仅保留在本地开发目录。
 
 | 主题 | 入口 | 注意事项 |
 |---|---|---|
@@ -9,6 +9,8 @@
 | 资源准备 | `skibo/resource_setup.py`、`resources/setup-catalog.json`、`tools/prepare_internal_resources.py` | 正式catalog仍空；侧包必须显式来源清单，不能目录复制旧图集。 |
 | 生产构建 | `tools/build_desktop.py`、`packaging/desktop.spec`、`tools/check_desktop_artifact.py` | 包与源码/资源身份关联；本机logo不自动获再分发权。 |
 | 导航与动作守卫 | `src/map/patrol_motion.py`、`src/autopilot/`、`src/task/` | 源帧时钟、输入鲜度、心跳和取消边界不放宽；不要只恢复单一Brain。 |
+| 手飞录制与原始输入轨 | `skibo/recording*.py`、`src/map/input_track.py`、`input_timeline.py`、`recording_localizer.py`、`src/tasks/input_track_policy.py`、`input_track_tolerant.py`、`input_track_monitor.py`、`input_track_replay.py` | 原时轴独立形状；录制默认容错分soft/多帧确认/hard，具体期限与响应代价记录policy；普通AA不读取。raw/显示/稳定先验资格分开。 |
+| 当前位姿与观察轨迹 | `src/tasks/input_track_display.py`、`skibo/live_trajectory.py`、`frontend/src/stores/engine.ts`、`features/map/MapView.tsx` | 原生当前点须run/token/seq及原绝对到期；因果显示窗仅给Marker/跟随，观察流读取已提交raw，不扩大到点、覆盖或发现资格。 |
 | 捕获 | `src/core/capture.py`、`src/core/wgc_capture.py` | 前台默认BitBlt，后台WGC；缺帧/帧龄与导航成功分别判断。 |
 | 定位和地图 | `src/map/localization_quality.py`、`src/map/map_data.py`、`src/map/map_source.py` | 地图单位不是米；按运行时比例；新地图不能只换图而沿用未校准坐标。 |
 | 水域尺度备用 | `src/autopilot/scale_profile.py`、`scale_geometry.py`、`icon_mask.py`、`localizer.py`、`src/experiment_registry.py` | `AA尺度定位备用`默认off；只从旧接受建立短期档案，固定变换后仅估平移，保几何/竞争/预算门。不续绝对锚、不充发现/到点/镜头真值；原接受与节拍须逐项保护。 |

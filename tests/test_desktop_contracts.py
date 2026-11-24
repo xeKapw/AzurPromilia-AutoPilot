@@ -139,8 +139,8 @@ class DesktopContracts(unittest.TestCase):
         self.assertFalse(forbidden_payload('THIRD-PARTY/PySide6-LICENSE.txt'))
 
     def test_payload_rules_share_exact_staging_and_frozen_scope(self):
-        from tools.build_desktop import forbidden_payload
-        permitted = ('special_kibo_outputs/patrol_routes_baseline.json',
+        from tools.build_desktop import PROGRAM_MAP_ASSETS, forbidden_payload
+        permitted = (*sorted(PROGRAM_MAP_ASSETS), 'special_kibo_outputs/patrol_routes_baseline.json',
                      'LICENSES/python/certifi-2026.2.25/LICENSE',
                      'LICENSES/python/httpcore-1.0.9/licenses/LICENSE.md',
                      'LICENSES/python/httpx-0.28.1/licenses/LICENSE.md',
@@ -161,7 +161,11 @@ class DesktopContracts(unittest.TestCase):
         for relative in ('_internal/_internal/LICENSES/httpx/LICENSE',
                          '_internal/nested/_internal/special_kibo_outputs/patrol_routes_baseline.json',
                          '../LICENSES/httpx/LICENSE', '/LICENSES/LICENSE', 'C:/LICENSES/LICENSE',
-                         'LICENSES/../special_kibo_outputs/patrol_routes.json'):
+                         'LICENSES/../special_kibo_outputs/patrol_routes.json',
+                         '_internal/_internal/assets/map/egg_icon_rgba.png',
+                         '_internal/assets/map/../map/egg_icon_rgba.png',
+                         '_internal/other/assets/map/egg_icon_rgba.png',
+                         '_internal/assets/map/felis.png'):
             with self.subTest(relative=relative):
                 self.assertTrue(forbidden_payload(relative))
         self.assertFalse(forbidden_payload('_internal\\special_kibo_outputs\\patrol_routes_baseline.json'))

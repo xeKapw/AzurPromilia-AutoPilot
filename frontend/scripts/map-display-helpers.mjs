@@ -4,7 +4,7 @@ export function readDisplayTileRect(mid) {
   const container = document.querySelector('.leaflet-container')
   if (!container) return null
   const map = container.getBoundingClientRect()
-  const candidates = [...container.querySelectorAll('img.leaflet-tile-loaded')].flatMap((tile) => {
+  const candidates = [...container.querySelectorAll('img.leaflet-tile-loaded, .leaflet-base-image-pane img.leaflet-image-layer')].flatMap((tile) => {
     const match = new URL(tile.currentSrc || tile.src, window.location.href).pathname.match(/\/maps\/([^/]+)\/tiles\/(\d+)\/(\d+)\/(\d+)$/)
     if (!match || (mid && decodeURIComponent(match[1]) !== mid) || !tile.complete || tile.naturalWidth !== 512 || tile.naturalHeight !== 512) return []
     const z = Number(match[2]), x = Number(match[3]), y = Number(match[4]), n = 2 ** z
@@ -17,8 +17,8 @@ export function readDisplayTileRect(mid) {
       nativeRect: { x, y, n }, src: tile.currentSrc || tile.src }]
   })
   if (!candidates.length) return null
-  // 层切换/zoom动画中的不同倍率不能产生假坐标；等完整已加载层稳定后才验。
-  const reference = candidates[0]
+  // 常驻 z0 参与坐标交叉核对，但报告可见的最高原生层，不能把粗底当作 z4 证据。
+  const reference = candidates.reduce((best, rect) => rect.z > best.z ? rect : best)
   if (candidates.some((rect) => rect.mid !== reference.mid ||
     Math.abs(rect.left-reference.left) > 2 || Math.abs(rect.top-reference.top) > 2 ||
     Math.abs(rect.width-reference.width) > 2 || Math.abs(rect.height-reference.height) > 2)) return null
