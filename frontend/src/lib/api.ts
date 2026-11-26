@@ -186,6 +186,8 @@ export const api = {
     request<{ ok: true; route: Route }>(`/api/maps/${encodeURIComponent(mid)}/routes/recorded-vertical-preview`, {
       method: 'POST', body: JSON.stringify({ route, ...change }), signal, cache: 'no-store',
     }),
+  manualObservation: (signal: AbortSignal) =>
+    request<import('./types').ManualObservationResponse>('/api/manual-observation', { signal, cache: 'no-store' }),
   uiPreferences: () => request<import('./types').UiPreferencesResponse>('/api/ui-preferences', { cache: 'no-store' }),
   setUiPreferences: (patch: Partial<Pick<import('./types').UiPreferences, 'last_map_id' | 'persistent_coordinates'>>) =>
     post<import('./types').UiPreferencesResponse>('/api/ui-preferences', patch),

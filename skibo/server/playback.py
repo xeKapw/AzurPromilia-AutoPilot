@@ -58,7 +58,8 @@ def check_playback(raw, world, config):
             if is_recorded_path(rid if isinstance(rid, str) else '', raw.get('follow_mode')) else 'waypoint')
     air = _speed((config or {}).get('飞行速度(单位)'))
     ground = _speed((config or {}).get('地面速度(单位)'))
-    result = dict(valid=False, mode=mode, issues=[], air_speed=air, ground_speed=ground,
+    result = dict(valid=False, mode=mode, issues=[], follow_valid=None, follow_issues=[],
+                  air_speed=air, ground_speed=ground,
                   first_input=None, departure=None, ground_space_confirmed=False, duration=None,
                   notice='仅检查本次草稿、地图和配置；几何或时间线通过不代表游戏现场允许执行。')
     try:
@@ -72,7 +73,8 @@ def check_playback(raw, world, config):
         entries, target = plan_authored_departure(route, world, units)
         if target is None:
             raise ValueError('首航点附近没有可安全抵达的本图 TP / Boss 出发点。')
-        result['departure'] = target.get('name') or f"目录点 ({target['x']:g}, {target['y']:g})"
+        from src.map.patrol_drafts import landmark_tp_names, _tp_label
+        result['departure'] = _tp_label(target, landmark_tp_names(world)) or f"目录点 ({target['x']:g}, {target['y']:g})"
         result['ground_space_confirmed'] = route.departure_input == 'ground_space_confirmed'
         if any(wp.recording_gap_before for wp in route.waypoints):
             raise ValueError('航点之间存在录制缺口，不能确认连续路线。')
@@ -94,12 +96,27 @@ def check_playback(raw, world, config):
             plan = compile_timeline(route.input_track, entries, air_speed=air, ground_speed=ground,
                                     allowed=lambda a, b: segment_allowed(a, b, world))
             result.update(first_input=_first_input(plan), duration=plan.duration)
+            try:
+                check_recorded_follow(route, world, config)
+                result['follow_valid'] = True
+            except RouteError as exc:
+                result['follow_valid'] = False
+                result['follow_issues'] = [issue['message'] for issue in exc.issues]
+            except (ValueError, ReplayDenied) as exc:
+                result['follow_valid'] = False
+                result['follow_issues'] = [str(exc)]
         # 无原轨的录制路线与普通路线只检查出发点/航点，不从几何虚构按键和秒数。
         result['valid'] = True
     except RouteError as exc:
         result['issues'] = [issue['message'] for issue in exc.issues]
+        if mode == 'input_track':
+            result['follow_valid'] = False
     except OverflowError:
         result['issues'] = ['航线数值超出可计算范围，请检查坐标和动作时长。']
+        if mode == 'input_track':
+            result['follow_valid'] = False
     except (ValueError, ReplayDenied) as exc:
         result['issues'] = [str(exc)]
+        if mode == 'input_track':
+            result['follow_valid'] = False
     return result

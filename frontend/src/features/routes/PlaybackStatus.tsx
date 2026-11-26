@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { AlertTriangle, CheckCircle2, RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { checkPlayback, useConfigPending, useConfigSchema } from '@/lib/queries'
 import { routeKind } from '@/lib/route-departure'
@@ -6,7 +7,15 @@ import type { PlaybackCheck, Route } from '@/lib/types'
 
 const fmt = (n: number) => Number(n.toFixed(3)).toString()
 
-/** 只保留本次请求身份；切图/改速度/数字输入/撤销后均不能复用上一次绿灯。 */
+export function combinePlaybackIssues(data: PlaybackCheck): string[] {
+  return [...new Set([...(data.issues ?? []), ...(data.follow_issues ?? [])].filter(Boolean))]
+}
+
+export function isPlaybackRunnable(data: PlaybackCheck): boolean {
+  return data.valid && data.follow_valid !== false && combinePlaybackIssues(data).length === 0
+}
+
+/** 自动对当前录制线路做巡航前预检；切图/改速度/修改草稿后自动重检，有阻断问题直接高亮提示。 */
 export function PlaybackStatus({ mid, revision, route, editing }: { mid: string; revision?: string; route: Route; editing: boolean }) {
   const config = useConfigSchema(), pending = useConfigPending()
   const items = config.data?.categories?.flatMap(c => c.items)
@@ -16,11 +25,11 @@ export function PlaybackStatus({ mid, revision, route, editing }: { mid: string;
   const background = items?.find(i => i.key === '后台运行（实验）')?.value
   const taskMap = config.data?.map_id
   const ready = !!revision && !editing && !pending && !config.isError && config.data?.ready
-  const request = useMemo(() => ({ mid, route, revision, air, ground, scale, background, taskMap, ready }), [mid, route, revision, air, ground, scale, background, taskMap, ready])
-  const [run, start] = useState<{ request: typeof request }>()
+  const [nonce, setNonce] = useState(0)
+  const request = useMemo(() => ({ mid, route, revision, air, ground, scale, background, taskMap, ready, nonce }), [mid, route, revision, air, ground, scale, background, taskMap, ready, nonce])
   const [reply, setReply] = useState<{ request: typeof request; data?: PlaybackCheck; error?: string }>()
   useEffect(() => {
-    if (!request.ready || run?.request !== request) return
+    if (!request.ready) return
     const ctl = new AbortController()
     const timer = setTimeout(async () => {
       try {
@@ -30,22 +39,42 @@ export function PlaybackStatus({ mid, revision, route, editing }: { mid: string;
           throw new Error('检查回执与当前地图或航线不符。')
         setReply({ request, data })
       } catch (e) { if (!ctl.signal.aborted) setReply({ request, error: e instanceof Error ? e.message : '无法读取检查结果。' }) }
-    }, 120)
+    }, 220)
     return () => { clearTimeout(timer); ctl.abort() }
-  }, [request, run])
+  }, [request])
   const current = reply?.request === request ? reply : undefined, data = current?.data
-  const checking = run?.request === request && !current
-  const title = data ? (data.valid ? '检查通过 · 现场待核' : '暂不能执行') : current?.error ? '检查未完成' : checking ? '正在检查…' : ready ? (run ? '已变化，需重新检查' : '尚未检查') : editing ? '待提交输入' : '等待地图与速度配置'
+  const checking = request.ready && !current
+  const issues = data ? combinePlaybackIssues(data) : []
+  const runnable = !!data && isPlaybackRunnable(data)
+  const blocked = (!!data && !runnable) || !!current?.error
+
+  if (blocked) {
+    return <div className="min-w-0 px-4 pb-2 text-xs" role="alert">
+      <div className="rounded-xl border border-destructive/35 bg-destructive/10 px-3 py-2 text-destructive">
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 font-medium"><AlertTriangle className="size-3.5 shrink-0" />暂无法巡航{issues.length ? `（${issues.length} 项问题）` : ''}</span>
+          <Button size="sm" variant="ghost" className="h-6 px-1.5 text-[11px] text-destructive hover:bg-destructive/10" disabled={!ready || checking} onClick={() => setNonce(n => n + 1)}><RefreshCw className="size-3" />重检</Button>
+        </div>
+        {!!issues.length && <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-[11px] leading-relaxed">{issues.map((issue, i) => <li key={i}>{issue}</li>)}</ul>}
+        {current?.error && <p className="mt-1 text-[11px]">{current.error}</p>}
+      </div>
+    </div>
+  }
+
   return <div className="min-w-0 px-4 pb-2 text-xs">
-    <details className="rounded-md bg-muted/60 px-2 py-1.5"><summary className="cursor-pointer font-medium" aria-live="polite">执行准备 · {title}{data && !data.valid && data.issues[0] ? `：${data.issues[0]}` : ''}</summary>
-      <div className="mt-1 max-h-32 space-y-1 overflow-y-auto break-words">
-        <p className="text-muted-foreground">只检查当前草稿和配置，不启动、不保存，不验证实机通行。</p>
-        {data && <><p>当前速度：空中 {data.air_speed ?? '未知'} · 地面 {data.ground_speed ?? '未知'}</p>
-          <p>{data.departure ?? '未提供出发说明'}{data.duration != null && ` · 时长 ${fmt(data.duration)} 秒`}</p>
-          {data.first_input && <p>首键 {data.first_input.key} · {fmt(data.first_input.at)} 秒开始 · 持续 {fmt(data.first_input.duration)} 秒 · 与 W 重叠 {fmt(data.first_input.w_overlap)} 秒</p>}
-          {!!data.issues.length && <ul className="list-disc pl-4 text-warning">{data.issues.map((issue,i)=><li key={i}>{issue}</li>)}</ul>}</>}
-        {current?.error && <p role="alert" className="text-destructive">{current.error}</p>}
-        <Button size="sm" variant="ghost" disabled={!ready || checking} onClick={()=>{setReply(undefined); start({request})}}>检查执行准备</Button>
-      </div></details>
+    <div className="flex items-center justify-between gap-2 rounded-xl border border-border/60 bg-muted/30 px-2.5 py-1.5">
+      <div className="min-w-0 flex-1 truncate" aria-live="polite">
+        {runnable ? (
+          <span className="inline-flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-400">
+            <CheckCircle2 className="size-3.5 shrink-0" />
+            <span>检查通过</span>
+            <span className="truncate font-normal text-muted-foreground">{data.departure ?? '已就绪'}{data.duration != null ? ` · ${fmt(data.duration)} 秒` : ''}</span>
+          </span>
+        ) : (
+          <span className="text-muted-foreground">{checking ? '正在检查巡航条件…' : editing ? '完成输入后自动检查' : '等待配置就绪…'}</span>
+        )}
+      </div>
+      <Button size="sm" variant="ghost" className="h-6 shrink-0 px-1.5 text-[11px] text-muted-foreground" disabled={!ready || checking} onClick={() => setNonce(n => n + 1)}><RefreshCw className="size-3" />重检</Button>
+    </div>
   </div>
 }

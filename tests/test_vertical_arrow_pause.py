@@ -50,7 +50,7 @@ class VerticalEvidenceTests(unittest.TestCase):
                                  ['aa_vertical_arrow_pause', 'aa_vertical_arrow_resume'])
 
     def test_rejection_and_recovery_fail_closed_by_cause(self):
-        for code in ('arrow_conflict', 'current_arrow_missing', 'native_fix_missing', 'flight_guard', 'hold_not_owned',
+        for code in ('current_arrow_missing', 'native_fix_missing', 'flight_guard', 'hold_not_owned',
                      'safety_envelope_or_stuck', 'arrow_pause_rejected', 'arrow_pause_deadline'):
             with self.subTest(code=code):
                 f, r = self.rig()
@@ -74,6 +74,39 @@ class VerticalEvidenceTests(unittest.TestCase):
                     self.assertNotIn('失去飞行或定位证据', str(exc.exception))
                 self.assertFalse(r.task._patrol_altitude_done or r.brain.passed)
                 r.flight.release_all.assert_called_once()
+
+    def test_rejected_raw_angle_is_unavailable_but_accepted_conflict_still_stops(self):
+        f,r=self.rig()
+        st=self.miss(f,raw=210.)
+        self.assertEqual(r._decide(st.t,st).reason,'vertical_arrow_pause')
+        st=f.sample(1.16,arrow_heading=210.)
+        with self.assertRaises(NavigationError):
+            r._decide(st.t,st)
+        self.assertEqual(r.report['altitude_actions'][0]['interruption_reason'],'arrow_conflict')
+        f,r=self.rig()
+        st=self.miss(f,score=.2714,margin=.0294,raw=337.48)
+        with self.assertRaises(NavigationError):
+            r._decide(st.t,st)
+        self.assertEqual(r.report['altitude_actions'][0]['interruption_reason'],'current_arrow_missing')
+        self.assertFalse(r.task._patrol_altitude_done or r.brain.passed)
+
+    def test_current_valid_frame_renews_before_poll_but_expired_wall_cannot_be_revived(self):
+        f,r=self.rig()
+        old=r._vertical['evidence_until']
+        f.fix(1.2)
+        st=f.sample(old-.002,last_fix_at=1.2)
+        self.assertTrue(r._renew_vertical_evidence(st.t,st))
+        self.assertEqual(r._vertical['evidence_until'],min(r._control_frame_stamp+.3,1.2+.8))
+        f,r=self.rig()
+        old=r._vertical['evidence_until']
+        f.fix(1.2)
+        st=f.sample(old+.002,last_fix_at=1.2)
+        r._control_frame_stamp=st.t-.213
+        st=replace(st,arrow_captured_at=r._control_frame_stamp)
+        self.assertFalse(r._renew_vertical_evidence(st.t,st))
+        with self.assertRaises(NavigationError):r._poll_vertical(st.t,st)
+        self.assertEqual(r.report['altitude_actions'][0]['interruption_reason'],'evidence_deadline')
+        self.assertFalse(r.task._patrol_altitude_done or r.brain.passed)
 
     def test_late_post_guard_never_publishes_even_if_newer_than_release(self):
         f, r = self.rig()

@@ -101,8 +101,8 @@ assert.deepEqual(patrolControlOptions(undefined), [])
 assert.deepEqual(
   patrolControlOptions(steer).map(({ value, label }) => [value, label]),
   [
-    [PATROL_WASD, 'WASD固定镜头'],
-    [PATROL_CAMERA, '镜头转向＋W'],
+    [PATROL_CAMERA, '镜头转向 + W'],
+    [PATROL_WASD, 'WASD 固定镜头'],
   ],
 )
 assert.deepEqual(

@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "maps": {
+    "sprout_valley": {
+      "map_id": "sprout_valley",
+      "teleporters": {
+        "-1431.5,-1158": {
+          "tp_id": "-1431.5,-1158",
+          "tp_xy": [
+            -1431.5,
+            -1158.0
+          ],
+          "samples": [
+            {
+              "session_id": "98bcddf24fcc4a659159969f38da2d87",
+              "timestamp": 1795650028.724398,
+              "actual_player_xy": [
+                -1394.865131015928,
+                -1168.2273831196235
+              ],
+              "heading_deg": 330.0,
+              "heading_quality": {
+                "source": "minimap",
+                "accepted": true,
+                "detail": "minimap 现场识别"
+              },
+              "context": {
+                "map_id": "新芽山谷",
+                "camera_id": "manual-fixed-camera",
+                "speed_id": "manual-flight-no-sprint:907:3.2768",
+                "calibration_id": "98bcddf24fcc4a659159969f38da2d87",
+                "uncertainty_world": 27.110052622518,
+                "capture_timestamp": 168523.7582303,
+                "actual_teleport": true,
+                "route_id": "103"
+              }
+            }
+          ],
+          "session_count": 1,
+          "dispersion": {
+            "position_max_distance": 0.0,
+            "heading_max_deviation_deg": 0.0
+          },
+          "consistent": false,
+          "verification_required": false,
+          "reuse_policy": "validate map, TP, camera and landing; cache is not fresh evidence"
+        }
+      }
+    }
+  }
+}

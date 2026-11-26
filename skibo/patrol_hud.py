@@ -423,7 +423,7 @@ class _Win32Window:
         for name, size, weight in (('small', 12, 600), ('body', 13, 600), ('title', 14, 600),
                                    ('metric', 17, 600)):
             font = g.LOGFONT()
-            font.lfFaceName = 'Segoe UI' if name == 'metric' else 'Microsoft YaHei UI'
+            font.lfFaceName = 'Microsoft YaHei UI'
             font.lfHeight, font.lfWeight = -size, weight
             font.lfQuality = c.ANTIALIASED_QUALITY
             self._fonts[name] = self._resource(g.CreateFontIndirect(font))

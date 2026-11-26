@@ -1,7 +1,9 @@
-"""只读手飞观测；没有巡航任务、输入通道、钩子或后台窗口回退。"""
+"""录制的只读前台观测；常驻坐标显式使用独立的被动窗口源和搜索先验。"""
 from __future__ import annotations
 
 import math
+import threading
+import time
 from collections import OrderedDict
 from dataclasses import dataclass
 
@@ -27,7 +29,7 @@ class Observation:
 
 
 _KEYS = (('W', 0x57), ('A', 0x41), ('S', 0x53), ('D', 0x44), ('Space', 0x20), ('Ctrl', 0x11),
-         ('Shift', 0x10))
+         ('Shift', 0x10), ('T', 0x54))
 
 
 class ForegroundSource:
@@ -122,6 +124,195 @@ class ForegroundSource:
             self.capture = None
 
 
+class ManualWindowSource:
+    """仅常驻坐标使用的被动 WGC；首次前台确认后固定 HWND/PID/进程身份。"""
+    def __init__(self, *, gui=None, process=None, processes=None, geometry_reader=None, capture_factory=None):
+        if gui is None:
+            import win32gui as gui
+        if process is None:
+            import win32process as process
+        if processes is None:
+            import psutil as processes
+        from src.core.game_window import DEFAULT_WINDOW_CONFIG
+        from src.core.wgc_capture import WgcCapture, client_geometry
+        self.gui, self.process, self.processes = gui, process, processes
+        self.geometry_reader = geometry_reader or client_geometry
+        self.capture_factory = capture_factory or WgcCapture
+        self.classes = DEFAULT_WINDOW_CONFIG['hwnd_class']
+        self.names = {s.casefold() for s in DEFAULT_WINDOW_CONFIG['exe']}
+        self.bound = self.identity = self.context = self.capture = None
+        self.invalid = False
+        self.stage = '请切换到游戏一次以绑定窗口；绑定后可返回编辑地图'
+
+    def foreground(self):
+        # 不枚举后台窗口，不夺焦点；已绑定窗口允许 APAP 编辑器在前台。
+        if self.invalid:
+            return None
+        try:
+            hwnd = self.bound[0] if self.bound else self.gui.GetForegroundWindow()
+            if not hwnd or not self.gui.IsWindow(hwnd) or self.gui.GetClassName(hwnd) != self.classes:
+                self.context = None
+                if self.bound:
+                    self.invalid = True
+                    self.stage = '游戏窗口已关闭或身份变化，请重新开启常驻坐标'
+                return None
+            if self.gui.IsIconic(hwnd) or not self.gui.IsWindowVisible(hwnd):
+                self.context = None
+                self.stage = '游戏窗口不可见或已最小化，坐标观察暂停'
+                return None
+            pid = self.process.GetWindowThreadProcessId(hwnd)[1]
+            proc = self.processes.Process(pid)
+            identity = pid, proc.create_time(), proc.name().casefold()
+            if self.bound and (self.bound != (hwnd, pid) or identity != self.identity):
+                self.invalid = True
+                self.context = None
+                self.stage = '游戏窗口身份已变化，请重新开启常驻坐标并切换到游戏一次'
+                return None
+            if identity[2] not in self.names:
+                return None
+            geometry = self.geometry_reader(hwnd)
+            if ((geometry.hwnd, geometry.process_id) != (hwnd, pid)
+                    or (geometry.width, geometry.height) != (1920, 1080) or not geometry.valid()):
+                self.context = None
+                self.stage = '请将游戏客户区设为 1920×1080'
+                return None
+            if self.bound is None:
+                if self.gui.GetForegroundWindow() != hwnd:
+                    return None
+                self.bound, self.identity = (hwnd, pid), identity
+            self.context = geometry
+            return self.bound
+        except (OSError, self.processes.Error, self.gui.error, RuntimeError):
+            self.context = None
+            self.stage = '无法确认游戏窗口，请切换到游戏一次'
+            return None
+
+    def frame(self, window):
+        from src.core.wgc_capture import GeometryChanged, WgcUnavailable
+        if not window or self.foreground() != window:
+            return None, None
+        before = self.context
+        try:
+            if self.capture is not None and self.capture.geometry != before:
+                self.close()
+                return None, None
+            if self.capture is None:
+                self.capture = self.capture_factory(before, geometry_reader=self.geometry_reader)
+            frame, stamp = self.capture.read(timeout=.1)
+            if (self.foreground() != window or self.context != before
+                    or getattr(frame, 'shape', None) != (1080, 1920, 3)):
+                return None, None
+            return frame, stamp
+        except GeometryChanged:
+            self.close()
+            return None, None
+        except WgcUnavailable as exc:
+            raise RecordingError('窗口图像捕获不可用，请检查 WGC 支持后重新开启常驻坐标') from exc
+
+    def close(self):
+        if self.capture is not None:
+            if self.capture.close() is False:
+                raise RecordingError('窗口捕获尚未完成清理，请重启软件')
+            self.capture = None
+
+
+class _HintMatcher:
+    """有界分块保留全参考的最近两票，完整完成后才交给原有比例与歧义门。"""
+    def __init__(self, owner, matcher):
+        self.owner, self.matcher = owner, matcher
+
+    def knnMatch(self, query, reference, k=2):
+        import cv2
+        if len(query) > 128 or len(reference) > 250_000 or k != 2:
+            raise _SearchCancelled
+        nearest = [[] for _ in query]
+        for offset in range(0, len(reference), 4096):
+            self.owner.check_cancelled()
+            rows = self.matcher.knnMatch(query, reference[offset:offset+4096], k=2)
+            for index, row in enumerate(rows):
+                candidates = nearest[index] + [cv2.DMatch(m.queryIdx, m.trainIdx+offset, m.distance) for m in row]
+                nearest[index] = sorted(candidates, key=lambda m:m.distance)[:2]
+        self.owner.check_cancelled()
+        return nearest
+
+
+class _SearchCancelled(Exception):
+    pass
+
+
+class ManualSearch:
+    """全图匹配仅给搜索先验；一条工作线程、一个帧，跨上下文结果直接作废。"""
+    SEARCH_SECONDS = 4.
+    HINT_SECONDS = 2.
+
+    def __init__(self, factory):
+        self.factory = factory
+        self.lock = threading.RLock()
+        self.worker = self.localizer = self.result = None
+        self.generation = 0
+        self.closed = False
+        self.started = None
+        self.completed = False
+
+    def reset(self):
+        with self.lock:
+            self.generation += 1
+            self.result, self.started, self.completed = None, None, False
+
+    def poll(self, frame, stamp):
+        with self.lock:
+            now = time.perf_counter()
+            if self.closed:
+                return None, 'failed'
+            if self.completed:
+                hint = self.result
+                if hint and now < hint[2] + self.HINT_SECONDS:
+                    return hint, 'ready'
+                return None, 'failed'
+            if self.started is not None and now - self.started > self.SEARCH_SECONDS:
+                self.result, self.completed = None, True
+                return None, 'failed'
+            if self.worker is None:
+                self.started = now
+                generation = self.generation
+                image = frame.copy()
+                def check():
+                    if self.closed or generation != self.generation or time.perf_counter()-now > self.SEARCH_SECONDS:
+                        raise _SearchCancelled
+                def run():
+                    hint = None
+                    try:
+                        check()
+                        if self.localizer is None:
+                            self.localizer = self.factory(check)
+                        # 回调每次重新绑定代次与截止；SIFT 对象只由此单路线程使用。
+                        self.localizer.check_cancelled = check
+                        fix = self.localizer.locate(image, stamp, prior=None, search_radius=None)
+                        check()
+                        if (fix.accepted and fix.captured_at == stamp and fix.position is not None
+                                and len(fix.position) == 2 and all(math.isfinite(v) and abs(v) <= 4096 for v in fix.position)):
+                            hint = tuple(map(float, fix.position)), stamp, time.perf_counter()
+                    except Exception:
+                        pass
+                    finally:
+                        with self.lock:
+                            if not self.closed and generation == self.generation:
+                                self.result, self.completed = hint, True
+                            self.worker = None
+                self.worker = threading.Thread(target=run, name='manual-sift-search', daemon=True)
+                self.worker.start()
+            return None, 'searching'
+
+    def close(self, timeout=.25):
+        with self.lock:
+            self.closed = True
+            self.reset()
+            worker = self.worker
+        if worker is not None:
+            worker.join(max(0., timeout))
+        return worker is None or not worker.is_alive()
+
+
 class _TileCache(OrderedDict):
     """SIFT 单次搜索只需相邻瓦片，长路线不永久持有走过的全部描述子。"""
     def get(self, key, default=None):
@@ -137,25 +328,44 @@ class _TileCache(OrderedDict):
 
 class VisualObserver:
     """每个会话一个绝对坐标系。先验只约束搜索窗口，从不作为测量返回。"""
-    def __init__(self, classify, title, registrar, marker, localizer, arrow, flight, world_hud):
+    def __init__(self, classify, title, registrar, marker, localizer, arrow, flight, world_hud,
+                 *, manual_search=None):
         self.classify, self.title, self.registrar, self.marker = classify, title, registrar, marker
         self.localizer, self.arrow, self.flight, self.world_hud = localizer, arrow, flight, world_hud
+        self.manual_search = manual_search
         self.reset()
 
     def reset(self):
         self.prior = None
         self.on_map = False
+        self._measured_at = self._hint_at = self._shape = self._bigmap_closed_at = None
+        self._manual_fail_at = None
+        if self.manual_search is not None:
+            self.manual_search.reset()
         reset_geometry = getattr(type(self.localizer), 'reset_geometry', None)
         if callable(reset_geometry):
             reset_geometry(self.localizer)
 
+    def close(self):
+        self.reset()
+        return self.manual_search.close() if self.manual_search is not None else True
+
     def observe(self, frame, stamp):
+        if self.manual_search is not None:
+            if not math.isfinite(stamp) or not 0 <= time.perf_counter()-stamp < 2.0:
+                return Observation('等待新的游戏画面')
+            shape = getattr(frame, 'shape', None)
+            if self._shape is not None and shape != self._shape:
+                self.reset()
+            self._shape = shape
         state = self.classify(frame)
         if state.kind == 'bigmap':
             if state.map_level != 'adventure_map' or state.map_name != self.title:
                 self.reset()
                 return Observation('地图标题未确认，请手动打开所选冒险地图', substep='open_map')
             if self.on_map:
+                self._measured_at = stamp
+                self._bigmap_closed_at = None
                 return Observation('锚点已确认，请手动关闭大地图', waiting=True, substep='close_map')
             self.reset()
             # 同帧仿射 + 独立通过形态与空间歧义门的标记，不用视口中心替代。
@@ -166,26 +376,82 @@ class VisualObserver:
                     pos = self.registrar.px_to_world(*marker.pixel, matrix)
                     if all(math.isfinite(v) and abs(v) <= 4096 for v in pos):
                         self.prior, self.on_map = pos, True
+                        self._measured_at = stamp
+                        self._bigmap_closed_at = None
                         return Observation(position=pos, anchor=True, substep='close_map')
             return Observation('未确认玩家标记，请保持大地图开启并移开鼠标', substep='expose_arrow')
-        self.on_map = False
+        if self.on_map:
+            self.on_map = False
+            self._bigmap_closed_at = stamp
+        if self.manual_search is not None:
+            return self._observe_manual(state, frame, stamp)
         if state.kind != 'world' or self.prior is None:
+            # 刚关闭大地图时的淡出过渡帧保留刚锁定的大地图锚点，不立刻清空 prior。
+            if (self.prior is not None and self._bigmap_closed_at is not None
+                    and 0 <= stamp - self._bigmap_closed_at <= 3.0):
+                return Observation('等待大地图关闭完成', waiting=True, substep='close_map')
             self.reset()
             return Observation('请手动打开所选冒险地图，确认玩家位置', substep='open_map')
         if not self.world_hud(state, frame):
+            if (self._bigmap_closed_at is not None and 0 <= stamp - self._bigmap_closed_at <= 3.0):
+                return Observation('等待世界画面恢复', waiting=True, substep='close_map')
             return Observation('未确认世界操作界面，暂停按键与位置记录', substep='relocalize')
-        fix = self.localizer.locate(frame, stamp, prior=self.prior, search_radius=180.)
+        fix = self.localizer.locate(frame, stamp, prior=self.prior, search_radius=260.)
         if not fix.accepted or fix.position is None or fix.captured_at != stamp:
             # 暂时没有纹理仍可在上次实测位置周围重试，不跨缺口连线。
             return Observation('小地图未定位，可手动开图重新定位', world_verified=True,
                                flight=self.flight(frame).status, substep='relocalize')
         self.prior = tuple(map(float, fix.position))
+        self._bigmap_closed_at = None
         arrow = self.arrow.read_frame(frame)
         return Observation(position=self.prior, heading=arrow.heading if arrow.accepted else None,
                            flight=self.flight(frame).status)
 
+    def _observe_manual(self, state, frame, stamp):
+        if state.kind != 'world' or not self.world_hud(state, frame):
+            # 切界面或关大地图过渡期间保留 prior，不丢掉刚确认的位置先验。
+            return Observation('已保留上次坐标，等待游戏世界画面')
+        if self.prior is None:
+            now = time.perf_counter()
+            if self._manual_fail_at is not None and now - self._manual_fail_at >= 3.0:
+                self.manual_search.reset()
+                self._manual_fail_at = None
+            hint, phase = self.manual_search.poll(frame, stamp)
+            if phase == 'failed':
+                if self._manual_fail_at is None:
+                    self._manual_fail_at = now
+                return Observation('小地图自动定位未成功，可按 M 打开大地图快速校准', substep='open_map')
+            if hint is None or stamp <= hint[1]:
+                return Observation('正在从小地图寻找当前位置', substep='relocalize')
+            # 全图结果始终停留在搜索先验，不能直接成为 Observation.position。
+            self.prior, self._hint_at = hint[0], hint[2]
+        if self._hint_at is not None and time.perf_counter() - self._hint_at >= ManualSearch.HINT_SECONDS:
+            self.prior = None
+            self._hint_at = None
+            self.localizer.reset_geometry()
+            return Observation('小地图位置复核未成功，可按 M 打开大地图快速校准', substep='open_map')
+        stale_sec = (stamp - self._measured_at) if self._measured_at is not None else 0.0
+        radius = 450. if stale_sec > 3.5 else 260.
+        fix = self.localizer.locate(frame, stamp, prior=self.prior, search_radius=radius)
+        if (not fix.accepted or fix.position is None or fix.captured_at != stamp
+                or not 0 <= time.perf_counter()-stamp < 2.0
+                or len(fix.position) != 2 or not all(math.isfinite(v) and abs(v) <= 4096 for v in fix.position)):
+            # 超过 8 秒连续失配（例如已传送到远处），重新触发全图搜索。
+            if self._measured_at is not None and stale_sec > 8.0:
+                self.prior = None
+                self._measured_at = None
+                self.manual_search.reset()
+                self.localizer.reset_geometry()
+                return Observation('正在重新搜索小地图位置，或按 M 快速校准', world_verified=True, substep='relocalize')
+            return Observation('正在用新画面复核小地图位置', world_verified=True, substep='relocalize')
+        self.prior = tuple(map(float, fix.position))
+        self._measured_at, self._hint_at, self._bigmap_closed_at = stamp, None, None
+        arrow = self.arrow.read_frame(frame)
+        return Observation('常驻坐标已同步', position=self.prior,
+                           heading=arrow.heading if arrow.accepted else None)
 
-def production_observer(world, units, mask, assets, data_root, checkpoint):
+
+def production_observer(world, units, mask, assets, data_root, checkpoint, *, manual=False):
     import cv2
     from PIL import Image
     from src.autopilot.arrow import ArrowReader
@@ -247,5 +513,49 @@ def production_observer(world, units, mask, assets, data_root, checkpoint):
         return world_frame_allowed(state.kind, state.source, ocr.status['last_call'], None,
                                    check_world_hud(frame, hud, bbox))
     classifier = ScreenClassifier(cache_size=1, ttl=0)
+    search = None
+    if manual:
+        from src.autopilot.localizer import SiftCorridorLocalizer
+
+        class HintLocalizer(SiftCorridorLocalizer):
+            def _tile(self, tx, ty):
+                self.check_cancelled()
+                return super()._tile(tx, ty)
+
+            def _gather(self, u0, v0, u1, v1):
+                import numpy as np
+                from src.autopilot.localizer import TILE
+                h, w = self._gray_corridor.shape
+                u0, v0 = max(0., u0), max(0., v0)
+                u1, v1 = min(float(w-1), u1), min(float(h-1), v1)
+                points, descriptors, count, tiles = [], [], 0, 0
+                for ty in range(int(v0//TILE), int(v1//TILE)+1):
+                    for tx in range(int(u0//TILE), int(u1//TILE)+1):
+                        self.check_cancelled()
+                        tiles += 1
+                        if tiles > 144:
+                            raise _SearchCancelled
+                        tile = self._tile(tx, ty)
+                        if len(tile.points):
+                            selected = ((tile.points[:,0] >= u0) & (tile.points[:,0] <= u1)
+                                        & (tile.points[:,1] >= v0) & (tile.points[:,1] <= v1))
+                            count += int(np.count_nonzero(selected))
+                            if count > 250_000:
+                                raise _SearchCancelled
+                            points.append(tile.points[selected])
+                            descriptors.append(tile.descriptors[selected])
+                self.check_cancelled()
+                if not points:
+                    return np.zeros((0,2),np.float32), np.zeros((0,128),np.float32)
+                return np.concatenate(points), np.concatenate(descriptors)
+
+        def hint_factory(check):
+            hint = HintLocalizer(grid, icon_mask_enabled=mask)
+            hint._tiles = _TileCache()
+            hint.check_cancelled = check
+            hint._matcher = _HintMatcher(hint, hint._matcher)
+            return hint
+
+        search = ManualSearch(hint_factory)
     return VisualObserver(lambda frame: classifier.classify(frame, ocr.ocr, force=True), title, registrar,
-                          marker, localizer, arrow, detect_flight_pixels, world_hud)
+                          marker, localizer, arrow, detect_flight_pixels, world_hud, manual_search=search)

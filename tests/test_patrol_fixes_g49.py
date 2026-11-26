@@ -18,7 +18,7 @@ from src.map.daily_patrol import DailyPatrolStore, PatrolPoint
 from src.map.geometry import Point
 from src.tasks.onetime import special_kibo_scan_task as task_module
 from src.tasks.onetime.special_kibo_scan_task import SpecialKiboScanTask
-from src.tasks.screen_state import ADVENTURE_MAP, WORLD_MAP
+from src.tasks.screen_state import ADVENTURE_MAP, WORLD_MAP, ScreenState
 from tools.camera_navigation_sim import fixture, short_route
 
 
@@ -129,22 +129,24 @@ class FakeClock:
         self.now += seconds
 
 
-def map_switch_task(screens, clock):
+def map_switch_task(screens, clock, *, target='新芽山谷'):
     """``screens``：依次返回的 (is_bigmap, level, banner)。"""
     queue = list(screens)
-    current = {}
+    frame = np.zeros((108, 192, 3), np.uint8)
 
     def classify(frame, force=False):
         is_bigmap, level, banner = queue.pop(0) if len(queue) > 1 else queue[0]
-        current['banner'] = banner
-        return SimpleNamespace(is_bigmap=is_bigmap, map_level=level, map_name=banner)
+        return ScreenState('bigmap' if is_bigmap else 'world', level, banner, (), 'ocr')
 
     task = SimpleNamespace(
-        _patrol_target_map_name=lambda: '新芽山谷', _patrol_budget=lambda: None,
-        _first_fresh_frame=lambda: (None, clock.now), _screen=SimpleNamespace(clear=lambda: None),
-        _classify_screen=classify, _patrol_current_map_name=lambda frame: current['banner'],
+        _patrol_target_map_name=lambda: target, _patrol_budget=lambda: None,
+        _first_fresh_frame=lambda: (frame, clock.now), _screen=SimpleNamespace(clear=lambda: None),
+        _classify_screen=classify, _ocr_boxes=Mock(return_value=[]),
+        _patrol_load_adventure_landmarks=Mock(return_value={
+            '新芽山谷': frozenset({'风障山坞'}), '弗利斯城邦': frozenset({'融冬飞瀑'})}),
         log_info=Mock(), sleep=clock.sleep, _open_bigmap=Mock(return_value=True),
         _patrol_click_world_map_button=Mock(), _patrol_open_target_adventure_map=Mock(return_value=True))
+    task._patrol_read_map_identity = lambda frame, state: SpecialKiboScanTask._patrol_read_map_identity(task, frame, state)
     return task
 
 
@@ -171,6 +173,26 @@ class AdventureMapSwitchTests(unittest.TestCase):
         result, task = self.run_switch([(False, None, ''), (True, ADVENTURE_MAP, '新芽山谷')])
         self.assertTrue(result)
         task._open_bigmap.assert_called_once()
+
+    def test_both_maps_can_be_confirmed_by_their_own_ground_landmark(self):
+        for target, label in (('新芽山谷', '风障山坞'), ('弗利斯城邦', '融冬飞瀑')):
+            with self.subTest(target=target):
+                task = map_switch_task([(True, ADVENTURE_MAP, '')], FakeClock(), target=target)
+                task._ocr_boxes.return_value = [SimpleNamespace(name=label, confidence=.99)]
+                self.assertTrue(SpecialKiboScanTask._patrol_ensure_target_adventure_map(task))
+                task._ocr_boxes.assert_called_once()
+                task._patrol_click_world_map_button.assert_not_called()
+                task._patrol_open_target_adventure_map.assert_not_called()
+                self.assertIn(f'ground_landmark: {label}', task.log_info.call_args.args[0])
+
+    def test_unrelated_text_never_triggers_switch_or_acceptance(self):
+        task = map_switch_task([(True, ADVENTURE_MAP, '')], FakeClock())
+        task._ocr_boxes.return_value = [SimpleNamespace(name='巨刺凶鸟', confidence=.99)]
+        with self.assertRaises(task_module.NavigationError):
+            SpecialKiboScanTask._patrol_ensure_target_adventure_map(task)
+        self.assertEqual(task._ocr_boxes.call_count, 3)
+        task._patrol_click_world_map_button.assert_not_called()
+        task._patrol_open_target_adventure_map.assert_not_called()
 
     def test_stuck_off_bigmap_still_fails_after_attempts(self):
         clock = FakeClock()

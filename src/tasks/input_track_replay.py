@@ -12,16 +12,22 @@ from src.map.input_origin import OriginWindow, departure_digest
 
 from src.map.input_timeline import HORIZONTAL, ReplayDenied, compile_timeline, require
 from src.tasks.input_track_guard import NativeFixHold, PoseDeviation, ReplayRoom
-from src.tasks.input_track_policy import STRICT
+from src.tasks.input_track_policy import FOLLOW_WORLD_LEASE_SECONDS, STRICT
 
 CLOCK = time.perf_counter
 FRESH = .45
+ORIGIN_OBSERVE_SECONDS = 3.
 WORLD_RECHECK = .20  # 采集时钟；提前刷新，绝不跨 FRESH 延长上次 OCR 的授权。
+_FOLLOW_RECOVERY_HEADROOM = .16
+_FOLLOW_RECOVERY_WORLD_AGE = .30
 LATENESS = .045
 POLL = .008
 RECENT_EDGES = 16
 ARROW_BUDGET = .012  # 固定 ROI 单次读取；慢调用不可抢占，只撤下结果并冷却。
 ARROW_COOLDOWN = .10
+_FOLLOW_OUTLINE_ENABLED = True
+_FOLLOW_CONTROL_PRIORITY = True
+_FOLLOW_EARLY_WORLD_TAKE = True
 
 
 class _DispatchTolerance:
@@ -407,6 +413,7 @@ class Observation:
     map_id: str | None = None
     token: tuple | None = None  # 本次观察者/报告/地图/路线/暂停代，不是可续期的许可。
     heading_sigma: float | None = None  # 箭头角度置信信息，不是定位 sigma。
+    profile_rechecked_after: float | None = None  # 本帧重新通过原固定尺度；值是此前被拒帧的时刻。
 
     @property
     def expires(self):
@@ -685,21 +692,44 @@ class ForegroundIO:
     def close(self):
         self.process_handle.Close()
 
+    def _permission_denied(self, reason):
+        report = getattr(self, 'permission_diagnostics', None)
+        if report is not None and 'first_denial' not in report:
+            # 只记录原判定的首个否定项，不再查询窗口，也不持锁等松键。
+            report.setdefault('first_denial',dict(reason=reason, at=CLOCK(), thread=threading.current_thread().name))
+        return False
+
     def active(self):
         t = self.task
-        return (t.enabled and not t.executor.paused and not t.executor.exit_event.is_set()
-                and not t._patrol_interrupted and not t._flight.interruption_reason
-                and getattr(t, '_background_interaction', None) is None and t.executor.interaction is self.io
-                and self.io.hwnd_window.hwnd == self.window[0]
-                and (not hasattr(self, 'replay_context') or self.replay_context()))
+        if not t.enabled:
+            return self._permission_denied('task_disabled')
+        if t.executor.paused:
+            return self._permission_denied('task_paused')
+        if t.executor.exit_event.is_set():
+            return self._permission_denied('executor_stopping')
+        if t._patrol_interrupted or t._flight.interruption_reason:
+            return self._permission_denied('flight_interrupted')
+        if (getattr(t, '_background_interaction', None) is not None or t.executor.interaction is not self.io
+                or self.io.hwnd_window.hwnd != self.window[0]):
+            return self._permission_denied('input_binding_changed')
+        if hasattr(self, 'replay_context') and not self.replay_context():
+            return self._permission_denied('run_context_changed')
+        return True
 
     def allowed(self):
         (hwnd,pid), src = self.window, self.source
         gui = src.gui
-        return (gui.GetForegroundWindow() == hwnd and not gui.IsIconic(hwnd) and gui.IsWindowVisible(hwnd)
-                and gui.GetClientRect(hwnd) == (0,0,1920,1080) and gui.GetClassName(hwnd) == src.classes
-                and src.process.GetWindowThreadProcessId(hwnd)[1] == pid and self.process_live()
-                and gui.GetForegroundWindow() == hwnd and self.active())
+        if gui.GetForegroundWindow() != hwnd:
+            return self._permission_denied('foreground_changed')
+        if gui.IsIconic(hwnd) or not gui.IsWindowVisible(hwnd):
+            return self._permission_denied('window_not_visible')
+        if gui.GetClientRect(hwnd) != (0,0,1920,1080) or gui.GetClassName(hwnd) != src.classes:
+            return self._permission_denied('window_geometry_or_class_changed')
+        if src.process.GetWindowThreadProcessId(hwnd)[1] != pid or not self.process_live():
+            return self._permission_denied('process_identity_or_lifetime_changed')
+        if gui.GetForegroundWindow() != hwnd:
+            return self._permission_denied('foreground_changed_during_check')
+        return self.active()
 
     def idle(self):
         require(self.source.foreground() == self.window, '失焦或绑定窗口变化')
@@ -761,7 +791,7 @@ class TaskObserver:
         self.display_fix = None
         self.frame_seq = 0
         self.stamp = 0.
-        self.world_stamp = -math.inf
+        self.world_stamp = self._follow_air_world_stamp = -math.inf
         self.diagnostics = dict(reference='recording_grid_similarity_v26', samples=0, max_ms={}, last={})
         self.candidate = None
         self._token = self._context()
@@ -795,7 +825,36 @@ class TaskObserver:
     def valid_context(self):
         return getattr(self, '_token', None) is None or self._context() == self._token
 
-    def _heading(self, frame, stamp, row, *, required, soft=False, follow_core=False):
+    def note_follow_vertical_motion(self, fix, course, *, before):
+        # 只收控制器刚核过的升降中位移；下一张原生帧可以用它排除相反朝向，不拿它当箭头。
+        if (not getattr(self,'follow_outline_enabled',False) or fix is not self.candidate
+                or fix.stamp != self.stamp or fix.phase != 'air' or fix.heading is not None
+                or fix.source != 'input_track_sift' or fix.frame_id is None or fix.token is None
+                or fix.token != self._token or not self.valid_context() or not math.isfinite(course)
+                or not CLOCK() < before <= fix.stamp+.20):
+            return
+        self._follow_motion = fix,course,before
+
+    def _motion_reference(self, snapshot, stamp, xy, row):
+        if snapshot is None:
+            return None
+        from src.autopilot.geometry import unit
+        fix, course, before = snapshot
+        now = CLOCK()
+        dt = stamp-fix.stamp
+        if (not self.valid_context() or fix.token != self._token or self.frame_seq != fix.frame_seq+1
+                or row['frame_id'] is None or row['frame_id'] <= fix.frame_id
+                or not 0. < dt <= .20 or not 0. <= now-stamp < .18 or not now < before
+                or not 0. <= now-self.world_stamp < .55 or not all(map(math.isfinite,xy))):
+            return None
+        units = self.task._patrol_units
+        dx,dy = (v-p for v,p in zip(xy,fix.xy))
+        ux,uy = unit(course)
+        if math.hypot(dx,dy) > (.75+18.*dt)*units or dx*ux+dy*uy < -.5*units:
+            return None
+        return dict(captured_at=fix.stamp, frame_seq=fix.frame_seq, course=course, valid_until=before)
+
+    def _heading(self, frame, stamp, row, *, required, soft=False, follow_core=False, motion=None):
         row.update(heading=None, heading_reason='rate_limited', heading_raw=None)
         if not required and (stamp < getattr(self, 'arrow_after', -math.inf)
                              or CLOCK()-stamp >= FRESH-ARROW_BUDGET):
@@ -807,12 +866,39 @@ class TaskObserver:
                 row['arrow_primary'] = arrow.to_dict()
             ref = getattr(self, '_last_reliable_arrow', None)
             if (follow_core and not arrow.accepted and arrow.reason in ('off_center', 'score') and ref is not None
-                    and 0. < stamp-ref[0] <= .85 and CLOCK()-stamp < .20):
-                core = self.arrow.read_follow_core(frame, arrow)
-                if core.accepted and CLOCK()-stamp < .20 and abs((core.heading-ref[1]+180.) % 360.-180.) <= 30.:
-                    row['heading_baseline_reason'] = arrow.reason
-                    row['heading_source'] = core.source
-                    arrow = core
+                    and 0. < stamp-ref[0] <= .90 and CLOCK()-stamp < .20):
+                core = self.arrow.read_follow_core(frame, arrow,
+                    allow_isolated=getattr(self, 'follow_visual_recheck', False))
+                if core.accepted and CLOCK()-stamp < .20:
+                    isolated = core.source == 'follow_isolated_core_sprite'
+                    tight = isolated or core.source == 'follow_tight_core_sprite'
+                    if (stamp-ref[0] <= (.65 if isolated else .90 if tight else .85)
+                            and abs((core.heading-ref[1]+180.) % 360.-180.) <= (18. if tight else 30.)):
+                        row.update(heading_baseline_reason=arrow.reason, heading_source=core.source,
+                                   heading_reference={'captured_at': ref[0], 'heading': ref[1]})
+                        arrow = core
+            if (follow_core and getattr(self, 'follow_outline_enabled', False) and not arrow.accepted
+                    and arrow.reason in ('off_center','score') and ref is not None and 0. < stamp-ref[0] <= .65
+                    and (now := CLOCK())-before < ARROW_BUDGET and 0. <= now-stamp < .20):
+                outline = self.arrow.read_follow_outline(frame)
+                row['arrow_outline'] = outline.to_dict()
+                now = CLOCK()
+                if (outline.accepted and abs((outline.heading-ref[1]+180.) % 360.-180.) <= 18.
+                        and now-before < ARROW_BUDGET and 0. <= now-stamp < .20):
+                    row.update(heading_baseline_reason=arrow.reason, heading_source=outline.source,
+                               heading_reference={'captured_at': ref[0], 'heading': ref[1]})
+                    arrow = outline
+            if (follow_core and motion is not None and not arrow.accepted and arrow.reason in ('off_center','score')
+                    and (ref is None or stamp-ref[0] > .65)
+                    and (now := CLOCK())-before < ARROW_BUDGET and now < motion['valid_until']):
+                outline = self.arrow.read_follow_corroborated_outline(frame)
+                row['arrow_motion_outline'] = outline.to_dict()
+                now = CLOCK()
+                if (outline.accepted and abs((outline.heading-motion['course']+180.) % 360.-180.) <= 12.
+                        and now-before < ARROW_BUDGET and 0. <= now-stamp < .18 and now < motion['valid_until']):
+                    row.update(heading_baseline_reason=arrow.reason, heading_source=outline.source,
+                               heading_motion_reference=motion)
+                    arrow = outline
             h = arrow.heading if arrow.accepted else None
             sigma = getattr(arrow, 'sigma_deg', None)
             row.update(heading=h, heading_reason=arrow.reason, heading_raw=arrow.raw_heading,
@@ -848,21 +934,142 @@ class TaskObserver:
     def observe_control(self):
         return self._sample(heading=True, warm=False, soft_heading=True)
 
+    def enable_follow_world_probe(self):
+        """空中跟飞才启动后台确认；原点、起飞和原始宏保持同步首证。"""
+        from src.experiment_registry import (RECORDED_FOLLOW_EARLY_WORLD_TAKE, RECORDED_FOLLOW_POSE_PRIORITY,
+                                             RECORDED_FOLLOW_WORLD_HANDOFF)
+        from src.tasks.screen_state import FollowWorldProbe
+        engine = getattr(self.task, 'ocr_engine', None)
+        if not callable(getattr(type(engine), 'try_ocr_with_status', None)):
+            self.diagnostics['world_ocr_worker'] = {'mode': 'synchronous', 'reason': 'unavailable'}
+            return
+        self._follow_world_probe = FollowWorldProbe(engine.try_ocr_with_status, clock=CLOCK,
+                                                  interval=WORLD_RECHECK, max_age=FRESH)
+        self.follow_pose_priority = True
+        stats = self.diagnostics['world_ocr_worker'] = self._follow_world_probe.stats
+        stats['pose_priority_version'] = RECORDED_FOLLOW_POSE_PRIORITY['version']
+        stats['world_handoff_version'] = RECORDED_FOLLOW_WORLD_HANDOFF['version']
+        self.follow_early_world_take = _FOLLOW_EARLY_WORLD_TAKE
+        if self.follow_early_world_take:
+            stats['early_take_version'] = RECORDED_FOLLOW_EARLY_WORLD_TAKE['version']
+
+    def close_follow_world_probe(self):
+        probe = getattr(self, '_follow_world_probe', None)
+        self._follow_world_probe = None
+        self.follow_pose_priority = False
+        if probe is not None:
+            probe.close()
+
+    def _take_follow_world_probe(self, probe, stamp, phase, row, world_evidence, *, before_capture=False, after_pose=False):
+        take = getattr(probe, 'take_before', None) if after_pose else probe.take
+        if take is None:
+            return
+        result = take(self.frame_seq) if after_pose else take()
+        token = getattr(self, '_token', None)
+        if result is not None:
+            source = result.source
+            now = CLOCK()
+            details = dict(frame_seq=source.seq, frame_id=source.frame_id, captured_at=source.stamp,
+                           completed_at=result.completed_at, elapsed_ms=result.elapsed_ms,
+                           kind=result.kind, status=result.status, taken_at=now, before_capture=before_capture,
+                           after_pose=after_pose)
+            probe.stats['last'] = row['world_ocr_result'] = details
+            seq_limit = self.frame_seq if before_capture else self.frame_seq-1
+            if (source.token != token or not 0 < source.seq <= seq_limit
+                    or not self.world_stamp < source.stamp <= stamp
+                    or not source.stamp <= result.completed_at <= now < source.stamp+FOLLOW_WORLD_LEASE_SECONDS):
+                details['decision'] = 'stale_or_wrong_source'
+                probe.stats['dropped'] += 1
+            elif result.kind == 'bigmap':
+                details['decision'] = 'blocked'
+                raise ReplayDenied('已明确进入非世界界面')
+            elif result.kind == 'world' and phase == 'airborne':
+                require(self.valid_context(), '确认世界画面期间所属运行或暂停代已改变')
+                # OCR 对应的原帧已通过 HUD / 空中状态；后台完成时间不能当作采集时刻。
+                self.world_stamp = self._follow_air_world_stamp = source.stamp
+                row['world_stamp'] = source.stamp
+                details['lease_refreshed'] = world_evidence(source.stamp, source.seq) is True
+                probe.stats['accepted'] += 1
+                details['decision'] = 'accepted'
+                if before_capture:
+                    probe.stats['early_accepted'] = probe.stats.get('early_accepted',0)+1
+            else:
+                details['decision'] = 'not_confirmed'
+                probe.stats['dropped'] += 1
+
+    def _submit_follow_world_probe(self, probe, frame, row, *, before=None):
+        from src.tasks.screen_state import WorldScreenSource
+        now = CLOCK()
+        if not self.valid_context() or (before is not None and now >= before):
+            return
+        source = WorldScreenSource(row['stamp'], self.frame_seq, row['frame_id'], getattr(self, '_token', None))
+        if probe.submit(frame, source):
+            probe.stats['last_submission'] = dict(frame_seq=source.seq, captured_at=source.stamp,
+                                                  submitted_at=now, after_pose=before is not None)
+
+    def _follow_pose_has_priority(self, before):
+        return (before is not None and self.world_stamp == getattr(self, '_follow_air_world_stamp', -math.inf)
+                and 0. < before-(now := CLOCK()) <= _FOLLOW_RECOVERY_HEADROOM
+                and 0. <= now-self.world_stamp < _FOLLOW_RECOVERY_WORLD_AGE)
+
     def observe_follow(self, world_evidence):
         return self._sample(heading=True, warm=False, soft_heading=True, world_evidence=world_evidence)
 
-    def _sample(self, *, heading, warm, soft_heading=False, world_evidence=None):
+    def observe_follow_recovery(self, world_evidence, *, before):
+        # 两帧恢复或直段 W 等待中给位姿优先；不是新租期。
+        return self._sample(heading=True, warm=False, soft_heading=True,
+                            world_evidence=world_evidence, recovery_before=before)
+
+    def begin_follow_rejoin(self, prior):
+        self.close_follow_world_probe()
+        self.display.latest = self.display_fix = self.candidate = None
+        self.world_stamp = self._follow_air_world_stamp = -math.inf
+        self._follow_motion = None
+        self._rejoin_prior = tuple(prior)  # 只供搜索，不提交给定位先验或显示。
+
+    def observe_rejoin(self, *, expanded=False):
+        require(hasattr(self,'_rejoin_prior'), '未进入松键重新取证阶段')
+        owner = getattr(self.display,'owner',None)
+        require(not expanded or owner is None or not owner.held and not owner.submitting,
+                '持键时不运行扩大定位搜索')
+        return self._sample(heading=True,warm=False,soft_heading=True,world_evidence=lambda *_:None,
+                            search_prior=self._rejoin_prior,search_radius=360. if expanded else 180.)
+
+    def set_follow_rejoin_owner(self, owner):
+        self.display.latest = None
+        self.display.owner = owner
+
+    def follow_rejoin_stage(self, stage):
+        if stage != getattr(self,'_rejoin_stage',None):
+            self._rejoin_stage = stage
+            update = getattr(self.task,'_first_stage',None)
+            if callable(update):
+                update(stage)
+
+    def publish_rejoin(self, fix):
+        self.publish(fix,0.)  # 显式跟飞不读原宏时轴；这里只发布本次原生实测点。
+
+    def end_follow_rejoin(self):
+        self.__dict__.pop('_rejoin_prior',None)
+        self.__dict__.pop('_rejoin_stage',None)
+
+    def _sample(self, *, heading, warm, soft_heading=False, world_evidence=None, recovery_before=None,
+                search_prior=None, search_radius=180.):
         from src.tasks.input_track_policy import STRICT
         from src.image.flight_pixel_detector import detect_flight_pixels
         from src.image.world_frame_guard import check_world_hud
         from src.map.patrol_motion import fast_bigmap
+        from src.map.recording_localizer import RecordingSiftLocalizer
         t = self.task
         start = CLOCK()
         row = dict(stage='warmup' if warm else 'live', ms={})
         policy = getattr(self, 'policy', STRICT)
+        previous_phase = self.diagnostics.get('last',{}).get('phase')
         self.diagnostics['last'] = row
+        snapshot = getattr(self, '_follow_motion', None)
+        self._follow_motion = None  # 只对紧随其后的新帧有效；定位失读和地面帧也消费。
         if world_evidence is not None:
-            self.follow_position_miss = None
+            self.follow_position_miss = self.follow_profile_gap = None
 
         def soft_miss(reason):
             row['soft_miss'] = reason
@@ -884,6 +1091,11 @@ class TaskObserver:
             measure('budget', t._patrol_budget)
             if getattr(self, '_token', None) is not None:
                 require(self._context() == self._token, '输入轨观察者所属运行、路线或暂停代已改变')
+            probe = getattr(self, '_follow_world_probe', None) if world_evidence is not None else None
+            if probe is not None and getattr(self,'follow_early_world_take',False) and previous_phase=='airborne':
+                # 已完成结果的源帧已过 HUD／空中门。别等下一帧截图和 HUD 复核才交付世界证据；
+                # 这只维持原按键的旧位置许可，当前帧仍须另过完整视觉门。
+                self._take_follow_world_probe(probe,self.stamp,previous_phase,row,world_evidence,before_capture=True)
             try:
                 frame, stamp = measure('frame', lambda: next(t._first_fresh_frames(time_out=FRESH, previous=self.stamp)))
             except Exception as exc:
@@ -900,7 +1112,13 @@ class TaskObserver:
                        source='input_track_sift', run_id=getattr(self, '_token', (None,)*3)[2],
                        map_id=getattr(self.display, 'map_id', None), route_id=getattr(self.display, 'route_id', None))
             require(frame.shape == (1080,1920,3) and not fast_bigmap(frame), '非世界画面或分辨率变化')
-            refreshed_world = warm or stamp-self.world_stamp >= WORLD_RECHECK
+            refreshed_world = probe is None and (warm or stamp-self.world_stamp >= WORLD_RECHECK)
+            if refreshed_world and world_evidence is not None and self._follow_pose_has_priority(recovery_before):
+                # 给第二张恢复帧先做 HUD/位置/箭头，沿用尚新鲜的空中世界证据。
+                # 不改 world_stamp、不发刷新回调；后续帧仍按原时钟做 OCR。
+                refreshed_world = False
+                row['world_recheck_deferred'] = 'heading_recovery'
+                self.diagnostics['world_recheck_deferrals'] = self.diagnostics.get('world_recheck_deferrals', 0)+1
             if refreshed_world:
                 state = measure('forced_ocr', lambda: t._classify_screen(frame, force=True))
                 row.update(screen=state.kind, screen_source=state.source)
@@ -921,53 +1139,97 @@ class TaskObserver:
             phase = measure('phase', lambda: detect_flight_pixels(frame)).status
             row['phase'] = phase
             require(policy.tolerant or phase in ('airborne','ground'), '飞行 HUD 观测无效')
+            pose_first = False
+            if probe is not None:
+                self._take_follow_world_probe(probe,stamp,phase,row,world_evidence)
+                if phase == 'airborne':
+                    pose_first = getattr(self, 'follow_pose_priority', False) and self._follow_pose_has_priority(recovery_before)
+                    if pose_first:
+                        row['world_ocr_order'] = 'after_pose'
+                    else:
+                        self._submit_follow_world_probe(probe,frame,row)
             if world_evidence is not None and refreshed_world and phase in ('airborne','ground'):
                 require(self.valid_context(), '确认世界画面期间所属运行或暂停代已改变')
                 self.world_stamp = row['world_stamp'] = stamp
                 if phase == 'airborne':
+                    self._follow_air_world_stamp = stamp
                     world_evidence(stamp, self.frame_seq)
-            fix = measure('sift', lambda: self.matcher.locate(frame,stamp,prior=self.prior,search_radius=180.))
+            recorded_geometry = isinstance(self.matcher, RecordingSiftLocalizer)
+            if recorded_geometry:
+                self.matcher.follow_profile_retry = (world_evidence is not None and phase == 'airborne'
+                                                     and getattr(self, 'follow_visual_recheck', False))
+            prior = self.prior if search_prior is None else search_prior
+            fix = measure('sift', lambda: self.matcher.locate(frame,stamp,prior=prior,search_radius=search_radius))
+            if search_prior is not None:
+                row['rejoin_search'] = dict(prior=list(prior),radius=search_radius)
             row['fix'] = fix.to_dict()
-            from src.map.recording_localizer import RecordingSiftLocalizer
-            if isinstance(self.matcher, RecordingSiftLocalizer):
-                row['geometry'] = self.matcher.geometry
+            geometry = {}
+            if recorded_geometry:
+                geometry = row['geometry'] = self.matcher.geometry
                 results = self.diagnostics.setdefault('geometry_results', dict(accepted=0, rejected=0, reasons={}, recent=[]))
                 results['accepted' if fix.accepted else 'rejected'] += 1
                 reason = fix.reason or 'accepted'
-                results['reasons'][reason] = results['reasons'].get(reason, 0)+1
-                results['recent'].append(dict(frame_seq=self.frame_seq, stamp=stamp, accepted=fix.accepted,
-                    reason=reason, path=self.matcher.geometry.get('path'), elapsed_ms=row['ms']['sift']))
+                brief = dict(frame_seq=self.frame_seq, stamp=stamp, accepted=fix.accepted,
+                             reason=reason, path=geometry.get('path'), elapsed_ms=row['ms']['sift'])
+                if 'profile_retry' in geometry:
+                    brief.update(profile_retry=geometry['profile_retry'], profile_retry_at=geometry['profile_retry_at'])
+                if reason == 'recording_geometry_profile_current_geometry_disagreement':
+                    fixed = geometry['fixed']
+                    brief.update((k,fixed[k]) for k in ('scale_delta','rotation_delta','center_delta_px') if k in fixed)
+                results['recent'].append(brief)
                 del results['recent'][:-16]
             if not fix.accepted or fix.position is None:
                 if policy.tolerant:
+                    # 几何失读不妨碍同一批次已经完成的界面确认及时交付。
+                    if probe is not None and phase == 'airborne':
+                        self._take_follow_world_probe(probe,stamp,phase,row,world_evidence,after_pose=True)
+                    if pose_first:
+                        self._submit_follow_world_probe(probe,frame,row,before=recovery_before)
                     if world_evidence is not None and phase == 'airborne' and self.valid_context():
                         self.follow_position_miss = (stamp, self.frame_seq, getattr(fix, 'reason', ''))
+                        if geometry.get('profile_retry') == 'waiting':
+                            self.follow_profile_gap = geometry['profile_retry_at']
                     return soft_miss('position_quality_unknown')
                 self.display.latest = None
                 return None  # prior 不是实测；不续租。
             require(fix.captured_at == stamp, '定位与截图不是同帧')
             xy = tuple(map(float, fix.position))
-            h = self._heading(frame, stamp, row, required=heading, soft=soft_heading,
-                              follow_core=world_evidence is not None and phase == 'airborne')
+            air_follow = world_evidence is not None and phase == 'airborne'
+            motion = self._motion_reference(snapshot,stamp,xy,row) if air_follow and recorded_geometry else None
+            h = self._heading(frame, stamp, row, required=heading, soft=soft_heading,follow_core=air_follow,motion=motion)
             if getattr(self, '_token', None) is not None:
                 require(self._context() == self._token, '读取定位期间所属运行或暂停代已改变')
+            if probe is not None and air_follow:
+                self._take_follow_world_probe(probe,stamp,phase,row,world_evidence,after_pose=True)
             if world_evidence is not None:
                 recent = self.diagnostics.setdefault('recent_follow_arrows', [])
                 recent.append(dict(frame_seq=self.frame_seq, stamp=stamp, xy=list(xy), sigma=float(fix.sigma),
                                    heading=h, reason=row['heading_reason'], source=row.get('heading_source'),
-                                   primary=row.get('arrow_primary')))
+                                   reference=row.get('heading_reference'), primary=row.get('arrow_primary'),
+                                   **({'outline': row['arrow_outline']} if 'arrow_outline' in row else {}),
+                                   **({'motion_outline': row['arrow_motion_outline'],
+                                       'motion_reference': row.get('heading_motion_reference')}
+                                      if 'arrow_motion_outline' in row else {})))
                 del recent[:-16]
+                if (phase == 'airborne' and h is None and row.get('arrow_primary') is not None
+                        and callable(getattr(type(t), '_patrol_remember_heading_failure', None))):
+                    # 保留真正被拒的同帧，不能拿最终逾期但已经读出朝向的画面顶替。
+                    t._patrol_remember_heading_failure(frame, captured_at=stamp, frame_id=frame_id,
+                                                       details=recent[-1])
             self.frame = frame
             observed = Observation(stamp, xy, float(fix.sigma), 'air' if phase=='airborne' else 'ground' if phase=='ground' else 'unknown',
                 h, self.world_stamp, source='input_track_sift' if fix.backend == 'sift' else fix.backend,
                 frame_seq=self.frame_seq, frame_id=frame_id, run_id=row['run_id'],
                 route_id=row['route_id'], map_id=row['map_id'], token=getattr(self, '_token', None),
-                heading_sigma=row.get('heading_sigma'))
+                heading_sigma=row.get('heading_sigma'),
+                profile_rechecked_after=geometry.get('profile_retry_at') if geometry.get('profile_retry') == 'confirmed' else None)
             self.candidate = observed
             if not warm and fix.backend == 'sift':
                 self.display_fix = observed
             else:
                 self.display.latest = None
+            if pose_first:
+                self._submit_follow_world_probe(probe,frame,row,before=recovery_before)
             return observed
         except Exception:
             # 同帧门拒绝就撤下显示，不等调度器收尾或租期走完。
@@ -1004,13 +1266,18 @@ class TaskObserver:
                         captured_at=fix.stamp, checkpoint=False,
                         input_frame=dict(source='input_track_sift', frame_seq=self.frame_seq,
                                          map_id=self.display.map_id, route_id=self.display.route_id, **action))
-        t._special_capture(self.frame, pose=fix.xy, pose_error=fix.sigma, pose_verified=False, frame_stamp=fix.stamp)
+        follow = getattr(self, 'follow_publish', None)
+        if follow is not None:
+            # 跟飞优先：观察和实测轨迹照常，非控制识别不在持键路径执行，也不补扫旧帧。
+            follow['trace_samples'] += 1
+        else:
+            t._special_capture(self.frame, pose=fix.xy, pose_error=fix.sigma, pose_verified=False, frame_stamp=fix.stamp)
 
 
 def origin_frame(observer, io, deadline, *, plan, units, diagnostics=None, after=-math.inf, seed_lease=False):
     # 三个分别采集的实测帧；冷启动不消耗这个窗口，亦不能提供其中一票。
     gate = {} if diagnostics is None else diagnostics
-    wall = min(deadline, CLOCK()+3.)
+    wall = min(deadline, CLOCK()+ORIGIN_OBSERVE_SECONDS)
     candidate_policy = getattr(observer, 'policy', STRICT)
     policy = candidate_policy if isinstance(candidate_policy, type(STRICT)) else STRICT
     window, last_stamp = OriginWindow(), after
@@ -1410,9 +1677,21 @@ def run(task, plan, origin, error, base, report, *, follower=None):
         report.update(tp_origin_distance=distance, tp_origin_error=error)
         require(task._flight.release_all() is True, '未确认上一个输入所有者退出')
         io = ForegroundIO(task)
+        if follower is not None:
+            io.permission_diagnostics = {}
         gate = report['origin_gate'] = dict(stage='warmup')
         before = CLOCK()
         observer = TaskObserver(task,origin,base)
+        if follower is not None and _FOLLOW_CONTROL_PRIORITY:
+            from src.experiment_registry import RECORDED_FOLLOW_CONTROL_PRIORITY
+            report['follow_publish'] = observer.follow_publish = dict(
+                version=RECORDED_FOLLOW_CONTROL_PRIORITY['version'], discoveries='paused', trace_samples=0)
+        if follower is not None and _FOLLOW_OUTLINE_ENABLED:
+            from src.experiment_registry import RECORDED_FOLLOW_OUTLINE
+            prepare_outline = getattr(getattr(observer,'arrow',None), 'prepare_follow_outline', None)
+            if callable(prepare_outline) and prepare_outline():
+                observer.follow_outline_enabled = True
+                report['heading_outline_version'] = RECORDED_FOLLOW_OUTLINE['version']
         from src.tasks.input_track_policy import RECORDED_V34
         observer.policy = RECORDED_V34  # 预热／起点沿用原资格；运行开始后才放宽观测复核。
         # 跟飞按空间触发，不能把原宏的时钟按键注释冒充本次实测状态。
@@ -1432,14 +1711,17 @@ def run(task, plan, origin, error, base, report, *, follower=None):
         gate['warmup_ms'] = round(1000*(CLOCK()-before),2)
         require(io.idle(), '预热后未处于前台空闲状态')
         require(CLOCK() < min(before+10.,reserve), '无按键预热超时')
-        first = origin_frame(observer,io,reserve,plan=plan,units=units,diagnostics=gate,after=after,
-                             **({'seed_lease':True} if follower is not None else {}))
+        # 跟飞首键接手会再核对新鲜原点；不要求这张无键准备帧预留持键租期。
+        first = origin_frame(observer,io,reserve,plan=plan,units=units,diagnostics=gate,after=after)
         observer.policy = RECORDED_DEFAULT
         if follower is not None:
+            from src.experiment_registry import RECORDED_FOLLOW_VISUAL
             from src.map.recording_localizer import RecordingSiftLocalizer
             matcher = getattr(observer, 'matcher', None)
             if isinstance(matcher, RecordingSiftLocalizer):
                 matcher.fixed_geometry_seconds = .060
+                observer.follow_visual_recheck = True
+                report['visual_recheck_version'] = RECORDED_FOLLOW_VISUAL['version']
         if plan.samples[0]['phase'] == 'air' and first.phase == 'ground':
             overlap = launch_envelope(plan,units)
             require(plan.ground_space_confirmed or overlap, '现场地面与录制空中原点不同，缺少可核验的原轨起步位移；不会额外起飞。')
@@ -1464,4 +1746,7 @@ def run(task, plan, origin, error, base, report, *, follower=None):
         raise
     finally:
         if io is not None:
+            permission = getattr(io, 'permission_diagnostics', None)
+            if isinstance(permission,dict) and permission:
+                report['input_permission'] = dict(permission)
             io.close()

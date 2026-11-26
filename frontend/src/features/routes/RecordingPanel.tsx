@@ -95,16 +95,16 @@ export function RecordingPanel({ mid, ready, modeSwitch, adopt }: {
         (state.guide?.text || '停录收尾中：保持游戏前台，松开按键并保持鼠标静止。') : !ready ? '先准备当前地图目录。' : session && !sameMap ? '切回本次录制的地图。' : recording ?
         (state.guide?.text || ({ anchor:'按 M 打开所选冒险地图，等待确认玩家锚点。', origin:'按 Esc 关闭大地图，松开按键并保持鼠标静止，等原点就绪。',
           ready:`核对${state.guide?.phase_name==='air'?'空中':state.guide?.phase_name==='ground'?'地面':'移动'}状态后开始手动操作。`,
-          recording:'继续手动操作；收尾时松开所有按键，等待末次定位。', gap:'重新打开同一冒险地图定位；缺口不是实测轨迹。', review:'查看下方原因，停止并复核本段或重新录制。',
+          recording:'停稳松键后，可在游戏内按住 Alt 点 HUD「停录」，或切回软件点「结束录制」。', gap:'重新打开同一冒险地图定位；缺口不是实测轨迹。', review:'查看下方原因，停止并复核本段或重新录制。',
           finishing:'等待末次定位。', idle:'等待录制状态同步。', stopped:'等待停止回执。' }[state.guide?.phase ?? 'idle'])) : stopped ? '核对预览后采用，可继续手动编辑，再用工作台的「保存」保存。' : activeTask ? '先停止巡航任务。' : '在预期出发 TP 附近准备好，再点「开始录制」。'}</p>
-      {finishing && <p className="text-xs text-muted-foreground">留在游戏前台；切出或超时将保留警告，也可以直接丢弃。</p>}
+      {finishing && <p className="text-xs text-muted-foreground">正在收尾，松开按键并保持鼠标静止。</p>}
       {recording && !finishing && <><p className="text-xs text-muted-foreground">{state.stage}</p>
-        {state.guide && state.guide.end_state !== 'none' && <p className="text-xs">{{ held:'收尾：先松开所有按键。', settling:'收尾：保持鼠标静止。', pending_fix:'收尾：等待下一次定位覆盖最近输入。', covered:'最近输入已有后续定位；不代表整轨可以复播。' }[state.guide.end_state]}</p>}</>}
+        {state.guide && state.guide.end_state !== 'none' && <p className="text-xs">{{ held:'收尾：请先松开所有按键。', settling:'收尾：保持鼠标静止。', pending_fix:'收尾：等待最后一次定位…', covered:'已停稳，现在可按住 Alt 点 HUD「停录」或切回软件结束录制。' }[state.guide.end_state]}</p>}</>}
     </section>
-    {!stopped && <details className="mt-3 text-xs"><summary className="cursor-pointer font-medium">完整录制步骤</summary><ol className="list-decimal space-y-1 pl-5 text-sm">
-      <li>从预期的传送点（TP）附近开始；草稿不能把角色传送到任意录制起点。开始后切回游戏，手动打开顶部显示所选地名的「冒险地图」，不要切到世界地图选区页。等到确认玩家锚点。</li>
-      <li>手动关闭大地图，松开移动键、空格、Ctrl 和 Shift，暂时不要移动鼠标。等 HUD 提示「原点已就绪」，并确认显示的地面／空中状态和实际一致，再开始移动或起飞；仅看到第一个位置还不够。结束时建议留在游戏前台，在 HUD 点「停录」，松开全部按键、保持鼠标静止，等收尾完成再切回录制页。</li>
-      <li>失去定位后重新打开同一冒险地图定位。地图上实线为实测轨迹，点线只连接缺口两端，不代表实际飞行路径。含缺口的轨迹可编辑查看，但不能连续按键回放。</li>
+    {!stopped && <details className="mt-3 text-xs"><summary className="cursor-pointer font-medium">录制步骤说明</summary><ol className="mt-1.5 list-decimal space-y-1.5 pl-5 text-xs leading-relaxed text-muted-foreground">
+      <li>先传送到出发点附近，点「开始录制」后切回游戏，按 M 打开当前冒险地图等待定位。</li>
+      <li>按 Esc 关闭大地图，松开按键并静止 1 秒，等 HUD 提示「原点已就绪」后开始飞行。</li>
+      <li>飞到终点后松开所有按键停稳 1 秒：在游戏内按住 Alt 呼出鼠标点击 HUD「停录」，或直接切回软件点击「结束录制」即可。</li>
     </ol></details>}
     {!allowed && <p role="status" className="mt-3 text-sm text-warning">{health.data?.readonly || health.data?.simulate ? '只读或模拟模式不能录制，不会监听游戏按键。' : '尚未确认运行环境，录制不可用。'}</p>}
     {!ready && <p className="mt-2 text-sm text-warning">当前地图目录未就绪。</p>}

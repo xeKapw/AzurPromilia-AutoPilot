@@ -618,14 +618,21 @@ def compile_timeline(raw, waypoints, *, air_speed, ground_speed=None, allowed=No
     for row in actions:
         key, phase = row['key'], row['phase']
         if phase in ('takeoff', 'landing'):
-            require(key == ('Space' if phase == 'takeoff' else 'Ctrl'), '未确认的起落组合')
+            require(key == 'Space' if phase == 'takeoff' else key in ('Ctrl', 'T'), '未确认的起落组合')
         elif key in VERTICAL:
             require(phase == 'air', '未确认的地面升降输入')
         if key in HORIZONTAL and phase not in ratios:
-            ref, current = ((raw['reference_speed'], air_speed) if phase == 'air'
-                            else (raw.get('ground_reference_speed'), ground_speed))
-            require(number(current, 1, 9999) and number(ref, 1, 9999), f'{phase} 缺少独立的当前或录制速度')
-            ratios[phase] = ref / current
+            if phase == 'air':
+                ref, current = raw['reference_speed'], air_speed
+                require(number(current, 1, 9999) and number(ref, 1, 9999), f'{phase} 缺少独立的当前或录制速度')
+                ratios[phase] = ref / current
+            else:
+                ref, current = raw.get('ground_reference_speed'), ground_speed
+                if ref is None:
+                    ratios[phase] = 1.0
+                else:
+                    require(number(current, 1, 9999) and number(ref, 1, 9999), f'{phase} 缺少独立的当前或录制速度')
+                    ratios[phase] = ref / current
         starts[row['start']].append(row)
         stops[row['end']].append(row)
 

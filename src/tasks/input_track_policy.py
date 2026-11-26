@@ -2,6 +2,9 @@
 from dataclasses import asdict, dataclass, replace
 
 
+FOLLOW_WORLD_LEASE_SECONDS = .65  # 同一证据的有效期，只由原截图时刻起算。
+
+
 @dataclass(frozen=True)
 class PlaybackPolicy:
     version: str

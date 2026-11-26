@@ -26,7 +26,7 @@ def build_track(trace, selected, actions):
             if not a['confirmed']:
                 problems['部分按键的含义、起点或松开时刻未确认。'] = None
             if a['confirmed'] and a['kind'] in ('takeoff', 'takeoff_tap', 'landing'):
-                key = 'Ctrl' if a['kind']=='landing' else 'Space'
+                key = a['keys'][0] if a['kind'] == 'landing' and a.get('keys') else ('Ctrl' if a['kind']=='landing' else 'Space')
                 gestures[seg, key].append((a['start'], a['end']))
     for seg, keys, start, end, complete in trace.intervals:
         if seg not in segments:

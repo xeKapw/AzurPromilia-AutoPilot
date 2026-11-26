@@ -17,6 +17,7 @@ MAX_ROTATION = 1.5
 PROFILE_AGE = 2.
 PROFILE_GAP = .04
 PROFILE_SPAN = .12
+FOLLOW_PROFILE_RECHECK_SECONDS = .35
 GEOMETRY_SECONDS = .025
 RESIDUAL_PX = 2.5
 
@@ -221,28 +222,31 @@ def fixed_geometry(query, target, center, matrix, *, max_seconds=GEOMETRY_SECOND
     current, shift = _fit(q[inside], t[inside])
     current_scale, current_rotation = _describe(current)
     position = matrix@c+offset
-    if (abs(current_scale-scale) > .004 or abs(current_rotation-rotation) > .4
-            or np.linalg.norm(current@c+shift-position) > 1.5):
+    details.update(scale=scale, rotation_deg=rotation, current_scale=current_scale,
+                   current_rotation_deg=current_rotation, scale_delta=current_scale-scale,
+                   rotation_delta=current_rotation-rotation,
+                   center_delta_px=float(np.linalg.norm(current@c+shift-position)))
+    if (abs(details['scale_delta']) > .004 or abs(details['rotation_delta']) > .4
+            or details['center_delta_px'] > 1.5):
         return finish('profile_current_geometry_disagreement', **details)
-    return finish('validated_fixed_geometry', accepted=True, center=position.tolist(),
-                  scale=scale, rotation_deg=rotation, current_scale=current_scale,
-                  current_rotation_deg=current_rotation, scale_delta=current_scale-scale,
-                  rotation_delta=current_rotation-rotation, **details)
+    return finish('validated_fixed_geometry', accepted=True, center=position.tolist(), **details)
 
 
 class RecordingSiftLocalizer(SiftCorridorLocalizer):
     """原点建档后冻结尺度；每个位置仍由本帧纹理验证，不因旧档案续位置租期。"""
     fixed_geometry_seconds = GEOMETRY_SECONDS
+    follow_profile_retry = False
+
     def __post_init__(self):
         super().__post_init__()
         self._geometry_samples = deque(maxlen=6)
         self._geometry_stamp = -math.inf
-        self._active_profile = None
+        self._active_profile = self._profile_retry = None
         self.geometry = dict(version=VERSION, accepted=False, reason='warming')
 
     def reset_geometry(self):
         self._geometry_samples.clear()
-        self._active_profile = None
+        self._active_profile = self._profile_retry = None
 
     def _profile(self, stamp):
         active = self._active_profile
@@ -268,25 +272,60 @@ class RecordingSiftLocalizer(SiftCorridorLocalizer):
         self.geometry = dict(version=VERSION, accepted=False, reason='missing_correspondences',
                              raw=legacy.to_dict(), sigma_role='uncalibrated_conservative_not_accuracy')
         if (roi is None or not math.isfinite(captured_at) or captured_at <= self._geometry_stamp
-                or prior is None or search_radius is None or not correspondences):
+                or prior is None or search_radius is None):
+            return replace(legacy, accepted=False, reason='recording_geometry_missing')
+        if self._profile_retry is not None:
+            saved, disputed_at = self._profile_retry
+            if (not self.follow_profile_retry
+                    or captured_at-saved['validated_at'] > FOLLOW_PROFILE_RECHECK_SECONDS):
+                self._profile_retry = None
+            else:
+                self.geometry.update(profile_retry='waiting', profile_retry_at=disputed_at)
+        if not correspondences:
             return replace(legacy, accepted=False, reason='recording_geometry_missing')
         geometry_started = time.perf_counter()
         self._geometry_stamp = captured_at
+
+        def remaining(budget):
+            return budget-(time.perf_counter()-geometry_started)
+
+        def over_budget(path):
+            self.geometry.update(path=path, reason='geometry_budget')
+            return replace(legacy, accepted=False, reason='recording_geometry_budget')
+
         profile = self._profile(captured_at)
         q, t = correspondences[0]
         pu, pv = self.corridor.to_pixel(*prior)
         votes = t-(q-np.asarray(roi.center))
         reachable = np.linalg.norm(votes-(pu, pv), axis=1) <= float(search_radius)*self.corridor.scale+3.
         q, t = q[reachable], t[reachable]
+        if profile is not None and self._profile_retry is not None:
+            self._profile_retry = None
+            self.geometry['profile_retry'] = 'invalidated'
+        retry = self._profile_retry
+        if retry is not None:
+            # 固定复核和建档共用同一份预算；准备已超支时不再启动求解。
+            if (left := remaining(GEOMETRY_SECONDS)) <= 0.:
+                return over_budget('calibrated_translation')
+            fixed = fixed_geometry(q, t, roi.center, retry[0]['matrix'], max_seconds=left)
+            self.geometry['profile_retry_reason'] = fixed['reason']
+            if remaining(GEOMETRY_SECONDS) < 0.:
+                return over_budget('calibrated_translation')
+            if fixed['accepted']:
+                profile = retry[0]
+            elif fixed['reason'] not in ('independent_support', 'geometry_budget'):
+                self._profile_retry = None
+                self.geometry['profile_retry'] = 'invalidated'
         if profile is None:
-            probe = geometry_probe(q, t, roi.center)
+            if (left := remaining(GEOMETRY_SECONDS)) <= 0.:
+                return over_budget('scale_calibration')
+            probe = geometry_probe(q, t, roi.center, max_seconds=left)
             probe.pop('query_points', None); probe.pop('target_points', None)
             self.geometry.update(path='scale_calibration', probe=probe, reason=probe['reason'])
             if not probe['accepted']:
                 return replace(legacy, accepted=False, reason='recording_geometry_'+probe['reason'])
-            if time.perf_counter()-geometry_started > GEOMETRY_SECONDS:
-                self.geometry['reason'] = 'geometry_budget'
-                return replace(legacy, accepted=False, reason='recording_geometry_budget')
+            if remaining(GEOMETRY_SECONDS) < 0.:
+                return over_budget('scale_calibration')
             if self._geometry_samples and (abs(probe['scale']-self._geometry_samples[-1][1]) > .012
                     or abs(probe['rotation_deg']-self._geometry_samples[-1][2]) > .4):
                 self._geometry_samples.clear()
@@ -294,11 +333,22 @@ class RecordingSiftLocalizer(SiftCorridorLocalizer):
                 self._geometry_samples.append((captured_at, probe['scale'], probe['rotation_deg']))
             self.geometry['reason'] = 'warming_independent_scale_profile'
             return replace(legacy, accepted=False, reason='recording_geometry_warming')
-        fixed = fixed_geometry(q, t, roi.center, profile['matrix'], max_seconds=self.fixed_geometry_seconds)
+        budget = GEOMETRY_SECONDS if retry is not None else self.fixed_geometry_seconds
+        if retry is None:
+            if (left := remaining(budget)) <= 0.:
+                return over_budget('calibrated_translation')
+            fixed = fixed_geometry(q, t, roi.center, profile['matrix'], max_seconds=left)
         self.geometry.update(path='calibrated_translation', fixed=fixed, reason=fixed['reason'])
         if not fixed['accepted']:
             if fixed['reason'] == 'profile_current_geometry_disagreement':
-                self.reset_geometry()  # 尺度变化须重新用三张独立帧建档，不能挪动旧矩阵跟随。
+                if remaining(budget) < 0.:
+                    return over_budget('calibrated_translation')
+                # 冲突帧始终拒绝、原尺度不随它改动。持续变化仍须用三张独立帧重建。
+                was_active = profile is self._active_profile
+                self.reset_geometry()
+                if self.follow_profile_retry and was_active and 0. < captured_at-profile['validated_at'] <= .18:
+                    self._profile_retry = profile, captured_at
+                    self.geometry.update(profile_retry='waiting', profile_retry_at=captured_at)
             return replace(legacy, accepted=False, reason='recording_geometry_'+fixed['reason'])
         if not math.isfinite(legacy.sigma):
             return replace(legacy, accepted=False, reason='recording_geometry_uncertainty_missing')
@@ -308,10 +358,13 @@ class RecordingSiftLocalizer(SiftCorridorLocalizer):
         n, rms = fixed['inliers'], fixed['residual_rms_px']
         sigma = max(legacy.sigma, (1.5+2*rms/math.sqrt(n)+6/n)/self.corridor.scale)
         xy = self.corridor.to_world(*center)
-        if time.perf_counter()-geometry_started > self.fixed_geometry_seconds:
-            self.geometry['reason'] = 'geometry_budget'
-            return replace(legacy, accepted=False, reason='recording_geometry_budget')
+        if remaining(budget) < 0.:
+            return over_budget('calibrated_translation')
         # 只续“此sR仍被当前纹理支持”的时刻；尺度值/建档帧与位置的源时刻各自保留。
+        if retry is not None:
+            self.geometry['profile_retry'] = 'confirmed'
+            self._geometry_samples.clear()
+            self._profile_retry = None
         self._active_profile = dict(profile, validated_at=captured_at, validations=profile['validations']+1)
         self.geometry.update(accepted=True, reason='current_frame_fixed_geometry',
             position_world=list(map(float, xy)), sigma_world=sigma,

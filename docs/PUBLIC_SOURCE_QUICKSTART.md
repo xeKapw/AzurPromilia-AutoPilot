@@ -4,17 +4,12 @@ Windows，Python 3.12，uv，Node 22.13+（22.x）或24+，Microsoft Edge WebVie
 
 ```powershell
 uv sync --locked
-if ($LASTEXITCODE -ne 0) { throw 'Python 依赖安装失败' }
-npm.cmd --prefix frontend ci --no-audit --no-fund
-if ($LASTEXITCODE -ne 0) { throw '前端依赖安装失败' }
-npm.cmd --prefix frontend run build
-if ($LASTEXITCODE -ne 0) { throw '前端构建失败' }
-$demoData = Join-Path $env:LOCALAPPDATA 'APAP-cbt-3.1-demo'
-New-Item -ItemType Directory -Force -Path $demoData | Out-Null
-.\.venv\Scripts\python.exe -B app_desktop.py --simulate --data-root "$demoData"
+.\tools\frontend.ps1 ci
+.\tools\frontend.ps1 run build
+.venv\Scripts\python.exe -B app_desktop.py
 ```
 
-Mock 演示不连接游戏、不发输入。使用 `npm.cmd` 不需要调整 PowerShell 执行策略。源码自带两张底图的下载目录，但不含底图及真实运行所需的全部资源。
+默认Mock：不连接游戏、不发输入。资源清单仍未配置，空资源只能查看界面；资源页不是已完成的联网安装承诺。
 
 公开纯源码不附带品牌 PNG/ICO；缺少这些文件时，界面显示 `AP` 文字占位，桌面窗口使用系统默认图标。这是预期回退，无需为此上传私有品牌资源。
 

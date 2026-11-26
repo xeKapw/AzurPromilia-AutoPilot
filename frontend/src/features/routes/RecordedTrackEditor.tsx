@@ -3,6 +3,7 @@ import { useTrackPreview } from '@/stores/trackPreview'
 import { useUi } from '@/stores/ui'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Segmented } from '@/components/ui/segmented'
 import { actionLeg, deriveRecordedEdit, heightProfile, recordedVerticalLocks, shapePreview, vertical } from '@/lib/recorded-edit'
 import type { InputTrack, RecordedVerticalChange, RecordedVerticalOverride, Route, SavedShapePreview, TrackInterval, WorldPoint } from '@/lib/types'
 import { routePaths, trackDisplay } from '@/lib/route-geometry'
@@ -31,12 +32,12 @@ function Profile({track,departureId}:{track:InputTrack;departureId?:string}) {
   const series=useMemo(()=>heightProfile(track,departureId),[track,departureId])
   const vals=series.map(p=>p.h),lo=Math.min(0,...vals),hi=Math.max(0,...vals)
   const y=(h:number)=>54-48*(h-lo)/Math.max(.01,hi-lo)
-  return <figure className="space-y-1 rounded-md border p-2">
-    <figcaption className="flex justify-between"><strong>原始累计升降输入</strong><span>{fmt(lo)} 至 {fmt(hi)} 秒</span></figcaption>
+  return <figure className="space-y-1 rounded-xl border bg-card/60 p-2.5">
+    <figcaption className="flex justify-between"><strong>升降曲线</strong><span className="font-mono text-muted-foreground">{fmt(lo)} ~ {fmt(hi)} s</span></figcaption>
     <svg role="img" aria-label="空中升降输入剖面，横轴为录制进度时间，纵轴为上升减下降的按键秒数" viewBox="0 0 240 60" className="h-16 w-full">
       <line x1="0" x2="240" y1={y(0)} y2={y(0)} stroke="currentColor" opacity=".25"/>
       <polyline points={series.map(p=>`${240*p.t/(track.duration || 1)},${y(p.h)}`).join(' ')} fill="none" stroke="currentColor" className="text-primary" strokeWidth="2"/>
-    </svg><p className="text-muted-foreground">按录制时间排列。不含起飞手势；不是海拔，也不代表地形净空。</p>
+    </svg>
   </figure>
 }
 
@@ -199,44 +200,85 @@ export function RecordedTrackEditor({route,mid,validate}:{route:Route;mid:string
     } catch (error) { setNote(error instanceof Error ? error.message : '删除失败，原草稿已保留。') }
     finally { setApplying(false) }
   }
-  return <div className="min-h-0 flex-1 overflow-auto px-4 pb-3 text-xs"><fieldset disabled={applying || draft.saving} className="space-y-3">
-    <p role="status" className="rounded-md bg-accent px-2 py-1.5 font-medium">{route.recorded_edit ? `编辑后跟线 · ${route.recorded_edit.spans.length} 个派生区间` : track ? '原始录制 · 按键宏' : '旧录制 · 路径跟随'}</p>
-    <section aria-label="出发" className="space-y-1"><h2 className="text-sm font-semibold">{track ? '出发' : '按旧路径跟随'}</h2>
-      {track ? <><p>{fmt(track.duration)} 秒 · {track.samples.length} 次定位 · {track.turns.length} 次相对转向</p>
-        <p className="text-muted-foreground">录制参考速度：空中 {track.reference_speed ?? '未知'} · 地面 {track.ground_reference_speed ?? '未知'}</p>
-        <TrackDeparturePolicy route={route} mid={mid}/>
-        {track.turn_source!=='raw_relative' && <p className="text-warning">未取得可靠相对转向，不能按原输入复播。</p>}
-        {track.issues.length>0 && <p role="alert" className="text-warning">复播限制：{track.issues.join('；')}</p>}</> : <p className="text-muted-foreground">没有完整按键时间线。按航点跟随，可精简形状或编辑航点动作。</p>}
-    </section>
-    {track && <details className="border-t pt-2"><summary className="cursor-pointer text-sm font-semibold">动作时间线 · {track.intervals.length} 个区间</summary><section className="mt-2 space-y-2"><Profile track={track} departureId={departureId}/><label className="flex items-center justify-between"><b>按键区间</b><span><input type="checkbox" checked={onlyZ} onChange={e=>{setOnlyZ(e.target.checked);setPage(0)}}/> 只看 Space / Ctrl</span></label>
-    <p className="text-muted-foreground">时间相对于录制起点，段号对应当前草稿。调整的是按键时间与持续秒数，不是海拔。保存后仅「按路线跟飞」使用这些调整；原始按键回放和旧版跟线都忽略它们。</p>
-    {verticalEdit.isPending && <p role="status">正在校验升降计时…</p>}
-    <ul className="space-y-1">{rows.slice(at*12,at*12+12).map(e=><ActionRow key={e.id} e={e} departure={e.id===departureId} route={route} history={draft.history}
-      lock={verticalLocks?.get(e.id)} override={verticalOverrides.get(e.id)} duration={track.duration} submit={submitVertical}
-      notice={verticalNotice?.route === route && verticalNotice.sourceId === e.id ? verticalNotice : undefined}/>)}</ul>
-      <div className="flex items-center justify-between"><Button size="sm" variant="ghost" disabled={!at} onClick={()=>setPage(at-1)}>上一页</Button>{at+1} / {pages}<Button size="sm" variant="ghost" disabled={at+1>=pages} onClick={()=>setPage(at+1)}>下一页</Button></div></section></details>}
-    <section aria-label={track ? '区间精简工具' : '旧航线精简工具'} className="space-y-2 border-t pt-2"><h3 className="text-sm font-semibold">{track ? '区间精简与跟线' : '旧航线精简'}</h3>
-      <p className="text-muted-foreground">主图与计划覆盖：{draft.dirty ? '当前草稿，尚未保存' : '已保存航线'}。下方预览不会修改航线。</p>
-      <div className="grid grid-cols-3 gap-1">{([['起点',from,setFrom],['终点',to,setTo],['目标点数',target,setTarget]] as const).map(([name,value,set])=><label key={name}>{name}<Input aria-label={name} type="number" min={name==='目标点数'?2:1} max={pts.length} value={value} onChange={e=>set(Math.max(1,Math.trunc(Number(e.target.value))))}/></label>)}</div>
-      <label className="flex items-center gap-2">最大偏差<input aria-label="区间平滑偏差" type="range" min="0" max="8" step="0.25" value={tol} onChange={e=>setTol(+e.target.value)}/>{tol} 地图单位</label>
-      {preview && <><svg className="h-20 w-full" viewBox="0 0 240 72" role="img" aria-label="原始点与候选形状实线">
+  const [subTab, setSubTab] = useState<'overview' | 'actions' | 'simplify'>('overview')
+  const verticalCount = useMemo(() => track?.intervals.filter(vertical).length ?? 0, [track])
+  const tabOptions = track
+    ? [
+        { value: 'overview', label: '概览与点位' },
+        { value: 'actions', label: `升降 (${verticalCount})` },
+        { value: 'simplify', label: '形状精简' },
+      ]
+    : [
+        { value: 'overview', label: '概览与点位' },
+        { value: 'simplify', label: '形状精简' },
+      ]
+  const activeTab = !track && subTab === 'actions' ? 'overview' : subTab
+  return <div className="flex min-h-0 flex-1 flex-col text-xs">
+    <div className="shrink-0 px-4 pt-2.5 pb-1.5">
+      <Segmented aria-label="录制编辑视图" className="w-full [&_button]:flex-1 [&_button]:px-2 [&_button]:text-xs" value={activeTab} onValueChange={value => setSubTab(value as 'overview' | 'actions' | 'simplify')} options={tabOptions} />
+    </div>
+    <div className="min-h-0 flex-1 overflow-auto px-4 pb-3"><fieldset disabled={applying || draft.saving} className="space-y-3 pt-1">
+    {activeTab === 'overview' && <>
+      <section aria-label="出发" className="space-y-2 rounded-xl border bg-card/60 p-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-xs font-semibold text-foreground">录制概况</h2>
+          <span role="status" className="rounded-full bg-accent px-2 py-0.5 text-[10px] font-medium text-primary">{route.recorded_edit ? `已精简 · ${route.recorded_edit.spans.length} 段` : '录制线路'}</span>
+        </div>
+        {track ? <>
+          <div className="grid grid-cols-3 gap-1.5 rounded-lg bg-muted/40 p-2 text-center">
+            <div><div className="text-[10px] text-muted-foreground">总时长</div><div className="font-mono font-medium">{fmt(track.duration)}s</div></div>
+            <div><div className="text-[10px] text-muted-foreground">定位采样</div><div className="font-mono font-medium">{track.samples.length}</div></div>
+            <div><div className="text-[10px] text-muted-foreground">参考速度</div><div className="font-mono font-medium">{track.reference_speed ?? '未知'}</div></div>
+          </div>
+          <TrackDeparturePolicy route={route} mid={mid}/>
+          {track.turn_source!=='raw_relative' && <p className="rounded-md bg-warning/10 px-2 py-1 text-warning">未记录到有效的视角转向数据。</p>}
+          {track.issues.length>0 && <p role="alert" className="rounded-md bg-warning/10 px-2 py-1 text-warning">运行限制：{track.issues.join('；')}</p>}
+        </> : <p className="text-muted-foreground">按路径点跟随，可在「形状精简」中优化轨迹。</p>}
+      </section>
+      <section className="space-y-2 rounded-xl border bg-card/60 p-3" aria-label="录制删点">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-xs font-semibold">录制点列表 <span className="font-mono text-muted-foreground">({pts.length})</span></h3>
+          <div className="flex items-center gap-1">
+            {selected>=0 && <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px]" disabled={!!pts[selected].departure_ref} onClick={()=>draft.edit(r=>{r.waypoints[selected].must_reach=!r.waypoints[selected].must_reach})}>{pts[selected].must_reach?'解除保护':'保护此点'}</Button>}
+            {track && <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px] text-destructive" disabled={!selection.length && !draft.selected} onClick={() => void removeSelection()}>删除{selection.length > 1 ? ` ${selection.length} 点` : '选中'}</Button>}
+          </div>
+        </div>
+        {track && <p className="text-[11px] text-muted-foreground">单击定位，Shift / Ctrl 多选可批量删除中间点。</p>}
+        {notice?.route===route && notice.text && <p role="status" className="rounded-md bg-primary/5 px-2 py-1 text-primary">{notice.text}</p>}
+        <div className="max-h-72 space-y-0.5 overflow-auto pr-1">{pts.map((p,i)=><button key={p.id} type="button" aria-pressed={selection.includes(p.id) || p.id === draft.selected} className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-muted/60 aria-pressed:bg-accent aria-pressed:font-medium aria-pressed:text-primary" onClick={event=>{selectedRange(i,event.shiftKey,event.ctrlKey || event.metaKey);mapController.flyTo(p.x,p.y)}}>
+          <span className="truncate"><span className="mr-1.5 font-mono text-[10px] text-muted-foreground">#{i+1}</span>{p.name || (p.track_t==null?'航点':`${fmt(p.track_t)} s`)}</span>
+          <span className="flex shrink-0 items-center gap-1 text-[10px] text-muted-foreground">{p.must_reach && <span className="rounded bg-primary/10 px-1 text-primary">保护</span>}{!track && p.altitude_seconds ? `${p.altitude_seconds>0?'升':'降'} ${Math.abs(p.altitude_seconds)}s`:''}</span>
+        </button>)}</div>
+      </section>
+    </>}
+    {activeTab === 'actions' && track && <section className="space-y-2.5">
+      <Profile track={track} departureId={departureId}/>
+      <div className="flex items-center justify-between rounded-lg bg-muted/40 px-2.5 py-1.5">
+        <span className="font-medium">按键记录 · {rows.length} 条</span>
+        <label className="flex cursor-pointer items-center gap-1.5 text-[11px]"><input type="checkbox" checked={onlyZ} onChange={e=>{setOnlyZ(e.target.checked);setPage(0)}}/>只看升降</label>
+      </div>
+      {verticalEdit.isPending && <p role="status" className="text-primary">正在校验升降计时…</p>}
+      <ul className="space-y-1.5">{rows.slice(at*12,at*12+12).map(e=><ActionRow key={e.id} e={e} departure={e.id===departureId} route={route} history={draft.history}
+        lock={verticalLocks?.get(e.id)} override={verticalOverrides.get(e.id)} duration={track.duration} submit={submitVertical}
+        notice={verticalNotice?.route === route && verticalNotice.sourceId === e.id ? verticalNotice : undefined}/>)}</ul>
+      {pages > 1 && <div className="flex items-center justify-between pt-1"><Button size="sm" variant="ghost" disabled={!at} onClick={()=>setPage(at-1)}>上一页</Button><span className="font-mono text-muted-foreground">{at+1} / {pages}</span><Button size="sm" variant="ghost" disabled={at+1>=pages} onClick={()=>setPage(at+1)}>下一页</Button></div>}
+    </section>}
+    {activeTab === 'simplify' && <section aria-label={track ? '区间精简工具' : '旧航线精简工具'} className="space-y-2.5 rounded-xl border bg-card/60 p-3">
+      <div className="flex items-center justify-between"><h3 className="text-xs font-semibold">轨迹精简</h3><span className="text-[10px] text-muted-foreground">{draft.dirty ? '当前草稿' : '已保存'}</span></div>
+      <div className="grid grid-cols-3 gap-1.5">{([['起点',from,setFrom],['终点',to,setTo],['目标点数',target,setTarget]] as const).map(([name,value,set])=><label key={name} className="space-y-1 text-[11px] text-muted-foreground">{name}<Input aria-label={name} className="h-7 text-xs" type="number" min={name==='目标点数'?2:1} max={pts.length} value={value} onChange={e=>set(Math.max(1,Math.trunc(Number(e.target.value))))}/></label>)}</div>
+      <label className="flex items-center gap-2 text-[11px]"><span className="shrink-0 text-muted-foreground">最大偏差</span><input aria-label="区间平滑偏差" className="min-w-0 flex-1 accent-primary" type="range" min="0" max="8" step="0.25" value={tol} onChange={e=>setTol(+e.target.value)}/><span className="w-16 shrink-0 text-right font-mono">{tol} 单位</span></label>
+      {preview && <div className="space-y-2 rounded-lg border bg-background/80 p-2"><svg className="h-20 w-full" viewBox="0 0 240 72" role="img" aria-label="原始点与候选形状实线">
         {raw.map((p,i)=>{const [cx,cy]=project(p);return <circle key={i} cx={cx} cy={cy} r="1.2" fill="currentColor" opacity=".55"/>})}
         {paths.map((path,i)=><polyline key={i} points={path.map(p=>project(p).join(',')).join(' ')} stroke="currentColor" className="text-primary" fill="none" strokeWidth="1.5"/>)}</svg>
-        <p>区间预览：{section.length} → <b>{next.length}</b> 点，调整 {preview.moved} 点位置。散点为{track?'原始定位':'原航点'}，实线为候选形状。</p>
-        {track && <p className="text-muted-foreground">应用后按编辑线跟随；每段保留对应源时间的净升降。原始输入轨始终保留。</p>}
-        {preview.departure && <p role={preview.departure.blocked ? 'alert' : undefined} className={preview.departure.blocked ? 'text-warning' : 'text-muted-foreground'}>
-          {preview.departure.reason ?? `起步方向：原始 ${Math.round(preview.departure.source_bearing)}° → 候选 ${Math.round(preview.departure.target_bearing)}°（计划值）`}
-        </p>}
-        <label className="flex cursor-pointer items-center gap-2"><input type="checkbox" checked={comparing} onChange={e=>setCompared(e.target.checked ? request : null)}/>在主图对比</label>
-        {comparing && <p aria-label="主图对比图例">紫色散点：{track?'原始定位':'原航点'}；青色虚线：候选形状。计划线和覆盖带仍是{draft.dirty?'当前草稿':'已保存航线'}。</p>}
-        <p className="text-muted-foreground">{preview.locks.join('、')}</p></>}
-      {!preview && <p role="status">{a>=b?'请选择至少两个点的正向区间。':reply?.request===request && reply.error?'无法生成预览，草稿未修改。':'正在计算区间预览…'}</p>}
-      <div className="flex flex-wrap gap-1"><Button size="sm" disabled={(!preview?.removed && !preview?.moved) || draft.saving || !!Object.keys(draft.numericEdits).length} onClick={()=>void apply(a,b,target)}>{track ? '应用为编辑后跟线' : '应用精简到草稿'}</Button>
+        <p className="text-[11px]">预览：{section.length} → <b>{next.length}</b> 点（调整 {preview.moved} 点）</p>
+        {preview.departure?.blocked && <p role="alert" className="text-warning">{preview.departure.reason}</p>}
+        <label className="flex cursor-pointer items-center gap-1.5 text-[11px]"><input type="checkbox" checked={comparing} onChange={e=>setCompared(e.target.checked ? request : null)}/>在地图上叠加对比</label>
+        {!!preview.locks.length && <p className="text-[10px] text-muted-foreground">已锁定：{preview.locks.join('、')}</p>}</div>}
+      {!preview && <p role="status" className="text-muted-foreground">{a>=b?'请选择至少两个点的区间。':reply?.request===request && reply.error?'无法生成预览。':'正在计算预览…'}</p>}
+      <div className="flex flex-wrap gap-1.5"><Button size="sm" disabled={(!preview?.removed && !preview?.moved) || draft.saving || !!Object.keys(draft.numericEdits).length} onClick={()=>void apply(a,b,target)}>应用精简</Button>
         <Button size="sm" variant="outline" disabled={selected<=0 || selected>=pts.length-1 || draft.saving} onClick={()=>void apply(selected-1,selected+1,2)}>只精简选中点</Button></div>
-      <p role="status">{notice?.route===route ? notice.text : null}</p>
-    </section>
-    {selected>=0 && <div className="flex items-center justify-between"><span>地图选中 #{selected+1}</span><Button size="sm" variant="outline" disabled={!!pts[selected].departure_ref} onClick={()=>draft.edit(r=>{r.waypoints[selected].must_reach=!r.waypoints[selected].must_reach})}>{pts[selected].must_reach?'解除点位保护':'保护此点'}</Button></div>}
-    {track && <section className="space-y-2 border-t pt-2" aria-label="录制删点"><h3 className="text-sm font-semibold">删除中间点</h3><p className="text-muted-foreground">点选列表；Shift 连选，Ctrl 多选。删除连续中间点后保留前后连线及该区间净升降。</p><Button size="sm" variant="outline" disabled={!selection.length && !draft.selected} onClick={() => void removeSelection()}>删除{selection.length ? `所选 ${selection.length} 点` : '选中点'}</Button></section>}
-    <details open><summary>录制点列表 · {pts.length}</summary><div className="mt-1 max-h-56 overflow-auto">{pts.map((p,i)=><button key={p.id} type="button" aria-pressed={selection.includes(p.id) || p.id === draft.selected} className="block w-full rounded px-2 py-1 text-left aria-pressed:bg-accent aria-pressed:text-primary" onClick={event=>{selectedRange(i,event.shiftKey,event.ctrlKey || event.metaKey);mapController.flyTo(p.x,p.y)}}>#{i+1} · {p.name || (p.track_t==null?'航点':`${fmt(p.track_t)} s`)}{!track && p.altitude_seconds ? ` · ${p.altitude_seconds>0?'上升':'下降'} ${Math.abs(p.altitude_seconds)} s`:''}</button>)}</div></details>
+      {notice?.route===route && notice.text && <p role="status" className="rounded-md bg-primary/5 px-2 py-1 text-primary">{notice.text}</p>}
+    </section>}
     </fieldset></div>
+  </div>
 }

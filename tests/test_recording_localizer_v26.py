@@ -76,7 +76,7 @@ class GeometryTests(unittest.TestCase):
             return Fix((190.,-190.),7.,stamp,accepted=True)
         with patch.object(matcher,'_locate_legacy_roi',side_effect=raw), patch(
                 'src.map.recording_localizer.geometry_probe',return_value=good), patch(
-                'src.map.recording_localizer.time.perf_counter',side_effect=[0.,1.]):
+                'src.map.recording_localizer.time.perf_counter',side_effect=[0.,.01,1.]):
             fix=matcher._locate_roi(roi,10.,0.,prior=(190.,-190.),search_radius=180.)
         self.assertFalse(fix.accepted)
         self.assertEqual(len(matcher._geometry_samples),0)

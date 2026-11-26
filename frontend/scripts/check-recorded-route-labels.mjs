@@ -68,12 +68,12 @@ function nodes(root) {
   return [root, ...Children.toArray(root.props.children).filter(isValidElement).flatMap(nodes)]
 }
 const pill = markup => markup.match(/<span class="[^"]*rounded-full[^"]*">([^<]+)<\/span>/)?.[1]
-const expected = ['旧录制路径', '旧录制路径', '旧录制路径', '普通线路', '原始录制 · 按键宏', '编辑后跟线']
+const expected = ['录制线路', '录制线路', '录制线路', '普通线路', '录制线路', '录制线路']
 const draft = Object.freeze({ ...routes[0], id: 'r-unsaved', name: '草稿甲' })
 for (route of [...routes, draft, null]) {
   routeMode = route && departure.isRecordedRoute(route) ? 'record' : 'edit'
   const tree = nodes(shallow(RoutesPanel)), panel = tree.find(node => node.props.title === (routeMode === 'record' ? '录制编辑' : '线路编辑'))
-  assert.equal(pill(renderToStaticMarkup(panel.props.subtitle)), route === draft ? '旧录制路径' : expected[routes.indexOf(route)])
+  assert.equal(pill(renderToStaticMarkup(panel.props.subtitle)), route === draft ? '录制线路' : expected[routes.indexOf(route)])
   const select = tree.find(node => node.props['aria-label'] === (routeMode === 'record' ? '录制线路库' : '普通线路库'))
   assert.equal(select.props.value, route?.id ?? '')
   const filtered = routes.filter(r => departure.isRecordedRoute(r) === (routeMode === 'record'))

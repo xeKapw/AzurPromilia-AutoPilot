@@ -33,10 +33,20 @@ export function routeKind(route: Pick<Route, 'id' | 'follow_mode' | 'input_track
   return isRecordedRoute(route) ? 'recorded_path' : 'waypoint'
 }
 
-export const routeKindLabel = { input_track: '原始录制 · 按键宏', derived_feedback: '编辑后跟线', recorded_path: '旧录制路径', waypoint: '普通线路' }
+export const routeKindLabel = { input_track: '录制线路', derived_feedback: '录制线路', recorded_path: '录制线路', waypoint: '普通线路' }
 
 export function isRecordedRoute(route: Pick<Route, 'id' | 'follow_mode' | 'input_track'>) {
   return !!route.input_track || route.follow_mode === 'recorded_path' || /^rec-[0-9a-f]{12}-(all|[1-9][0-9]*)$/.test(route.id)
+}
+
+/** 界面展示用的紧凑线路编号：短编号原样显示，长录制/哈希编号自动缩略，完整编号保留在悬停提示。 */
+export function shortRouteId(id: string): string {
+  const rec = /^rec-([0-9a-f]{4})[0-9a-f]{8}-(all|[1-9][0-9]*)$/.exec(id)
+  if (rec) return `#${rec[1]}-${rec[2] === 'all' ? '全' : rec[2]}`
+  const hex = /^r-([0-9a-f]{6})[0-9a-f]+$/.exec(id)
+  if (hex) return `#${hex[1]}`
+  if (id.length <= 10) return id
+  return `${id.slice(0, 6)}…${id.slice(-3)}`
 }
 
 /** 仅描述计划动作；自动值只用于显示，不写回航点。 */

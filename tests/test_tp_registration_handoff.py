@@ -10,7 +10,7 @@ import numpy as np
 from src.map.wasd_navigation import NavigationError
 from src.tasks.onetime import special_kibo_scan_task as module
 from src.tasks.onetime.special_kibo_scan_task import SpecialKiboScanTask as Task
-from src.tasks.screen_state import ADVENTURE_MAP
+from src.tasks.screen_state import ADVENTURE_MAP, WORLD_MAP, ScreenState
 
 
 class ArrivalReached(Exception):
@@ -37,7 +37,10 @@ class TeleportRegistrationTests(unittest.TestCase):
             _patrol_budget=Mock(), _perception_reset=Mock(), _flight=SimpleNamespace(hold=Mock()),
             _first_fresh_frame=Mock(return_value=(self.old, 99.)),
             _diagnostic_screen=Mock(return_value='bigmap'),
-            _classify_screen=Mock(return_value=SimpleNamespace(map_level=ADVENTURE_MAP, map_name='弗利斯城邦')),
+            _classify_screen=Mock(return_value=ScreenState('bigmap', ADVENTURE_MAP, '弗利斯城邦', (), 'ocr')),
+            _ocr_boxes=Mock(return_value=[]),
+            _patrol_load_adventure_landmarks=Mock(return_value={
+                '弗利斯城邦': frozenset({'融冬飞瀑'}), '新芽山谷': frozenset({'风障山坞'})}),
             _patrol_current_map_name=Mock(return_value='弗利斯城邦'),
             _patrol_target_map_name=lambda: '弗利斯城邦',
             _patrol_ensure_target_adventure_map=Mock(return_value=True),
@@ -47,6 +50,7 @@ class TeleportRegistrationTests(unittest.TestCase):
             _patrol_map_input=Mock(), _patrol_teleport_button=Mock(return_value=(1700, 900)),
             _patrol_wait_tp_arrival=Mock(side_effect=ArrivalReached), _open_bigmap=Mock(return_value=True))
         task._first_fresh_frames = Mock(side_effect=self.fresh_frames)
+        task._patrol_read_map_identity = lambda frame, state: Task._patrol_read_map_identity(task, frame, state)
         task._patrol_tp_registration_frame = lambda **kw: Task._patrol_tp_registration_frame(task, **kw)
         task._patrol_tp_affine = lambda frame, stamp: Task._patrol_tp_affine(task, frame, stamp)
         self.addCleanup(patch.stopall)
@@ -147,12 +151,56 @@ class TeleportRegistrationTests(unittest.TestCase):
 
     def test_retry_wrong_map_rejected_before_second_affine(self):
         self.task._bigmap_registrar.solve_affine.return_value = None
-        self.task._classify_screen.side_effect = [SimpleNamespace(map_level=ADVENTURE_MAP, map_name=name)
+        self.task._classify_screen.side_effect = [ScreenState('bigmap', ADVENTURE_MAP, name, (), 'ocr')
                                                   for name in ('弗利斯城邦', '新芽山谷')]
         with self.assertRaisesRegex(NavigationError, '地图身份未确认'):
             self.teleport()
         self.assertEqual(self.task._bigmap_registrar.solve_affine.call_count, 1)
         self.task._patrol_map_input.assert_not_called()
+
+    def test_landmark_on_fresh_frame_allows_affine_then_verified_transfer(self):
+        self.task._classify_screen.return_value = ScreenState('bigmap', ADVENTURE_MAP, '', (), 'ocr')
+        self.task._ocr_boxes.return_value = [SimpleNamespace(name='融冬飞瀑', confidence=.99)]
+        with self.assertRaises(ArrivalReached):
+            self.teleport()
+        self.task._bigmap_registrar.solve_affine.assert_called_once_with(self.fresh)
+        self.assertEqual(self.task._patrol_map_input.call_count, 2)
+        rows = self.task._first_report['teleport']['registration_frames']
+        self.assertEqual(rows[0]['identity'], dict(name='弗利斯城邦', source='ground_landmark',
+                                                  landmarks=('融冬飞瀑',)))
+
+    def test_retry_cannot_carry_landmark_identity_over_from_an_older_frame(self):
+        self.task._classify_screen.return_value = ScreenState('bigmap', ADVENTURE_MAP, '', (), 'ocr')
+        self.task._ocr_boxes.side_effect = [[SimpleNamespace(name='融冬飞瀑', confidence=.99)], []]
+        self.task._bigmap_registrar.solve_affine.return_value = None
+        with self.assertRaisesRegex(NavigationError, '地图身份未确认'):
+            self.teleport()
+        self.task._bigmap_registrar.solve_affine.assert_called_once_with(self.fresh)
+        self.task._patrol_map_input.assert_not_called()
+        rows = self.task._first_report['teleport']['registration_frames']
+        self.assertEqual([row['identity']['source'] for row in rows], ['ground_landmark', 'unreadable'])
+
+    def test_world_level_and_conflicting_titles_reject_without_reading_ground(self):
+        for state in (ScreenState('bigmap', WORLD_MAP, '', (), 'ocr'),
+                      ScreenState('bigmap', ADVENTURE_MAP, '', (), 'ocr', title_conflict=True)):
+            with self.subTest(state=state):
+                self.frames = iter([(self.fresh, 101.)])
+                self.task._classify_screen.return_value = state
+                with self.assertRaisesRegex(NavigationError, '地图身份未确认'):
+                    self.teleport()
+                self.task._ocr_boxes.assert_not_called()
+                self.task._bigmap_registrar.solve_affine.assert_not_called()
+                self.task._patrol_map_input.assert_not_called()
+
+    def test_landmark_identity_cannot_replace_affine_registration(self):
+        self.task._classify_screen.return_value = ScreenState('bigmap', ADVENTURE_MAP, '', (), 'ocr')
+        self.task._ocr_boxes.return_value = [SimpleNamespace(name='融冬飞瀑', confidence=.99)]
+        self.task._bigmap_registrar.solve_affine.return_value = None
+        with self.assertRaisesRegex(NavigationError, '仿射配准不可用'):
+            self.teleport()
+        self.assertEqual(self.task._bigmap_registrar.solve_affine.call_count, 2)
+        self.task._patrol_map_input.assert_not_called()
+        self.task._patrol_wait_tp_arrival.assert_not_called()
 
     def test_reopened_map_rechecks_identity_and_fresh_frame(self):
         self.task._patrol_teleport_button.side_effect = [None, (1700, 900)]

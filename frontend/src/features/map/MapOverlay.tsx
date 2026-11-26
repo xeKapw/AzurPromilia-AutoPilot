@@ -16,6 +16,7 @@ import {
   useHealth,
   useLayerDefs,
   useMaps,
+  useManualObservation,
   useUiPreferences,
   useUiPreferencesSet,
 } from '@/lib/queries'
@@ -26,7 +27,6 @@ import { isTaskActive } from '@/lib/patrol-state'
 import { mapController } from './controller'
 import { glass, pill } from './overlay-style'
 import { MapSearch } from './MapSearch'
-import { MapManager } from './MapManager'
 import { MapLegend } from './MapLegend'
 import { Input } from '@/components/ui/input'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -46,7 +46,6 @@ export function MapOverlay() {
         <MapSwitcher />
         <ReadonlyBadge />
         <MapSearch />
-        <MapManager />
       </div>
       <div data-map-name-occluder className="absolute top-3 right-3">
         <LayersButton />
@@ -81,12 +80,21 @@ export function MapOverlay() {
 /** 游戏坐标显示是稳定偏好；关闭时释放后台观察，地图光标读数不受影响。 */
 export function CoordinatesPreference() {
   const query = useUiPreferences(), write = useUiPreferencesSet(), health = useHealth()
+  const mid = useUi(s => s.mapId)
+  const manual = useManualObservation(mid)
   const checked = useUi(s => s.persistentCoordinates)
   const active = useEngine(s => isTaskActive(s.snapshot) || s.snapshot.recording_active === true)
-  const disabled = active || write.isPending || health.data?.readonly !== false || !query.data || query.data.readonly
-  return <footer className="flex h-8 shrink-0 items-center gap-3 border-t bg-chrome px-4 text-[11px] text-muted-foreground">
-    <label className="flex items-center gap-2"><Checkbox aria-label="常驻坐标" checked={checked} disabled={disabled} onCheckedChange={value => write.mutate({ persistent_coordinates: value === true })} />常驻坐标</label>
-    <span>{checked ? '在游戏内持续显示当前坐标' : '默认关闭，开启后持续观察当前位置'}</span>
+  const connected = useEngine(s => s.connected)
+  const disabled = active || write.isPending || !connected || !health.data || !query.data
+  return <footer className="flex min-h-8 shrink-0 items-center gap-3 border-t bg-chrome px-4 py-1 text-[11px] text-muted-foreground">
+    <label className="flex shrink-0 cursor-pointer items-center gap-2 font-medium text-foreground/90"><Checkbox aria-label="常驻坐标" checked={checked} disabled={disabled} onCheckedChange={value => write.mutate({ persistent_coordinates: value === true })} />常驻坐标</label>
+    <span className="h-3 w-px shrink-0 bg-border" aria-hidden />
+    <span role="status" aria-label="常驻坐标状态" className="flex min-w-0 items-center gap-1.5 truncate">
+      <span aria-hidden className={checked ? (manual.current ? 'size-1.5 shrink-0 rounded-full bg-primary' : 'size-1.5 shrink-0 animate-pulse rounded-full bg-warning') : 'size-1.5 shrink-0 rounded-full bg-muted-foreground/35'} />
+      <span className={checked && manual.current ? 'font-mono font-medium text-foreground tabular-nums' : 'truncate'}>
+        {checked ? manual.current ? `X ${manual.current.x.toFixed(1)} · Y ${manual.current.y.toFixed(1)}${manual.current.heading === null ? ' · 朝向未确认' : ''}` : manual.stage : '开启后在游戏和地图中显示实测位置'}{query.data?.readonly ? ' · 仅本次会话' : ''}
+      </span>
+    </span>
     {(write.error || query.error) && <span role="alert" className="truncate text-destructive">{write.error?.message ?? query.error?.message}</span>}
   </footer>
 }
@@ -128,10 +136,17 @@ function MapSwitcher() {
     if (!map || !(await confirmAllRouteLeave(false))) return
     useUi.setState({ mapTouched: true })
     try {
-      const result = await write.mutateAsync({ key: '地图', value: map.name })
-      if (!result.readonly && health.data?.readonly === false) await preferences.mutateAsync({ last_map_id: mid })
+      await write.mutateAsync({ key: '地图', value: map.name })
+      if (health.data) await preferences.mutateAsync({ last_map_id: mid })
     } catch { /* 错误在地图切换控件下显示。 */ }
   }
+  const mapOrder = ['sprout_valley', 'felis']
+  const sortedMaps = [...(maps.data ?? [])].sort((a, b) => {
+    const ai = mapOrder.indexOf(a.id)
+    const bi = mapOrder.indexOf(b.id)
+    if (ai !== -1 || bi !== -1) return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi)
+    return a.name.localeCompare(b.name, 'zh-CN')
+  })
   return (
     <div className={`p-0.5 ${glass}`}>
       <Select
@@ -140,7 +155,7 @@ function MapSwitcher() {
         value={mapId}
         disabled={active || pending || mapPending || preferences.isPending}
         onValueChange={select}
-        options={(maps.data ?? []).map((m) => ({ value: m.id, label: m.name }))}
+        options={sortedMaps.map((m) => ({ value: m.id, label: m.name }))}
       />
       {!active &&
         taskMap &&
@@ -292,18 +307,38 @@ function SpeciesFilters() {
   const geometry = useGeometry(mid)
   const [query, setQuery] = useState('')
   const species = geometry.data?.habitat_catalog?.species ?? []
-  const matches = species.filter((item) => `${item.name} ${item.species_id} ${item.iconography_num ?? ''}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
+  const trimmed = query.trim().toLocaleLowerCase()
+  const matches = trimmed
+    ? species.filter((item) => `${item.name} ${item.species_id} ${item.iconography_num ?? ''}`.toLocaleLowerCase().includes(trimmed))
+    : species
+  const selectedSet = new Set(selected)
+  const allMatchedSelected = matches.length > 0 && matches.every((item) => selectedSet.has(item.species_id))
+  const selectAllMatches = () => {
+    const merged = new Set(selected)
+    for (const item of matches) merged.add(item.species_id)
+    setSelected(mid, [...merged])
+  }
   return (
     <section className="border-t px-2.5 py-3">
-      <div className="flex items-center justify-between"><h3 className="text-xs font-medium">奇波头像筛选</h3><Button variant="ghost" size="sm" className="h-6 text-[11px]" onClick={() => setSelected(mid, [])}>恢复圆点</Button></div>
-      <p className="my-2 text-[11px] leading-relaxed text-muted-foreground">默认圆点；勾选后对应栖息地换为该奇波头像，其他点不隐藏。为保持流畅最多选16种。</p>
+      <div className="flex items-center justify-between gap-1">
+        <h3 className="text-xs font-medium">奇波头像筛选</h3>
+        <div className="flex items-center gap-0.5">
+          <Button variant="ghost" size="sm" className="h-6 px-2 text-[11px]" disabled={!matches.length || allMatchedSelected} onClick={selectAllMatches}>
+            {trimmed ? '全选匹配' : '全选'}
+          </Button>
+          <Button variant="ghost" size="sm" className="h-6 px-2 text-[11px]" disabled={!selected.length} onClick={() => setSelected(mid, [])}>
+            恢复圆点
+          </Button>
+        </div>
+      </div>
+      <p className="my-2 text-[11px] leading-relaxed text-muted-foreground">默认圆点；勾选后对应栖息地换为奇波头像，支持全选或按名称、编号筛选。</p>
       <Input aria-label="搜索奇波物种" placeholder="名称、图鉴编号或物种ID" value={query} onChange={(event) => setQuery(event.target.value)} />
-      <p className="mt-2 text-[11px] text-muted-foreground">已选{selected.length}种 · {matches.length}种匹配{matches.length > 30 ? '，先显示30种，请搜索缩小范围' : ''}</p>
-      <div className="mt-1 max-h-60 overflow-y-auto">
-        {matches.slice(0, 30).map((item) => <label key={item.species_id} className="flex cursor-pointer items-center gap-2 rounded-lg px-1 py-1.5 hover:bg-muted">
-          <Checkbox aria-label={`显示${item.name}头像`} checked={selected.includes(item.species_id)} disabled={!selected.includes(item.species_id) && selected.length >= 16} onCheckedChange={(checked) => setSelected(mid, checked ? [...selected, item.species_id] : selected.filter((id) => id !== item.species_id))} />
-          <SpeciesPortrait icon={item.portrait_key} name={item.name} className="size-6" />
-          <span className="min-w-0 flex-1 text-xs">{item.name}</span><span className="text-[10px] text-muted-foreground">{item.iconography_num ? `No.${item.iconography_num}` : ''}</span>
+      <p className="mt-2 text-[11px] text-muted-foreground tabular-nums">已选 {selected.length}/{species.length} 种{trimmed ? ` · 匹配 ${matches.length} 种` : ''}</p>
+      <div className="mt-1.5 max-h-64 space-y-0.5 overflow-y-auto pr-0.5">
+        {matches.map((item) => <label key={item.species_id} className="flex cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1 hover:bg-muted">
+          <Checkbox aria-label={`显示${item.name}头像`} checked={selectedSet.has(item.species_id)} onCheckedChange={(checked) => setSelected(mid, checked ? [...selected, item.species_id] : selected.filter((id) => id !== item.species_id))} />
+          <SpeciesPortrait icon={item.portrait_key} name={item.name} className="size-6 shrink-0" />
+          <span className="min-w-0 flex-1 truncate text-xs">{item.name}</span><span className="shrink-0 font-mono text-[10px] text-muted-foreground tabular-nums">{item.iconography_num ? `No.${item.iconography_num}` : ''}</span>
         </label>)}
         {!species.length && <p className="py-2 text-xs text-muted-foreground">当前数据目录未安装物种详情，保留原圆点。</p>}
       </div>

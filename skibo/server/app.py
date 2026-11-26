@@ -230,7 +230,7 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
             return JSONResponse({'ok': False, 'error': 'forbidden host'}, 403)
         read_path = request.url.path.rstrip('/')
         protected_read = (read_path.startswith('/api/map-icons/')
-                          or read_path in ('/api/environment', '/api/perception/models', '/api/setup/resources', '/api/recording')
+                          or read_path in ('/api/environment', '/api/perception/models', '/api/setup/resources', '/api/recording', '/api/manual-observation')
                           or (read_path.startswith('/api/maps/') and
                               (read_path.endswith(('/trial-discoveries', '/observations')) or '/discovery-images/' in read_path)))
         if (protected_read or request.method not in ('GET', 'HEAD', 'OPTIONS')) and not token_ok(request.headers.get(TOKEN_HEADER)):
@@ -328,6 +328,10 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
             return JSONResponse(fn(*args), headers=headers)
         except (ValueError, RuntimeError) as exc:
             return JSONResponse({'ok': False, 'error': str(exc)}, status_code=400, headers=headers)
+
+    @app.get('/api/manual-observation')
+    def manual_observation_status():
+        return JSONResponse(api.manual_observation_read(), headers={'Cache-Control': 'no-store'})
 
     @app.get('/api/recording')
     def recording_status():

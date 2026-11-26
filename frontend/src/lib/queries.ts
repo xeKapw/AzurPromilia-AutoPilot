@@ -1,9 +1,11 @@
+import { useEffect, useRef, useState } from 'react'
+import { MANUAL_POLL_MS, ManualPoseGate } from './manual-observation'
 import { useIsMutating, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { create } from 'zustand'
 import { api, ApiError } from './api'
 import { confirmAction } from './dialogs'
 import { defaultSmoothing, previewOptions } from './recording'
-import type { ManualRecording, ObservationView } from './types'
+import type { ManualPose, ManualRecording, ObservationView } from './types'
 import { readObservationWindow, OBSERVATION_POLL_MS } from './observations'
 import { isTaskActive, patrolPerceptionState, selectedRecordedFollowRoute, PERCEPTION_MODE_KEY, PERCEPTION_MODEL_KEY, PERCEPTION_EXISTING } from './patrol-state'
 import { mapReadiness, readReadyMap } from './map-readiness'
@@ -103,12 +105,43 @@ export function useUiPreferencesSet() {
   return useMutation({ mutationKey: ['ui-preferences-write'], retry: false,
     mutationFn: async (patch: Parameters<typeof api.setUiPreferences>[0]) => {
       if (isTaskActive(useEngine.getState().snapshot) || useEngine.getState().snapshot.recording_active) throw new Error('请停止任务后修改偏好。')
-      const result = await api.setUiPreferences(patch)
-      if (result.readonly) throw new Error('只读会话：未写入偏好。')
-      return result
+      return await api.setUiPreferences(patch) // readonly 返回本会话覆盖，不能冒充持久写入。
     },
     onSuccess: result => qc.setQueryData(['ui-preferences'], result),
   })
+}
+
+export function useManualObservation(mid: string) {
+  const preference = useUi(s => s.persistentCoordinates)
+  const connected = useEngine(s => s.connected)
+  const busy = useEngine(s => isTaskActive(s.snapshot) || s.snapshot.recording_active === true || s.snapshot.phase === '正在停止…')
+  const recordingGuide = useUi(s => s.recordingGuide)
+  const preferencePending = useIsMutating({ mutationKey: ['ui-preferences-write'] }) > 0
+  const commandPending = useIsMutating({ mutationKey: engineCommandKey }) > 0
+  const pending = preferencePending || commandPending
+  const enabled = preference && connected && !busy && !recordingGuide && !pending
+  const scope = JSON.stringify([mid, preference, connected, busy, recordingGuide, pending])
+  const gate = useRef(new ManualPoseGate())
+  const [shown, setShown] = useState<{ scope: string; current: ManualPose | null }>({ scope: '', current: null })
+  const query = useQuery({ queryKey: ['manual-observation', mid],
+    queryFn: ({ signal }) => api.manualObservation(signal), enabled,
+    retry: false, staleTime: 0, gcTime: 0, refetchOnMount: 'always',
+    refetchInterval: enabled ? MANUAL_POLL_MS : false, refetchIntervalInBackground: true })
+  useEffect(() => { gate.current.reset(scope) }, [scope])
+  useEffect(() => {
+    const current = enabled && !query.error ? gate.current.receive(query.data, mid, scope) : null
+    setShown({ scope, current })
+    if (!current) return
+    // WS 静默与 REST 缺帧也按源帧本地撤点；重复响应不续期。
+    const timeout = setTimeout(() => setShown({ scope, current: null }), Math.max(0, current.expires_at_ms - Date.now()))
+    return () => clearTimeout(timeout)
+  }, [query.data, query.dataUpdatedAt, query.error, mid, scope, enabled])
+  const current = enabled && !query.error && shown.scope === scope && shown.current &&
+    shown.current.expires_at_ms > Date.now() ? shown.current : null
+  return { current, stage: !connected ? '连接已断开，坐标观察暂停' : query.error ? '坐标状态读取失败' :
+    busy ? '任务期间使用任务自身的位置观察' : query.data?.observation.current &&
+      query.data.observation.current.expires_at_ms <= Date.now() ? '坐标已过期，等待新画面' :
+      query.data?.observation.stage ?? '正在准备小地图坐标观察' }
 }
 
 /** 单选只改变巡航配置；不使用乐观缓存作为回执，也不调用引擎/航线库写接口。 */

@@ -60,3 +60,16 @@ assets/map/bigmap_arrow_south.png
 assets/map/bigmap_arrow_south_mask.png
 assets/map/egg_icon_rgba.png
 assets/map/special_kibo_core8_source.png
+
+# 本次源码快照明确保留的24条航线与实测TP缓存
+!special_kibo_outputs/patrol_routes.json
+!special_kibo_outputs/tp_observations.json
+
+# 此源码分支保留地图定义，不上传底图、显示图、瓦片与走廊缓存
+/assets/map/*.png
+/assets/map/*.jpg
+/assets/map/*.jpeg
+/assets/map/*.webp
+/assets/map/tiles/
+/assets/map/portraits/
+/special_kibo_outputs/route_corridors/

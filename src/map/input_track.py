@@ -7,13 +7,13 @@ from copy import deepcopy
 
 from src.map.input_origin import ORIGIN_ISSUE, POLICY, track_origin
 
-KEYS = ('W', 'A', 'S', 'D', 'Shift', 'Space', 'Ctrl')
+KEYS = ('W', 'A', 'S', 'D', 'Shift', 'Space', 'Ctrl', 'T')
 PHASES = ('air', 'ground', 'unknown')
 MAX_TIME = 1800.
 MAX_SAMPLES = 4096
 MAX_INTERVALS = 8192
 MAX_TURNS = 32768
-MAX_SAMPLE_GAP = 1.25
+MAX_SAMPLE_GAP = 5.0
 _ID = re.compile(r'[A-Za-z0-9_-]{1,80}')
 
 
@@ -68,7 +68,7 @@ def validate_input_track(raw):
         _require(type(rid) is str and _ID.fullmatch(rid) and rid not in ids, '动作 ID 无效或重复')
         ids.add(rid)
         _require(key in KEYS and row['phase'] in (*PHASES, 'takeoff', 'landing'), '不支持的动作键或阶段')
-        _require((row['phase']!='takeoff' or key=='Space') and (row['phase']!='landing' or key=='Ctrl'), '起落手势与按键不符')
+        _require((row['phase']!='takeoff' or key=='Space') and (row['phase']!='landing' or key in ('Ctrl', 'T')), '起落手势与按键不符')
         clock(row, 'start'); clock(row, 'end')
         _require(last_t <= a < b and a >= ends.get((row['segment'], key), -1), '动作倒序、无时长或同键重叠')
         last_t = a
@@ -121,7 +121,6 @@ def input_track_replay_issues(raw_or_none):
         issues['没有可靠的按键区间。'] = None
     if raw['turn_source'] != 'raw_relative':
         issues['缺少可靠相对转向来源。'] = None
-    for phase, field, message in (('air', 'reference_speed', '空中'), ('ground', 'ground_reference_speed', '地面')):
-        if raw.get(field) is None and any(p['key'] in ('W', 'A', 'S', 'D') and p['phase'] == phase for p in actions):
-            issues[f'缺少{message}平移参考速度。'] = None
+    if raw.get('reference_speed') is None and any(p['key'] in ('W', 'A', 'S', 'D') and p['phase'] == 'air' for p in actions):
+        issues['缺少空中平移参考速度。'] = None
     return list(issues)

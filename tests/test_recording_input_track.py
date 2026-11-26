@@ -69,7 +69,7 @@ class InputTrackTests(unittest.TestCase):
         tr.finish(1.3)
         track=tr.full_draft(WORLD)['route']['input_track']
         self.assertEqual([a['phase'] for a in track['intervals'] if a['key']=='Space'],['takeoff','takeoff','air'])
-        self.assertEqual(track['issues'], ['缺少地面平移参考速度。'])
+        self.assertEqual(track['issues'], [])
         track['ground_reference_speed']=500; track['issues']=[]
         self.assertEqual(input_track_replay_issues(track),[])
         for bad in (True,-1,float('nan'),10000):

@@ -147,13 +147,16 @@ class Actuator:
     def release(self):
         self.flight.release_all()
 
-    def brake(self) -> bool:
+    def brake(self, *, seconds=None) -> bool:
         """松 W 后点按 S；返回是否点了 S（守卫此刻不新鲜就只松键滑行，返回 False）。"""
+        duration = self.brake_seconds if seconds is None else seconds
+        if type(duration) not in (int,float) or not math.isfinite(duration) or not .05 <= duration <= .3:
+            raise ActuatorError('刹车点按时长无效')
         self.flight.release_all()
         if not (self.input_allowed(self.task) and self.strict()):
             self.stats["brakes_skipped"] += 1
             return False
-        pulse = self.flight.cardinal_pulse("S", self.brake_seconds, max_wall_seconds=0.5,
+        pulse = self.flight.cardinal_pulse("S", duration, max_wall_seconds=0.5,
                                            screen_guard=self.guard)
         if pulse is None:
             raise ActuatorError("点按 S 刹车被中断：" + self._reason())

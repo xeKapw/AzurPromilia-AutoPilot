@@ -9,7 +9,8 @@ import unittest
 import numpy as np
 
 from src.tasks.screen_state import (ADVENTURE_MAP, NOT_BIGMAP, WORLD_MAP,
-                                    ScreenClassifier, map_level_from_texts, name_matches)
+                                    ScreenClassifier, ScreenState, map_level_from_texts, name_matches,
+                                    read_adventure_identity, unique_ground_landmarks)
 
 
 class _Box:
@@ -84,9 +85,12 @@ class CenteredTitleTests(unittest.TestCase):
         b.width, b.height = width, 30
         return b
 
-    def classify(self, boxes, level='冒险地图'):
+    def state(self, boxes, level='冒险地图'):
         output = iter(([_Box(level)], boxes))
-        return ScreenClassifier().classify(_frame(), lambda _: next(output), force=True).map_name
+        return ScreenClassifier().classify(_frame(), lambda _: next(output), force=True)
+
+    def classify(self, boxes, level='冒险地图'):
+        return self.state(boxes, level).map_name
 
     def test_either_map_title_wins_over_both_side_labels_and_box_order(self):
         for name, other in (('弗利斯城邦', '新芽山谷'), ('新芽山谷', '弗利斯城邦')):
@@ -94,6 +98,22 @@ class CenteredTitleTests(unittest.TestCase):
             title = self.box(name,957)
             for boxes in ([*side,title], [title,*side]):
                 self.assertEqual(self.classify(boxes),name)
+
+    def test_full_title_survives_centered_map_text_on_another_line(self):
+        # V50 留存失败帧：上沿的地名也在中心范围内，以前连主标题一起拒绝。
+        other = self.box('群鹰险崖', 998, 22, width=116, confidence=.90)
+        title = self.box('新芽山谷', 958, width=124, confidence=.998)
+        self.assertEqual(self.classify([other, title]), '新芽山谷')
+        self.assertEqual(self.classify([self.box('新芽', 958)]), '新芽山谷')
+        self.assertEqual(self.classify([other, self.box('新芽', 958)]), '')
+
+    def test_conflicting_titles_are_distinguished_from_a_missing_title(self):
+        for boxes in ([self.box('新芽山谷', 960), self.box('弗利斯城邦', 960, 78)],
+                      [self.box('新芽山谷弗利斯城邦', 960)]):
+            state = self.state(boxes)
+            self.assertTrue(state.title_conflict)
+            self.assertEqual(state.map_name, '')
+        self.assertFalse(self.state([self.box('群鹰险崖', 998, 22)]).title_conflict)
 
     def test_split_title_joins_in_spatial_order_only(self):
         self.assertEqual(self.classify([self.box('山谷',992,width=54),self.box('新芽',932,width=56)]),'新芽山谷')
@@ -105,6 +125,58 @@ class CenteredTitleTests(unittest.TestCase):
                       [self.box('雾梦幽境',960)], [self.box('新芽山谷',960),self.box('弗利斯城邦',960,78)],
                       [self.box('新芽山谷弗利斯城邦',960)]):
             self.assertEqual(self.classify(boxes),'')
+
+
+class GroundLandmarkTests(unittest.TestCase):
+    @staticmethod
+    def row(title, *, kind=13, layer='G', category='地标'):
+        return dict(category=category, source=dict(markType=kind, layer=layer, title=title))
+
+    def setUp(self):
+        self.felis, self.sprout = '弗利斯城邦', '新芽山谷'
+        self.frame = _frame()
+        self.state = ScreenState('bigmap', ADVENTURE_MAP, '', (), 'ocr')
+        self.rows = {
+            self.felis: [self.row('融冬飞瀑'), self.row('重名地标', kind=3)],
+            self.sprout: [self.row('风障山坞'), self.row('重名地标'), self.row('星脉节点'),
+                          self.row('非地面层', layer='U'), self.row('巨刺凶鸟', category='首领'),
+                          self.row('低级地标', kind=3), None],
+        }
+        self.names = unique_ground_landmarks(self.rows)
+
+    def read(self, boxes, *, state=None, names=None):
+        return read_adventure_identity(lambda _img: boxes, self.frame, state or self.state,
+                                       lambda: self.names if names is None else names)
+
+    def test_only_full_high_confidence_unique_ground_names_count(self):
+        self.assertEqual(self.names, {self.felis: {'融冬飞瀑'}, self.sprout: {'风障山坞'}})
+        for text in ('风障', '任务：风障山坞', '风障山坞·星脉节点', '星脉节点', '重名地标', '非地面层', '巨刺凶鸟'):
+            with self.subTest(text=text):
+                self.assertEqual(self.read([_Box(text, .999)]).name, '')
+        for conf in (.94, float('nan'), float('inf')):
+            self.assertEqual(self.read([_Box('风障山坞', conf)]).name, '')
+        found = self.read([_Box('风障 山坞', .99), _Box('风障山坞', .98)])
+        self.assertEqual((found.name, found.source, found.landmarks),
+                         (self.sprout, 'ground_landmark', ('风障山坞',)))
+
+    def test_missing_comparison_catalog_and_conflicting_landmarks_fail_closed(self):
+        incomplete = unique_ground_landmarks({self.sprout: self.rows[self.sprout]})
+        self.assertEqual(self.read([_Box('风障山坞')], names=incomplete).source, 'no_landmark_catalog')
+        conflict = self.read([_Box('融冬飞瀑'), _Box('风障山坞')])
+        self.assertEqual((conflict.name, conflict.source), ('', 'landmark_conflict'))
+
+    def test_title_wrong_level_and_conflict_do_not_run_ground_ocr(self):
+        def forbidden(*args):
+            self.fail('不得读取地面 OCR 或点位目录')
+
+        for state, expected, name in (
+            (ScreenState('bigmap', WORLD_MAP, '', (), 'ocr'), 'wrong_level', ''),
+            (ScreenState('world', None, '', (), 'ocr'), 'wrong_level', ''),
+            (ScreenState('bigmap', ADVENTURE_MAP, '', (), 'ocr', title_conflict=True), 'title_conflict', ''),
+            (ScreenState('bigmap', ADVENTURE_MAP, self.felis, (), 'ocr'), 'title', self.felis),
+        ):
+            found = read_adventure_identity(forbidden, self.frame, state, forbidden)
+            self.assertEqual((found.name, found.source), (name, expected))
 
 
 class ClassifierTests(unittest.TestCase):
@@ -168,6 +240,15 @@ class ClassifierTests(unittest.TestCase):
         cls.classify(_frame(), ocr, force=True)
         self.assertEqual(counter["n"], first * 2,
                          "force=True must re-evaluate a new frame")
+
+    def test_forced_frame_cannot_inherit_another_frames_level_or_title(self):
+        cls = ScreenClassifier(ttl=10.)
+        first, second = _frame(), _frame()
+        cls.classify(first, lambda _: [_Box('冒险地图')], force=True)
+        self.assertTrue(cls.classify(second, lambda _: [_Box('Esc')]).is_bigmap)
+        state = cls.classify(second, lambda _: [_Box('Esc')], force=True)
+        self.assertFalse(state.is_bigmap)
+        self.assertEqual(state.source, 'ocr')
 
     def test_invalid_frame_is_unknown(self):
         cls = ScreenClassifier()

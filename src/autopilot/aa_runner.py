@@ -79,6 +79,7 @@ class AAPatrolRunner(AutopilotPatrolRunner):
     _async_report = _before_yaw = _continuous_turn = _timely_intake = True
     _ALTITUDE_MODE_REASONS = {
         'guarded_dispatch': '到点及导航守卫通过，已确认前进中升降派发',
+        'ordinary_auto_stopped': '普通路线自动升降先停车执行，保留原动作时长与顺序',
         'smooth_disabled': '未选择平滑升降，按原方式停车升降',
         'legacy_turn': '基础转身控制不支持平滑升降，按原方式停车升降',
         'point_not_eligible': '航点类型或状态不支持平滑升降',
@@ -138,6 +139,8 @@ class AAPatrolRunner(AutopilotPatrolRunner):
         self._altitude_resume_diagnostics = None
         self._position_reanchor_used = False
         self._reconfirm_local_results = None
+        self._rejoin_sources = OrderedDict()
+        self._rejoin_base = self._rejoin_pending = self._rejoin_ready = None
         self._perception_mode = task.config.get(PERCEPTION_MODE_KEY, PERCEPTION_EXISTING)
         super().__init__(task, *args, **kwargs)
         trial = getattr(task, '_perception_trial', None)
@@ -149,9 +152,16 @@ class AAPatrolRunner(AutopilotPatrolRunner):
             self._pipeline_factory = lambda: _AAPipeline(factory(), trial)
         frozen = experiment_registry.snapshot(task.config, scheme_id=self.auto_report['scheme_id'],
                                                perception_mode=self._perception_mode)
+        ordinary = self._continuous_turn and not getattr(task,'_patrol_recorded_path',False)
+        if not ordinary:
+            for row in frozen['modules']:
+                if row['module_id'] in ('ordinary_altitude','stopped_rejoin'):
+                    row['effective'] = 'not_applicable'
         self.report['experiments'] = self.auto_report['experiments'] = frozen
         actual = {item['id']: selected[item['id']] for item in experiment_registry.MODULES
                   if item['mode'] == 'live'}
+        if not ordinary:
+            actual.update(ordinary_altitude='not_applicable',stopped_rejoin='not_applicable')
         if trial is None:
             actual['intake'] = 'not_applicable'
         implementation = 'autopilot-aa-modular-v1:' + ','.join(f'{key}={value}' for key, value in actual.items())
@@ -255,6 +265,18 @@ class AAPatrolRunner(AutopilotPatrolRunner):
                 self._shadow_source_invalid += 1
                 self.auto_report['aa_shadow_source_invalid'] = self._shadow_source_invalid
         result = super()._perceive(frame, stamp)
+        if self._ordinary_rejoin_enabled():
+            from .aa_rejoin import source_token
+            getter = getattr(self.task,'metadata_for_frame',None)
+            meta = getter(frame) if callable(getter) else None
+            verdict = self._world_airborne()
+            if meta is not None and meta.timestamp == stamp and verdict is not None:
+                self._rejoin_sources[stamp] = (meta.sequence,self._tick_arrow,verdict.stamp,source_token(self))
+                while len(self._rejoin_sources) > 16:
+                    self._rejoin_sources.popitem(last=False)
+        # 本帧已有箭头及原生定位时立即发布，避免先查上帧截止再在 safety 中迟续期。
+        if getattr(self,'_vertical',None) is not None:
+            self._renew_vertical_evidence(self.clock.perf_counter())
         if self._altitude_resume is not None:
             try:
                 self._sample_altitude_arrow(frame, stamp)
@@ -341,6 +363,16 @@ class AAPatrolRunner(AutopilotPatrolRunner):
         result = super()._on_fix(fix)
         if isinstance(fix, _DiscoveryFixResult):
             return result  # 发现旁路不得进入导航影子、融合定位或终点证据。
+        if self._ordinary_rejoin_enabled() and result and getattr(fix,'backend',None) == 'sift':
+            source = self._rejoin_sources.get(fix.captured_at)
+            fusion = getattr(self.est,'_last_fix_fusion',{}) or {}
+            if source is not None and fusion.get('reason') != 'reset':
+                from .aa_rejoin import observation, source_token
+                seq,arrow,world_stamp,token = source
+                if token == source_token(self):
+                    observed = observation(self,fix,seq,arrow,world_stamp,token=token)
+                    if observed is not None:
+                        self._rejoin_base = observed
         if self._shadow is not None:
             from .localizer import Fix
             raw = fix if isinstance(fix, Fix) else getattr(fix, 'fix', None)
@@ -538,12 +570,58 @@ class AAPatrolRunner(AutopilotPatrolRunner):
         cmd.reason = 'shape_arrow_pause'
         return cmd
 
+    def _ordinary_rejoin_enabled(self):
+        return (getattr(self,'experiment_selection',{}).get('stopped_rejoin') == 'shared'
+                and self._continuous_turn and isinstance(self.brain,AABrain)
+                and self.brain.recorded_context is None
+                and not getattr(self.task,'_patrol_recorded_path',False))
+
+    def _request_stopped_rejoin(self, now, reason):
+        from .aa_rejoin import source_token
+        base = getattr(self,'_rejoin_base',None)
+        if (not self._ordinary_rejoin_enabled() or base is None or base.token != source_token(self)
+                or not 0 <= now-base.stamp <= self.bcfg.lost_fix_age_s or self.act.cancelled()
+                or self._vertical or self._vertical_queue or self._deferred_passes
+                or getattr(self,'_vertical_interrupted',False)):
+            return None
+        self._rejoin_pending = base,reason,now
+        return Command(request='stopped_rejoin',reason=reason)
+
     def _decide(self, now, st):
+        ready = getattr(self,'_rejoin_ready',None)
+        if ready is not None:
+            from .aa_rejoin import source_token
+            if now >= ready['until'] or self.brain.cursor != ready['cursor'] or self.act.cancelled():
+                raise NavigationError('接回后的新帧准入已到原截止，不重新计时或补按')
+            base = getattr(self,'_rejoin_base',None)
+            if (not self._current_arrow(now,st) or self._control_frame_stamp <= ready['after']
+                    or base is None or base.token != source_token(self)
+                    or base.stamp <= ready['after'] or now >= base.expires
+                    or self._world_airborne() is None):
+                return Command()
+            if abs(angle_diff(ready['aim'],st.arrow_heading)) > 12.:
+                raise NavigationError('接回后的实测方向改变，保持松键')
+            self.brain._last_t = now
+            self.brain._set(CRUISE,now)
+            self.brain._progress = (self.brain._held_total,math.dist(st.position,self.brain.target.xy))
+            return Command(hold=True,reason='rejoin_fresh_start')
+        if getattr(self,'_rejoin_pending',None) is not None:
+            return Command(request='stopped_rejoin',reason=self._rejoin_pending[1])
         self._vertical_offer = None
         if self._vertical is not None:
             wait = self._poll_vertical(now, st)
             if wait is not None:
                 return wait  # 不进入规划、过点、排队、yaw 或心跳路径。
+        ordinary_cruise = (not (self._vertical or self._vertical_queue) and self.brain.phase == CRUISE
+                           and st.holding and self._ordinary_rejoin_enabled())
+        if ordinary_cruise and self.brain._raw_heading(now,st) is None:
+            # 单帧拒读不抹掉估计器已有证据；只在 AA 原有箭头时效耗尽后停车接回。
+            # 位置短缺仍走原 native/VO 桥接及 brain 的停止/重锚判据。
+            recovery = self._request_stopped_rejoin(now,'current_arrow_missing')
+            if recovery is not None:
+                return recovery
+            self.act.release()
+            raise NavigationError('普通航段失读且缺少同源停车接回证据，已松键停止')
         prev, self._shape_previous = self._shape_previous, None
         if isinstance(self.brain, AABrain) and self.brain.recorded_context is not None:
             self._recorded_planning(now, st)
@@ -672,7 +750,19 @@ class AAPatrolRunner(AutopilotPatrolRunner):
                 and st.holding and self.act.holding and brain._shape_state is st and brain._shape is not None
                 and brain._plan and brain._plan.reason == 'recorded_shape_corridor' and brain._recorded_clear_at(st)):
             self._shape_previous = index,self.act.stats['holds'],self._control_frame_stamp,st.arrow_heading
+        if ordinary_cruise and not self._current_arrow(now,st):
+            # 原箭头许可内保留正常导航的刹停/动作决定；拒读帧不发新 yaw 或补起 W。
+            # 后续仍经过原安全包络、卡住及世界守卫，不创建新的等待许可。
+            cmd.yaw_pixels = 0
+            if cmd.hold and not cmd.brake and not cmd.request:
+                cmd.continue_only = True
         return cmd
+
+    def _sync_hold(self, now):
+        if (getattr(self,'_blind',None) is not None and self._ordinary_rejoin_enabled()
+                and self.est.heading.holding and not self.act.holding and not self.act.cancelled()):
+            self._request_stopped_rejoin(self.clock.perf_counter(),'blind_window_ended')
+        return super()._sync_hold(now)
 
     def _position_reanchor_allowed(self, now, recovery):
         if (self._position_reanchor_used or self._reanchors >= self.MAX_REANCHORS
@@ -711,6 +801,16 @@ class AAPatrolRunner(AutopilotPatrolRunner):
                 and self._envelope(st) == 'ok')
 
     def _request(self, cmd):
+        if cmd.request == 'stopped_rejoin':
+            from .aa_rejoin import perform
+            base,reason,started = self._rejoin_pending
+            self._rejoin_pending = None
+            perform(self,base,reason,started_at=started)
+            return None
+        if cmd.request == 'anchor' and cmd.reason in ('lost','blind_window_ended','envelope_uncertainty','stuck'):
+            recovery = self._request_stopped_rejoin(self.clock.perf_counter(),cmd.reason)
+            if recovery is not None:
+                return self._request(recovery)
         if cmd.request == 'position_reanchor':
             self._position_reanchor()
             return None
@@ -1011,6 +1111,10 @@ class AAPatrolRunner(AutopilotPatrolRunner):
             return 'duration_not_eligible'
         if effective_altitude_mode(seconds, entry.get('altitude_mode')) != 'smooth':
             return 'smooth_disabled' if entry.get('altitude_mode') == 'stop' else 'duration_not_eligible'
+        if (getattr(self,'experiment_selection',{}).get('ordinary_altitude') == 'stopped'
+                and self.brain.recorded_context is None and not getattr(self.task,'_patrol_recorded_path',False)
+                and entry.get('altitude_mode') != 'smooth'):
+            return 'ordinary_auto_stopped'
         return None
 
     def _live_vertical_evidence(self, now, st, *, age):
@@ -1140,9 +1244,7 @@ class AAPatrolRunner(AutopilotPatrolRunner):
     def _pause_vertical_arrow(self, now, st, action, receipt):
         frame, reading = self._control_frame_stamp, self._tick_arrow
         stamp, heading = action['last_arrow']
-        if (reading is not None and not reading.accepted and reading.raw_heading is not None
-                and not abs(angle_diff(reading.raw_heading, heading)) <= 12.):
-            self._vertical_failure('arrow_conflict')
+        # 被识别器拒绝的 raw_heading 只是候选，不能当作已观测的反向事实。
         if (reading is None or reading.accepted or reading.reason != 'score' or reading.raw_heading is None
                 or not .75 <= reading.score < .80 or not reading.margin >= .05):
             self._vertical_failure('current_arrow_missing')
@@ -1173,7 +1275,23 @@ class AAPatrolRunner(AutopilotPatrolRunner):
         cmd.reason = 'vertical_arrow_pause'
         return cmd
 
+    def _renew_vertical_evidence(self, now, st=None):
+        action = self._vertical
+        if action is None or action['pause'] or now >= action['evidence_until']:
+            return False  # 已过墙绝不挽回，即使当前帧自身仍新鲜。
+        st = self.est.state(now) if st is None else st
+        if (self._live_vertical_evidence(now,st,age=.8) is not None
+                or not self._vertical_path_safe(now,st)):
+            return False
+        if self._control_frame_stamp <= action['last_arrow'][0]:
+            return False
+        # 源帧原时刻计算上限；不使用处理完成时刻增加租期。
+        action['last_arrow'] = self._control_frame_stamp,st.arrow_heading
+        action['evidence_until'] = min(self._control_frame_stamp+.3,st.last_fix_at+.8)
+        return True
+
     def _poll_vertical(self, now, st):
+        self._renew_vertical_evidence(self.clock.perf_counter(),st)
         action = self._vertical
         receipt = self.flight.vertical_hold_snapshot(action['token'])
         now = self.clock.perf_counter()  # 获取回执可能等待 I/O，不能沿用等待前的 now。
@@ -1199,6 +1317,8 @@ class AAPatrolRunner(AutopilotPatrolRunner):
         if reason:
             self._vertical_failure('arrow_pause_rejected' if pause and reason == 'current_arrow_missing' else reason)
         if pause:
+            if abs(angle_diff(st.arrow_heading,action['last_arrow'][1])) > 12.:
+                self._vertical_failure('arrow_conflict')
             if not active or pause[2] != self.brain.cursor:
                 self._vertical_failure('hold_not_owned')
             if self._control_frame_stamp <= pause[0]:
@@ -1314,6 +1434,9 @@ class AAPatrolRunner(AutopilotPatrolRunner):
                                          or receipt.get('pressed_at') is not None else None)
                 mode = self.route[index].get('altitude_mode')
                 record['altitude_mode'] = mode
+                record['requested_altitude_mode'] = mode or 'auto'
+                if getattr(self,'experiment_selection',{}).get('ordinary_altitude') == 'stopped':
+                    record['admission_version'] = 'ordinary-auto-stopped-altitude-v66'
                 record.setdefault('requested_mode', effective_altitude_mode(self.route[index]['altitude_seconds'], mode))
                 record['smooth_max_seconds'] = getattr(self.flight, 'MAX_ROUTE_VERTICAL_HOLD_SECONDS',
                                                        getattr(self.flight, 'MAX_VERTICAL_HOLD_SECONDS', None))
@@ -1399,6 +1522,9 @@ class AAPatrolRunner(AutopilotPatrolRunner):
                 and (not pending_work or self._room(st, self.brain.cursor, self._work_seconds())) and not self._stuck(now, st))
 
     def _safety(self, now, st, cmd):
+        if cmd.reason == 'rejoin_fresh_start' and self._envelope(st) != 'ok':
+            self.act.release()
+            raise NavigationError('接回起步未通过原安全包络，保持原游标停止')
         if cmd.reason == 'vertical_arrow_pause':
             return cmd  # 准入已查过净空；不能用拒绝帧改写源证据墙。
         offer = getattr(self, '_vertical_offer', None)
@@ -1425,6 +1551,19 @@ class AAPatrolRunner(AutopilotPatrolRunner):
         return super()._safety(now, st, cmd)
 
     def _actuate(self, now, st, cmd):
+        if getattr(self,'_rejoin_ready',None) is not None:
+            from .aa_rejoin import source_token
+            ready = self._rejoin_ready
+            base = self._rejoin_base
+            actual = self.clock.perf_counter()
+            if (actual >= ready['until'] or not self._current_arrow(actual,st)
+                    or base is None or base.token != source_token(self) or actual >= base.expires
+                    or base.stamp <= ready['after']
+                    or self._control_frame_stamp <= ready['after'] or self._world_airborne() is None):
+                self.act.release()
+                if actual >= ready['until']:
+                    raise NavigationError('接回起步已到原截止，不补按')
+                return
         if cmd.reason == 'vertical_arrow_pause':
             action = self._vertical
             if self.clock.monotonic() >= action['pause'][1]:
@@ -1487,11 +1626,15 @@ class AAPatrolRunner(AutopilotPatrolRunner):
         if getattr(self, '_vertical_queue', None) and self._vertical is None:
             self._start_vertical(now, st, cmd)
         super()._actuate(now, st, cmd)
+        if cmd.reason == 'rejoin_fresh_start' and self.act.holding:
+            self._rejoin_ready = None
 
     def _release(self, now, reason):
         if getattr(self, '_vertical', None) or getattr(self, '_vertical_queue', None):
             self._abort_vertical(reason)
             raise NavigationError('平滑升降期间失去守卫；已停止且不重复执行')
+        if self._ordinary_rejoin_enabled() and reason in ('frame_miss','guard_stale','aa_renewal_stale'):
+            self._request_stopped_rejoin(now,reason)
         return super()._release(now, reason)
 
     def _exit_brake(self):

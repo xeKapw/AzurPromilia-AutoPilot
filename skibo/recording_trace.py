@@ -21,7 +21,7 @@ MAX_TIME = 1800.
 MAX_POINTS = 4096
 MAX_INTERVALS = 2048
 MAX_CHANGES = 2048
-FIX_GAP = 1.25
+FIX_GAP = 5.0
 KEY_GAP = .16
 
 
@@ -235,6 +235,7 @@ class Trace:
             self._end_group('h', self.last_key, False)
             self._end_group('v', self.last_key, False)
             self._end_group('sprint', self.last_key, False)
+            self._end_group('dismount', self.last_key, False)
             self.segment += 1
             self.seq += 1
         self.heading = None
@@ -302,9 +303,10 @@ class Trace:
             return
         h = tuple(k for k in HORIZONTAL if k in keys)
         v = tuple(k for k in VERTICAL if k in keys)
-        # 冲刺另记时间线；方向或升降改变就在该采样时刻切开，不截断连续升降。
+        # 冲刺与 T 键（上下坐骑）独立记时间线，不截断连续前进或升降。
         sprint = ('Shift', *h, *v) if 'Shift' in keys else ()
-        for group, combo in (('h', h), ('v', v), ('sprint', sprint)):
+        dismount = ('T',) if 'T' in keys else ()
+        for group, combo in (('h', h), ('v', v), ('sprint', sprint), ('dismount', dismount)):
             if combo == self.open.get(group, ((), 0))[0]:
                 continue
             self._end_group(group, t, True)
@@ -374,6 +376,16 @@ class Trace:
         for seg, keys, a, b, complete in sorted(intervals, key=lambda row: row[2]):
             if 'Shift' in keys:
                 emit(seg, keys, a, b, 'sprint', complete)
+                continue
+            if keys == ('T',):
+                phase = self.phase(seg, a)
+                changes = self.phases.get(seg, [])
+                idx = bisect_right(changes, (a, '\uffff'))
+                next_change = changes[idx] if idx < len(changes) else None
+                if phase == 'airborne' and next_change and next_change[1] == 'ground' and next_change[0] - b <= 1.2:
+                    emit(seg, keys, a, b, 'landing', complete)
+                else:
+                    emit(seg, keys, a, b, 'dismount', complete)
                 continue
             if not any(k in VERTICAL for k in keys):
                 opposite = {'W','S'}.issubset(keys) or {'A','D'}.issubset(keys)
@@ -508,9 +520,12 @@ class Trace:
                     ref = candidate
                     break
         if ref is not None:
+            from src.map.patrol_drafts import landmark_tp_names, _tp_label
+            tp_names = landmark_tp_names(route_world)
+            label = _tp_label(target, tp_names)
             marker = dict(id='departure', x=ref.x, y=ref.y, must_reach=False,
-                          name='TP · ' + str(target.get('name') or '最近传送点') if ref.kind == 'teleport'
-                          else 'Boss · ' + str(target.get('name') or '最近首领'), departure_ref=ref.to_dict())
+                          name=('TP · ' + label) if ref.kind == 'teleport' else ('Boss · ' + label),
+                          departure_ref=ref.to_dict())
             rows.insert(0, marker)
             gaps = [index+1 for index in gaps]
         elif sites:

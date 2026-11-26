@@ -143,6 +143,30 @@ class DispatchTests(unittest.TestCase):
             self.assertAlmostEqual(row['send_at'],.01); self.assertAlmostEqual(row['finished_at'],.056)
             self.assertAlmostEqual(row['late_ms'],46.); self.assertEqual(rig.events,[('turn',(8,2))])
 
+    def test_permission_diagnostics_do_not_recover_a_denied_start(self):
+        from unittest.mock import patch
+        for reason, change in (
+            ('foreground_changed',lambda rig:setattr(rig,'hwnd',72)),
+            ('task_paused',lambda rig:setattr(rig.fg.task.executor,'paused',True)),
+            ('process_identity_or_lifetime_changed',lambda rig:setattr(rig,'live',False)),
+            ('run_context_changed',lambda rig:setattr(rig.fg,'replay_context',lambda:False)),
+        ):
+            with self.subTest(reason=reason):
+                rig = Rig(rt)
+                rig.fg.permission_diagnostics = {}
+                self.assertTrue(rig.fg.allowed())
+                change(rig)
+                with patch.object(rt,'CLOCK',rig.clock),self.assertRaisesRegex(ReplayDenied,'失焦、取消'):
+                    rig.owner.check()
+                denial = rig.fg.permission_diagnostics['first_denial']
+                self.assertEqual((denial['reason'],denial['at']),(reason,0.))
+                rig.hwnd = 73
+                rig.clock.wait(.1)
+                self.assertFalse(rig.fg.allowed())
+                self.assertIs(denial,rig.fg.permission_diagnostics['first_denial'])
+                rig.owner.close()
+                self.assertFalse(rig.events)
+
     def test_waiting_up_keeps_real_watchdog_submission_time_on_cancel(self):
         rig=Rig(rt)
         def wait(delay):

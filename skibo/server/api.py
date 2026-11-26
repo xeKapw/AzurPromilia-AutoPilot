@@ -116,6 +116,7 @@ class Api:
         self._manual = ManualObservationService(runtime)
         self._manual_reconcile_lock = threading.Lock()
         self._manual_next_try = 0.
+        self._manual_preference_generation = 0
         self._recording = RecordingService(runtime)  # 被动容器：仅显式 start 创建观测器。
         self._meta_task = None          # SpecialKiboScanTask(metadata_only=True)
         self._meta_error = ''
@@ -161,11 +162,15 @@ class Api:
     def set_ui_preferences(self, patch):
         from skibo.ui_preferences import PreferencesError
         try:
-            preferences = self._preferences.patch(patch)
-            if (preferences['persistent_coordinates'] is False
-                    or self._manual.map_id not in (None, preferences['last_map_id'])):
-                self._manual.stop()
-            self._manual_next_try = 0.
+            with self._lock:
+                preferences = self._preferences.patch(patch)
+                self._manual_preference_generation += 1
+                if (preferences['persistent_coordinates'] is False
+                        or self._manual.map_id not in (None, preferences['last_map_id'])):
+                    self._manual.stop()
+                if 'persistent_coordinates' in patch or 'last_map_id' in patch:
+                    self._manual.rearm()
+                self._manual_next_try = 0.
             return {'ok': True, 'readonly': self.readonly, 'preferences': preferences}
         except PreferencesError as exc:
             return {'ok': False, 'readonly': self.readonly, 'error': str(exc)}
@@ -173,6 +178,20 @@ class Api:
     def manual_observation_status(self):
         service = getattr(self, '_manual', None)
         return service.status() if service is not None else {'status': 'idle', 'current': None}
+
+    def manual_observation_read(self):
+        """受保护的只读状态；HUD 与地图消费同一个源帧封装。"""
+        self.reconcile_manual_observation()
+        preferences = self.ui_preferences()
+        enabled = bool(preferences.get('ok') and preferences['preferences']['persistent_coordinates'])
+        status = self.manual_observation_status()
+        if not enabled:
+            status = {**status, 'status': 'idle', 'current': None, 'stage': '常驻坐标已关闭'}
+        elif getattr(self.runtime, 'simulate', True):
+            status = {**status, 'status': 'idle', 'current': None, 'stage': '演示模式不读取游戏画面'}
+        elif self._resource_busy():
+            status = {**status, 'status': 'idle', 'current': None, 'stage': '任务期间使用任务自身的位置观察'}
+        return {'ok': True, 'readonly': self.readonly, 'enabled': enabled, 'observation': status}
 
     def manual_observation_window(self):
         service = getattr(self, '_manual', None)
@@ -185,9 +204,11 @@ class Api:
         if not self._manual_reconcile_lock.acquire(blocking=False):
             return
         try:
-            preferences = self.ui_preferences()
+            with self._lock:
+                generation = self._manual_preference_generation
+                preferences = self.ui_preferences()
             if (not preferences.get('ok') or not preferences['preferences']['persistent_coordinates']
-                    or self.readonly or getattr(self.runtime, 'simulate', True)
+                    or getattr(self.runtime, 'simulate', True)
                     or self._resource_busy() or self._start_resources_busy()
                     or not callable(getattr(self.runtime, 'acquire_manual_observation', None))):
                 self._manual.stop()
@@ -213,14 +234,21 @@ class Api:
             now = time.monotonic()
             if now < self._manual_next_try:
                 return
-            self._manual_next_try = now + 3.
             from skibo.desktop import resource_root
-            from skibo.recording_observer import ForegroundSource, production_observer
+            from skibo.recording_observer import ManualWindowSource, production_observer
             assets = resource_root() / 'assets/map'
-            self._manual.start(mid, ForegroundSource,
-                lambda checkpoint: production_observer(world, units, mask, assets, self.root, checkpoint), key=key)
-        except (KeyError, ValueError, RuntimeError, OSError):
+            with self._lock:
+                if generation != self._manual_preference_generation or key[-1] != str(self.map_revision):
+                    return
+                self._manual_next_try = now + 3.
+                self._manual.start(mid, ManualWindowSource,
+                    lambda checkpoint: production_observer(world, units, mask, assets, self.root, checkpoint, manual=True), key=key)
+        except (KeyError, ValueError, RuntimeError, OSError) as exc:
             self._manual.stop()
+            if isinstance(exc, RuntimeError) and '清理' in str(exc):
+                self._manual._withdraw('坐标观察尚未完成清理，请等待或重启软件')
+            else:
+                self._manual._withdraw('坐标观察暂不可用，请检查所选地图和识别资源')
         finally:
             self._manual_reconcile_lock.release()
 

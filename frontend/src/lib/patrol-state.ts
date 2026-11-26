@@ -87,11 +87,14 @@ export function patrolControlOptions(item: ConfigItem | undefined, experimentalU
   const options = item?.key === PATROL_SCHEME_KEY
     ? [PATROL_PRODUCT_DEFAULT, ...(experimentalUnlocked ? [PATROL_SCHEME_DEFAULT, PATROL_SCHEME_RESERVED] : [])]
         .filter((value) => item.options.includes(value))
-    : (item?.options ?? [])
+    : item?.key === PATROL_STEER_KEY
+      ? [PATROL_CAMERA, PATROL_WASD, ...item.options.filter((value) => value !== PATROL_CAMERA && value !== PATROL_WASD)]
+          .filter((value) => item.options.includes(value))
+      : (item?.options ?? [])
   return options.map((value) => {
     if (item?.key === PATROL_STEER_KEY) {
-      if (value === PATROL_WASD) return { value, label: 'WASD固定镜头', hint: '实验基准导航支持，推荐导航暂不支持', disabled: false }
-      if (value === PATROL_CAMERA) return { value, label: '镜头转向＋W', hint: '前台镜头转向与前进', disabled: false }
+      if (value === PATROL_CAMERA) return { value, label: '镜头转向 + W', hint: '默认推荐：前台镜头转向与前进', disabled: false }
+      if (value === PATROL_WASD) return { value, label: 'WASD 固定镜头', hint: '实验基准导航支持，推荐导航暂不支持', disabled: false }
     }
     if (item?.key === PATROL_SCHEME_KEY) {
       if (value === PATROL_SCHEME_DEFAULT) return { value, label: '基准导航', hint: '实验性导航，支持镜头转向与 WASD 固定镜头', disabled: false }
@@ -183,6 +186,14 @@ export function patrolPerceptionState(schema?: ConfigSchema, models?: StartQuery
 }
 
 export type PatrolFlightMode = 'legacy' | 'recorded_follow'
+
+/** 根据当前勾选线路自动决定执行方式：单选带输入轨的录制线路走跟飞，其余走普通巡航。 */
+export function resolvePatrolFlightMode(selected: unknown, stored: Route[]): PatrolFlightMode {
+  if (!Array.isArray(selected) || selected.length !== 1 || typeof selected[0] !== 'string' || !selected[0])
+    return 'legacy'
+  const route = stored.find(entry => entry.id === selected[0])
+  return route?.input_track ? 'recorded_follow' : 'legacy'
+}
 
 /** 跟飞不从空勾选、全库或录制编辑草稿推断目标。 */
 export function selectedRecordedFollowRoute(selected: unknown, stored: Route[]) {

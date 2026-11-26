@@ -39,8 +39,13 @@ class FrontendUiContracts(unittest.TestCase):
         client=self.client(True)
         maps=client.get('/api/maps').json()['maps']
         self.assertEqual({item['id'] for item in maps},{'island','forest'})
-        self.assertEqual(len(self.values(client)),81)  # 原69项＋11个独立模块选择＋起飞确认标记。
-        tap_scale=self.values(client)['B转身点按时长倍率']
+        from src.experiment_registry import KEYS, MODULES
+        values = self.values(client)
+        self.assertEqual(len(values.keys()-KEYS),71)  # 普通设置与起飞／失败处理等标记。
+        self.assertTrue(KEYS <= values.keys())
+        for module in MODULES:
+            self.assertEqual(values[module['key']]['default'],module['default'])
+        tap_scale=values['B转身点按时长倍率']
         self.assertEqual((tap_scale['type'],tap_scale['default'],tap_scale['value']),('float',1.0,1.0))
         self.assertEqual((tap_scale['min'],tap_scale['max'],tap_scale['step']),(0.6,1.6,0.05))
         self.assertEqual(self.values(client)['镜头导航方案']['value'],'方案 AA Autopilot（及时领取实验）')
@@ -370,9 +375,14 @@ class FrontendUiContracts(unittest.TestCase):
     def test_map_loading_state_does_not_unmount_route_leave_guard(self):
         project=Path(__file__).resolve().parents[1]
         source=(project/'frontend/src/features/routes/RoutesPanel.tsx').read_text(encoding='utf-8')
-        self.assertLess(source.index("window.addEventListener('beforeunload', leave)"),source.index('if (!mapContext.ready)'))
-        self.assertIn('未保存草稿仍保留',source)
+        self.assertIn('if (!mapContext.ready)',source)
+        self.assertIn('两份编辑草稿保留',source)
         app=(project/'frontend/src/App.tsx').read_text(encoding='utf-8')
+        shell=app[app.index('export default function App()'):]
+        self.assertLess(shell.index('useDesktopCloseGuard()'),shell.index('return ('))
+        guard=(project/'frontend/src/lib/useDesktopCloseGuard.ts').read_text(encoding='utf-8')
+        self.assertIn("window.addEventListener('beforeunload', beforeUnload)",guard)
+        self.assertIn('useRouteDraft.getState().anyDirty()',guard)
         self.assertNotIn('useMapReadiness',app)
         browser=browser_source()
         self.assertIn('目录失败时运行控制仍可达',browser)

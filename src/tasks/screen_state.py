@@ -28,8 +28,9 @@ OCR 读作 ``冒险地图`` 的置信度恒为 0.999~1.0，世界帧左上角只
 """
 from __future__ import annotations
 
+import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -43,6 +44,8 @@ TOP_BANNER = (0.35, 0.01, 0.65, 0.12)
 BOTTOM_RIGHT = (0.82, 0.80, 1.00, 1.00)
 #: 中部：世界地图界面的区域入口按钮。
 MIDDLE = (0.30, 0.40, 0.75, 0.85)
+#: 冒险地图内容区，避开标题、底部控件与屏幕右侧按钮。
+ADVENTURE_GROUND = (0.10, 0.19, 0.82, 0.88)
 
 #: 低于此置信度的 OCR 结果一律丢弃（世界帧会读出 "7"/"E"/"①" 等噪声）。
 MIN_CONFIDENCE = 0.55
@@ -66,6 +69,7 @@ class ScreenState:
     map_name: str               # 顶部横幅地名（可能为空）
     texts: tuple[str, ...]      # 左上角原始 OCR 文本
     source: str                 # ocr / pixel / cache / invalid
+    title_conflict: bool = False
 
     @property
     def is_bigmap(self) -> bool:
@@ -93,6 +97,10 @@ def read_texts(ocr, frame, region, *, min_confidence: float = MIN_CONFIDENCE):
         boxes = ocr(crop)
     except Exception:
         return []
+    return _ocr_texts(boxes, min_confidence)
+
+
+def _ocr_texts(boxes, min_confidence):
     out = []
     for box in boxes or ():
         name = str(getattr(box, "name", "") or "").strip()
@@ -106,13 +114,19 @@ def read_texts(ocr, frame, region, *, min_confidence: float = MIN_CONFIDENCE):
 
 
 ADVENTURE_TITLES = ('弗利斯城邦', '新芽山谷')
+_NON_LANDMARK_NAMES = frozenset((*ADVENTURE_TITLES, '冒险地图', '世界地图', '简易星脉', '星脉节点'))
 
 
 def read_adventure_title(ocr, frame) -> str:
-    """只在屏幕顶部正中的同一行文字上判身份，不根据预选目标挑 OCR 框。"""
+    """读取顶部标题；没有唯一结论时返回空。"""
+    return _adventure_title(ocr, frame)[0]
+
+
+def _adventure_title(ocr, frame) -> tuple[str, bool]:
+    """双图冲突与普通未读分开；不根据预选目标挑 OCR 框。"""
     crop = _crop(frame, TOP_BANNER)
     if crop is None or not crop.size:
-        return ''
+        return '', False
     h, w = frame.shape[:2]
     left, top = int(w * TOP_BANNER[0]), int(h * TOP_BANNER[1])
     pieces = []
@@ -126,7 +140,7 @@ def read_adventure_title(ocr, frame) -> str:
                     and 0 < b.height <= h * .065):
                 pieces.append((left + b.x, left + b.x + b.width, y, text))
     except (TypeError, ValueError, AttributeError, ArithmeticError):
-        return ''
+        return '', False
     # 相邻拆字可拼接；侧边地名、另一行和间隔很大的字符不能拼成标题。
     groups = []
     for x0, x1, cy, text in sorted(pieces):
@@ -137,10 +151,68 @@ def read_adventure_title(ocr, frame) -> str:
         else:
             groups.append([x0, x1, cy, text])
     centered = [text for x0, x1, _, text in groups if abs((x0 + x1) / (2 * w) - .5) <= .024]
+    named = [name for name in ADVENTURE_TITLES if any(name in text for text in centered)]
+    if len(named) > 1:
+        return '', True
+    if named and named[0] in centered:
+        return named[0], False
     if len(centered) != 1:
-        return ''
+        return '', False
     matches = [name for name in ADVENTURE_TITLES if name_matches(centered[0], name)]
-    return matches[0] if len(matches) == 1 else ''
+    return (matches[0], False) if len(matches) == 1 else ('', len(matches) > 1)
+
+
+def unique_ground_landmarks(rows_by_map: dict) -> dict[str, frozenset[str]]:
+    """网站点位目录的地面地标；两张图都必须有数据，重名不能证实地图。"""
+    seen, eligible = {}, {}
+    for name in ADVENTURE_TITLES:
+        labels, ground = set(), set()
+        for row in rows_by_map.get(name, ()):
+            if not isinstance(row, dict) or row.get('category') != '地标':
+                continue
+            source = row.get('source')
+            if not isinstance(source, dict) or source.get('layer') != 'G':
+                continue
+            label = source.get('title')
+            if not isinstance(label, str) or not re.fullmatch(r'[\u3400-\u9fff]{3,12}', label):
+                continue
+            labels.add(label)
+            if source.get('markType') == 13 and label not in _NON_LANDMARK_NAMES:
+                ground.add(label)
+        if not ground:
+            return {}
+        seen[name], eligible[name] = labels, ground
+    return {name: frozenset(words.difference(*(v for k, v in seen.items() if k != name)))
+            for name, words in eligible.items()}
+
+
+@dataclass(frozen=True)
+class AdventureMapIdentity:
+    name: str = ''
+    source: str = 'unreadable'
+    landmarks: tuple[str, ...] = ()
+
+
+def read_adventure_identity(ocr, frame, state, load_landmarks) -> AdventureMapIdentity:
+    """只在当前帧已确认的冒险地图中，用完整地面地名补标题失读。"""
+    if not state.is_bigmap or state.map_level != ADVENTURE_MAP:
+        return AdventureMapIdentity(source='wrong_level')
+    if state.title_conflict:
+        return AdventureMapIdentity(source='title_conflict')
+    if state.map_name:
+        return AdventureMapIdentity(state.map_name, 'title')
+    if frame is None or not (names := load_landmarks()):
+        return AdventureMapIdentity(source='no_landmark_catalog')
+    texts = {''.join(text.split()) for text, conf in
+             read_texts(ocr, frame, ADVENTURE_GROUND, min_confidence=.95) if conf <= 1.}
+    matches = [(name, texts & labels) for name, labels in names.items() if texts & labels]
+    if len(matches) == 1:
+        name, labels = matches[0]
+        return AdventureMapIdentity(name, 'ground_landmark', tuple(sorted(labels)))
+    if matches:
+        conflicting = {label for _, labels in matches for label in labels}
+        return AdventureMapIdentity(source='landmark_conflict', landmarks=tuple(sorted(conflicting)))
+    return AdventureMapIdentity()
 
 
 def map_level_from_texts(texts) -> str | None:
@@ -155,6 +227,92 @@ def map_level_from_texts(texts) -> str | None:
     if "冒险地图" in joined:
         return ADVENTURE_MAP
     return None
+
+
+@dataclass(frozen=True)
+class WorldScreenSource:
+    stamp: float
+    seq: int
+    frame_id: int | None
+    token: tuple | None
+
+
+@dataclass(frozen=True)
+class WorldScreenReading:
+    source: WorldScreenSource
+    kind: str
+    status: str
+    completed_at: float
+    elapsed_ms: float
+
+
+class FollowWorldProbe:
+    """跟飞期只补做左上角 OCR。控制线程单生产、单消费；只有一个在途裁区。"""
+
+    def __init__(self, ocr, *, clock, interval, max_age):
+        from src.autopilot.pipeline import LatestWorker
+        self._worker = LatestWorker('follow-world-ocr')
+        self._ocr, self._clock = ocr, clock
+        self._interval, self._max_age = interval, max_age
+        self._pending = None
+        self._last_submit = self._last_source = -float('inf')
+        self.closed = False
+        self.stats = dict(mode='background', submitted=0, busy=0, accepted=0, dropped=0)
+
+    def submit(self, frame, source):
+        now = self._clock()
+        # 限制 OCR 的实际调用频率；截图间隔短不代表工人没等够。证据年龄仍按原图。
+        if self.closed or source.stamp <= self._last_source or now-self._last_submit < self._interval:
+            return False
+        if self._pending is not None or not self._worker.idle:
+            self.stats['busy'] += 1
+            return False
+        if not 0. <= now-source.stamp < self._max_age:
+            return False
+        crop = _crop(frame, TOPLEFT)
+        if crop is None or not crop.size or not self._worker.submit(self._read, crop.copy(), source):
+            return False
+        self._pending = source
+        self._last_source, self._last_submit = source.stamp, now
+        self.stats['submitted'] += 1
+        return True
+
+    def _read(self, crop, source):
+        started = self._clock()
+        kind, status = 'unknown', 'stale_input'
+        if 0. <= started-source.stamp < self._max_age:
+            try:
+                boxes, status = self._ocr(crop)
+                if status in ('ok', 'empty'):
+                    level = map_level_from_texts(_ocr_texts(boxes, MIN_CONFIDENCE))
+                    kind = 'bigmap' if level else 'world'
+            except Exception as exc:
+                kind, status = 'unknown', 'ocr_error:'+type(exc).__name__
+        completed = self._clock()
+        return WorldScreenReading(source, kind, status, completed, round(1000*(completed-started), 2))
+
+    def take(self):
+        if self.closed:
+            return None
+        result = self._worker.take()
+        if result is not None:
+            matched = result.source is self._pending
+            self._pending = None
+            if matched:
+                return result
+            self.stats['dropped'] += 1
+        return None
+
+    def take_before(self, seq):
+        # 位姿完成时再查一遍上一张的任务，不消费本帧刚发出的裁区。
+        if self._pending is not None and self._pending.seq < seq:
+            return self.take()
+
+    def close(self):
+        self.closed = True
+        self._pending = None
+        self.stats['closed'] = True
+        self.stats['thread_exited_immediately'] = self._worker.stop(timeout=0.)
 
 
 class ScreenClassifier:
@@ -225,17 +383,14 @@ class ScreenClassifier:
             return ScreenState("unknown", None, "", (), "invalid")
 
         cached = self._get(frame)
-        if cached is not None:
-            return ScreenState(cached.kind, cached.map_level, cached.map_name,
-                               cached.texts, "cache")
+        if cached is not None and not (force and allow_ocr and ocr is not None and cached.source != 'ocr'):
+            return replace(cached, source='cache')
 
-        # 时窗缓存：新帧但距今很近，界面层级不可能已切完。
+        # 时窗命中不是本帧证据；不能写进按帧缓存，让 force 下次误用。
         if not force and self._last is not None and self._ttl > 0:
             stamp, prev = self._last
             if time.monotonic() - stamp <= self._ttl:
-                self._put(frame, prev)
-                return ScreenState(prev.kind, prev.map_level, prev.map_name,
-                                   prev.texts, "cache")
+                return replace(prev, source='cache')
 
         if not allow_ocr or ocr is None:
             # 没有 OCR 可用时才退回像素签名（此时只能给出"是否大图"，
@@ -252,9 +407,9 @@ class ScreenClassifier:
         if level is None:
             state = ScreenState("world", None, "", tuple(t for t, _ in texts), "ocr")
         else:
-            name = read_adventure_title(ocr, frame) if level == ADVENTURE_MAP else ''
+            name, conflict = _adventure_title(ocr, frame) if level == ADVENTURE_MAP else ('', False)
             state = ScreenState("bigmap", level, name,
-                                tuple(t for t, _ in texts), "ocr")
+                                tuple(t for t, _ in texts), "ocr", title_conflict=conflict)
         self._remember(frame, state)
         return state
 

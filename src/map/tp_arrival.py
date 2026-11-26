@@ -14,7 +14,7 @@ class MinimapArrival:
     world_captured_at: float
     heading: float
     phase: str
-    cache_timestamp: float | None  # 内置搜索先验没有本机采集时间。
+    cache_timestamp: float
 
     def to_dict(self):
         return dict(version=1, source='minimap_tp_arrival', map_id=self.map_id,

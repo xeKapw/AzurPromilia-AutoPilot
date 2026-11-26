@@ -33,6 +33,7 @@ import {
   PATROL_CALIBRATION_KEY,
   TAKEOFF_MODE_KEY,
   TAKEOFF_CONFIRMED_KEY,
+  resolvePatrolFlightMode,
   runtimePresentation,
   selectedRecordedFollowRoute,
   summarizeRoutes,
@@ -58,6 +59,8 @@ export function PatrolPanel() {
   const maps = useMaps()
   const mapName = maps.data?.find((m) => m.id === mapId)?.name ?? mapId
   const hud = useConfigItem('游戏内巡航HUD')
+  const routeItem = useConfigItem(ROUTE_KEY)
+  const storedRoutes = useRoutes(schema.data?.map_id ?? mapId).data?.route_store?.routes ?? []
   const hudWrite = useConfigSet(), configPending = useConfigPending()
   const readonly = health.data?.readonly !== false || schema.data?.readonly !== false
   const active = isTaskActive(snapshot) || snapshot.recording_active === true
@@ -65,9 +68,7 @@ export function PatrolPanel() {
   const [conversion, setConversion] = useState<ModeConversion | null>(null)
   const [preparing, setPreparing] = useState(false)
   const followPending = useRecordedFollowPending()
-  const [flightMode, setFlightMode] = useState<PatrolFlightMode>('legacy')
-  const flightModeRef = useRef<PatrolFlightMode>('legacy')
-  const readFlightMode = useCallback(() => flightModeRef.current, [])
+  const flightMode: PatrolFlightMode = resolvePatrolFlightMode(routeItem?.value, storedRoutes)
   const following = flightMode === 'recorded_follow'
   const locked = active || preparing || followPending
   const conversionProblem = conversion?.converting ? '正在切换为航线巡航，请稍候' : (conversion?.error ?? '')
@@ -101,7 +102,7 @@ export function PatrolPanel() {
       actions={<FocusRoutes following={following} />}
       footer={
         <ActionBar conversionProblem={conversionProblem} preparing={preparing} followPending={followPending}
-          flightMode={flightMode} readFlightMode={readFlightMode} onPreparingChange={setPreparing} />
+          flightMode={flightMode} onPreparingChange={setPreparing} />
       }
     >
       <div ref={scrollRef} className="min-w-0 max-w-full" data-patrol-panel-content>
@@ -110,9 +111,9 @@ export function PatrolPanel() {
           !snapshot.info['跟飞前台交接'].startsWith('已确认') &&
           <p role="status" className="mb-3 rounded-lg border border-warning/25 px-3 py-2 text-xs">{snapshot.info['跟飞前台交接']}</p>}
         {mode.kind !== 'real' && (
-          <div role="note" className="mb-6 rounded-xl border border-warning/25 bg-warning/[0.06] px-4 py-3 text-sm">
+          <div role="note" className="mb-5 rounded-xl border border-warning/25 bg-warning/[0.06] px-3.5 py-2.5 text-xs">
             <p className="font-medium text-warning">{mode.title}</p>
-            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{mode.hint}</p>
+            <p className="mt-0.5 leading-relaxed text-muted-foreground">{mode.hint}</p>
           </div>
         )}
         <MissingResourcesNotice />
@@ -124,18 +125,14 @@ export function PatrolPanel() {
           <>
             {active ? <LiveStatus /> : <GateSummary />}
             <ModeSection locked={locked} conversion={conversion} onConversionChange={setConversion} />
-            <Segmented aria-label="飞行模式" className="mt-4" value={flightMode}
-              options={[
-                { value: 'legacy', label: '原有巡航', disabled: locked },
-                { value: 'recorded_follow', label: '按路线跟飞', disabled: locked },
-              ]}
-              onValueChange={(value) => {
-                if (locked || (value !== 'legacy' && value !== 'recorded_follow')) return
-                flightModeRef.current = value
-                setFlightMode(value)
-              }} />
-            <RouteList locked={locked || conversion?.converting === true} following={following} />
-            <label className="mt-4 flex items-center gap-2 text-xs text-muted-foreground"><Checkbox aria-label="巡航HUD" checked={hud?.value !== false} disabled={locked || readonly || configPending || !hud} onCheckedChange={value => hudWrite.mutate({ key: '游戏内巡航HUD', value: value === true })} />巡航 HUD</label>
+            <RouteList locked={locked || conversion?.converting === true} />
+            <label className="mt-5 flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-border/60 bg-muted/25 px-3 py-2.5 text-xs transition-colors hover:bg-muted/45">
+              <span>
+                <span className="block font-medium text-foreground">游戏内巡航 HUD</span>
+                <span className="text-[11px] text-muted-foreground">运行时在游戏画面叠加状态提示</span>
+              </span>
+              <Checkbox aria-label="巡航HUD" checked={hud?.value !== false} disabled={locked || readonly || configPending || !hud} onCheckedChange={value => hudWrite.mutate({ key: '游戏内巡航HUD', value: value === true })} />
+            </label>
             {hudWrite.error && <p role="alert" className="mt-1 text-xs text-destructive">{hudWrite.error.message}</p>}
           </>
         )}
@@ -154,11 +151,11 @@ function FocusRoutes({ following }: { following: boolean }) {
   const routes = following ? (target ? [target] : []) : summarizeRoutes(mode?.value, scan?.value, item?.value, stored).routes
   const pts = routes.flatMap((r) => r.waypoints.map((w) => [w.x, w.y] as [number, number]))
   return (
-    <Tip content="地图聚焦到已选航线">
+    <Tip content="地图聚焦到已选线路">
       <Button
         variant="ghost"
         size="icon-sm"
-        aria-label="聚焦航线"
+        aria-label="聚焦线路"
         disabled={!pts.length}
         onClick={() => mapController.fitPoints(pts)}
       >
@@ -227,14 +224,12 @@ function ActionBar({
   preparing,
   followPending,
   flightMode,
-  readFlightMode,
   onPreparingChange,
 }: {
   conversionProblem: string
   preparing: boolean
   followPending: boolean
   flightMode: PatrolFlightMode
-  readFlightMode: () => PatrolFlightMode
   onPreparingChange: (value: boolean) => void
 }) {
   const { snapshot, connected } = useEngine()
@@ -309,24 +304,28 @@ function ActionBar({
     }
     const engine = useEngine.getState()
     const currentMapId = useUi.getState().mapId
+    const currentSchema = query(['config'], current.schema)
+    const currentRoutes = query(['routes', currentMapId], currentMapId === current.mapId ? current.routes : { isPending: true })
+    const selectedIds = currentSchema.data?.categories?.flatMap((c) => c.items).find((it) => it.key === ROUTE_KEY)?.value
+    const resolvedMode = resolvePatrolFlightMode(selectedIds, currentRoutes.data?.route_store?.routes ?? [])
     return {
       ...current,
       snapshot: engine.snapshot,
       connected: engine.connected,
       mapId: currentMapId,
       page: useUi.getState().page,
-      flightMode: readFlightMode(),
-      schema: query(['config'], current.schema),
+      flightMode: resolvedMode,
+      schema: currentSchema,
       health: query(['health'], current.health),
       maps: query(['maps'], current.maps),
-      routes: query(['routes', currentMapId], currentMapId === current.mapId ? current.routes : { isPending: true }),
+      routes: currentRoutes,
       gates: query(['gates'], current.gates),
       perceptionModels: query(['perception-models'], current.perceptionModels ?? { isPending: true }),
       configPending: qc.isMutating({ mutationKey: ['config-write'] }) > 0,
       mapPending: qc.isMutating({ mutationKey: ['map-management'] }) > 0,
       commandPending: qc.isMutating({ mutationKey: ['engine-command'] }) > 0 || current.commandPending,
     }
-  }, [qc, readFlightMode])
+  }, [qc])
   const noticeMatches = startNotice !== null &&
     startNotice.scope === startNoticeScope(state.token, startNotice.recovery ? recoveryState : undefined)
   // 即使用户切走又切回（或通知批处理合并了两次变化），也不要恢复旧尝试的失败。
@@ -530,40 +529,38 @@ function ActionBar({
     ? (takeoff?.recovery ? '正在准备恢复，请先确认起飞方式' : following ? '正在准备跟飞，请稍候' : '正在准备巡航，请稍候')
     : state.problem
   const recoveryProblem = recoveryState.problem
-  const description = state.mode.kind === 'demo' ? '演示模式：熟悉界面用，不会执行航线。'
-    : following ? `仅跟飞「${state.followRoute?.name || state.followRoute?.id || '未选择'}」` : state.selection.description
+  const canRecover = !following && Boolean(recovery && !recoveryProblem && recoveryState.key)
+  const description = state.mode.kind === 'demo' ? '演示模式：仅用于界面预览，不会执行线路。'
+    : following ? `按录制轨迹跟飞「${state.followRoute?.name || state.followRoute?.id || '未选择'}」` : state.selection.description
   return (
     <div className="flex flex-col gap-2">
       <TakeoffDialog prompt={takeoff} onChoose={(choice) => {
         if (takeoff && takeoffRef.current === takeoff) chooseTakeoff(choice)
       }} />
-      {!following && recovery && !recoveryProblem && (
-        <div id="patrol-recovery-help" className="space-y-1 break-words rounded-lg border border-warning/25 bg-warning/[0.06] px-3 py-2 text-xs leading-relaxed">
+      {canRecover && recovery && (
+        <div id="patrol-recovery-help" className="space-y-1 break-words rounded-xl border border-warning/25 bg-warning/[0.06] px-3 py-2 text-xs leading-relaxed">
           <p className="font-medium">「{recoveryRoute?.name || recovery.route_id}」第 {recovery.waypoint} 航点失败 · {recovery.pending} 条待恢复</p>
           <p>失败处理：{recovery.label}。{recovery.policy === 'rejoin' && '近场接回尚未启用，改用传送（TP）。'}</p>
-          <p>从起点传送重跑此航线；已下发或已完成的升降动作不会重发（本次跳过 {recovery.skipped_altitudes} 个）。</p>
+          <p>从起点传送重跑此线路；已下发或已完成的升降动作不会重发（跳过 {recovery.skipped_altitudes} 个）。</p>
           <p className="font-medium">{RECOVERY_FOCUS_HINT}</p>
         </div>
       )}
-      <div className={following ? 'grid' : 'grid grid-cols-2 gap-2'}>
+      <div className={canRecover ? 'grid grid-cols-2 gap-2' : 'grid'}>
         <Button size="lg" className="min-w-0 px-2" disabled={busy || Boolean(problem)} onClick={() => void start()}>
           <Play /> {state.mode.startLabel}
         </Button>
-        {!following && <Button
+        {canRecover && <Button
           size="lg"
           variant="secondary"
           className="min-w-0 px-2"
           aria-describedby="patrol-recovery-help"
-          disabled={busy || Boolean(problem || recoveryProblem) || !recoveryState.key}
+          disabled={busy || Boolean(problem)}
           onClick={() => { if (recoveryState.key) void start(recoveryState.key) }}
         >
           <RotateCcw /> 失败后继续
         </Button>}
       </div>
       <p className="text-center text-xs text-muted-foreground">{problem || description}</p>
-      {!following && recoveryProblem && (
-        <p id="patrol-recovery-help" className="break-words text-center text-xs text-muted-foreground">{recoveryProblem}</p>
-      )}
       {sessionOnly && (
         <p role="status" className="text-center text-xs text-muted-foreground">
           只读模式：已确认配置仅对当前会话生效，未写盘。

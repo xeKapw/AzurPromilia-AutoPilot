@@ -99,6 +99,8 @@ class WgcCapture:
         self._condition = threading.Condition()
         self._latest = None
         self._last_source_timestamp = 0.0
+        self._last_source_ticks = 0
+        self._ts_offset = None
         self._closed = False
         self._error = None
         self._stop_error = None
@@ -124,12 +126,19 @@ class WgcCapture:
                 control.stop()
                 return
         try:
-            # WGC timespan是100ns单位的系统QPC时间，与Windows perf_counter同域。
+            # WGC timespan是100ns单位的系统相对时间；休眠/唤醒后可能与perf_counter存在固定偏置。
             ticks = frame.timespan
             if type(ticks) is not int or ticks <= 0:
                 return
-            timestamp = ticks / 10_000_000
-            age = self._clock() - timestamp
+            with self._condition:
+                if ticks <= self._last_source_ticks:
+                    return
+            raw_ts = ticks / 10_000_000
+            now = self._clock()
+            if self._ts_offset is None:
+                self._ts_offset = (now - raw_ts) if abs(now - raw_ts) > 10.0 else 0.0
+            timestamp = raw_ts + self._ts_offset
+            age = now - timestamp
             if not math.isfinite(timestamp) or age > self.MAX_AGE or age < -self.FUTURE_TOLERANCE:
                 return
             with self._condition:
@@ -151,6 +160,7 @@ class WgcCapture:
                 return
             with self._condition:
                 if not self._closed and timestamp > self._last_source_timestamp:
+                    self._last_source_ticks = ticks
                     self._last_source_timestamp = timestamp
                     self._latest = (bgr, timestamp)
                     self._condition.notify_all()

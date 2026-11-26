@@ -1,3 +1,5 @@
+> 本分支同步自 Gemini v66 源码快照。仅保留 101–112、201–212 共 24 条最新航线，以及 TP 朝向和实际落点历史缓存。地图定义保留，地图图片、瓦片、走廊裁图、模型权重和其他本机运行数据不随源码上传。缓存保留原测量来源，不表示当前画面已定位。
+
 <div align="center">
 
 # Autopilot-AzurPromilia
@@ -11,7 +13,7 @@ _飞遍星原，记录每一次特别的发现。_
 [![QQ群](https://img.shields.io/badge/QQ%E7%BE%A4-807843214-12B7F5?logo=qq&logoColor=white)](https://qm.qq.com/q/3B9UPDpwjC)
 [![Telegram](https://img.shields.io/badge/Join-Telegram_Group-26A5E4?logo=telegram&logoColor=white)](https://t.me/+-qh-4D7o15wwYTU1)
 
-**项目状态：Beta · `cbt-3`（私有源码预览，暂无正式安装包）**
+**项目状态：Alpha（开发中，暂无正式安装包）**
 
 </div>
 
@@ -38,21 +40,14 @@ APAP面向《蓝色星原：旅谣》（Azur Promilia）。目前优先适配 **
 git clone --branch beta/cbt-3 https://github.com/xeKapw/Autopilot-AzurPromilia.git
 cd Autopilot-AzurPromilia
 uv sync --locked
-if ($LASTEXITCODE -ne 0) { throw 'Python 依赖安装失败' }
-npm.cmd --prefix frontend ci --no-audit --no-fund
-if ($LASTEXITCODE -ne 0) { throw '前端依赖安装失败' }
-npm.cmd --prefix frontend run build
-if ($LASTEXITCODE -ne 0) { throw '前端构建失败' }
-$demoData = Join-Path $env:LOCALAPPDATA 'APAP-cbt-3.1-demo'
-New-Item -ItemType Directory -Force -Path $demoData | Out-Null
-.\.venv\Scripts\python.exe -B app_desktop.py --simulate --data-root "$demoData"
+.\tools\frontend.ps1 ci
+.\tools\frontend.ps1 run build
+.venv\Scripts\python.exe -B app_desktop.py
 ```
 
-上述命令使用独立的演示数据目录，不连接游戏。真实运行需自行准备地图、识别模板和OCR模型，并使用管理员权限显式添加`--real`；进入界面后仍需手动开始。详细步骤见[源码快速开始](docs/PUBLIC_SOURCE_QUICKSTART.md)。
+默认进入界面演示，不连接游戏。真实运行需自行准备地图、识别模板和OCR模型，并使用管理员权限显式添加`--real`；进入界面后仍需手动开始。详细步骤见[源码快速开始](docs/PUBLIC_SOURCE_QUICKSTART.md)。
 
-> `beta/cbt-3` 基于 v50。源码保留 24 条项目默认路线、两图 23 个传送点坐标，以及一条去掉采集身份和时间的落点/朝向先验。先验只辅助搜索，传送后仍要重新核验本次位置和朝向；不附个人录制、原始缓存或实测数据。同名 `cbt-3` 标签仍指向初始源码检查点；下载最新源码请选择 `beta/cbt-3` 分支。离线测试和 Mock 不代表实机已飞通整条路线。
->
-> 不同路线、设备和光效下的效果可能不同，特殊奇波的正式服连续识别仍待验证。目录标记属于刷新点关联，不是目标实测坐标。本项目非官方工具，不保证账号安全，请自行了解并遵守游戏规则。
+> 目前仍是开发预览。不同路线、设备和光效下的效果可能不同，特殊奇波的正式服连续识别仍待验证。目录标记属于刷新点关联，不是目标实测坐标。本项目非官方工具，不保证账号安全，请自行了解并遵守游戏规则。
 
 ## 📝 TODO
 

@@ -77,6 +77,7 @@ class AltitudeArrowTests(unittest.TestCase):
 
     def test_even_direct_verifier_rejects_wrong_glyphs_and_ambiguous_orientations(self):
         matcher = _CoreSprite(self.reader)
+        self.assertTrue(self.reader.prepare_follow_outline())
         for shape in ('disk', 'ring', 'triangle', 'chevron', 'partial', 'shifted', 'rival', 'no_glyph'):
             roi = terrain()
             gold = (95, 218, 255)
@@ -100,6 +101,9 @@ class AltitudeArrowTests(unittest.TestCase):
                 self.assertIsNone(matcher.read(self.reader, roi))
                 self.assertIsNone(matcher.read(self.reader, roi, min_score=.90))
                 self.assertNotEqual(self.read(roi).source, 'altitude_core_sprite')
+                self.assertFalse(self.reader.read_follow_outline(self.frame).accepted)
+        self.frame[107:140,128:161] = terrain()
+        self.assertFalse(self.reader.read_follow_outline(self.frame).accepted)
 
 
 if __name__ == '__main__':

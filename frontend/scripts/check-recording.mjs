@@ -84,4 +84,48 @@ assert.deepEqual(calls, [
   ['/api/recording/stop', 'POST', { session_id: 's1' }], ['/api/recording/draft', 'POST', { session_id: 's1', smoothing: 50 }],
   ['/api/recording/cancel', 'POST', { session_id: 's1' }],
 ])
-console.log('录制：5000 点轨迹、整线缺口、带符号复核、双订阅预览去抖/乱序/快照与会话切换、五项 API 契约通过。')
+// 常驻坐标与录制互相独立：校验源时间封装、上下文水位与本地450ms期限。
+const { ManualPoseGate, MANUAL_POLL_MS } = await load('manual-observation')
+assert.ok(MANUAL_POLL_MS < 450)
+const gate = new ManualPoseGate()
+let clock = 10000, mono = 1000
+const manual = (seq, captured, extra = {}) => ({ ok: true, readonly: true, enabled: true,
+  observation: { status: 'observing', map_id: 'island', observation_id: 'manual-a', stage: '只读坐标观察',
+    current: { source: 'manual_sift', map_id: 'island', observation_id: 'manual-a', frame_seq: seq,
+      captured_at: captured, expires: captured + .45, expires_at_ms: clock + 400, x: seq, y: 2,
+      heading: 30, ...extra } } })
+gate.reset('scope-a', clock - 100)
+const accept = (state, scope = 'scope-a') => gate.receive(state, 'island', scope, clock, mono)
+assert.equal(accept(manual(1, 1)).x, 1)
+const first = gate.current, expires = first.expires_at_ms
+assert.equal(accept(manual(1, 1, { x: 999, heading: 70, expires_at_ms: clock + 440 })), first)
+assert.equal(gate.current.expires_at_ms, expires)
+assert.equal(accept(manual(2, 1.12, { heading: null })).heading, null)
+clock += 400; mono += 400
+assert.equal(gate.read('scope-a', clock, mono), null)
+assert.equal(accept(manual(2, 1.12)), null)
+assert.equal(accept(manual(3, 1.24)).x, 3)
+assert.equal(accept({ ...manual(4, 1.36), enabled: false }), null)
+assert.equal(accept(manual(3, 1.24)), null)
+gate.reset('scope-b', clock)
+assert.equal(gate.read('scope-a', clock, mono), null)
+assert.equal(accept(manual(4, 1.36), 'scope-b'), null) // 捕获早于切图/重连/开关边界。
+clock += 100; mono += 100
+assert.equal(accept(manual(5, 1.48), 'scope-b').x, 5)
+for (const change of [{ map_id: 'other' }, { observation_id: 'old' }, { frame_seq: 0 }, { captured_at: NaN },
+  { expires: 99 }, { source: 'search_hint' }, { heading: Infinity }, { expires_at_ms: clock + 451 }]) {
+  assert.equal(accept(manual(6, 1.6, change), 'scope-b'), null)
+}
+const nextSession = manual(1, 2., { observation_id: 'manual-b' })
+nextSession.observation.observation_id = 'manual-b'
+assert.equal(accept(nextSession, 'scope-b').frame_seq, 1)
+assert.equal(gate.read('scope-b', clock - 100, mono + 450), null) // 本地时钟回拨不能延长源帧。
+assert.equal(accept(manual(99, 3.), 'scope-b'), null) // 退役身份即使带较新时间也不能复活。
+const nativeFetch = globalThis.fetch
+let manualOptions
+globalThis.fetch = async (url, init) => { assert.equal(url, '/api/manual-observation'); manualOptions = init; return Response.json(manual(7, 1.72)) }
+await api.manualObservation(new AbortController().signal)
+assert.equal(manualOptions.cache, 'no-store')
+assert.equal(manualOptions.headers['X-Kibo-Token'], 'fixture')
+globalThis.fetch = nativeFetch
+console.log('录制及常驻坐标：5000点轨迹、双订阅预览、API鉴权、源帧水位、身份隔离和450ms撤点通过。')

@@ -181,13 +181,8 @@ def import_spawn_points(records: Iterable[dict], world_map: WorldMap, *,
 
 
 
-def load_patrol_points(world_map: WorldMap, path: str | Path | None = None) -> PatrolCatalog:
-    """Load standalone raw-source asset; missing data is an explicit error.
-
-    Asset schema: {schema_version:1, map_id, coordinate_units:"map",
-    points:[{id,markType,x,y}], category_names:{...}, excluded:[...]}.
-    Does not use lossy scan_grid.cruise_stations as true spawn locations.
-    """
+def load_patrol_point_asset(world_map: WorldMap, path: str | Path | None = None) -> dict:
+    """读取与该底图绑定的点位目录；不计算刷新点几何。"""
     if path is None:
         directory = world_map.source_path.parent if world_map.source_path else Path(__file__).resolve().parents[2] / "assets/map"
         path = directory / f"patrol_points_{map_identity(world_map)}.json"
@@ -198,10 +193,16 @@ def load_patrol_points(world_map: WorldMap, path: str | Path | None = None) -> P
                 or not isinstance(data.get("points"), list) or not isinstance(data.get("excluded", []), list)
                 or not isinstance(data.get("category_names", {}), dict)):
             raise PatrolError("巡航资源的数据结构/地图/单位无效")
-        catalog = import_spawn_points(data["points"], world_map, category_names=data.get("category_names"))
-        return PatrolCatalog(catalog.points, tuple(data.get("excluded", [])) + catalog.excluded)
+        return data
     except (OSError, ValueError) as exc:
         raise PatrolError(f"无法从 {path} 读取真实刷新点：{exc}") from exc
+
+
+def load_patrol_points(world_map: WorldMap, path: str | Path | None = None) -> PatrolCatalog:
+    """从原始点位目录加载实际刷新点；不使用有损的巡航站位。"""
+    data = load_patrol_point_asset(world_map, path)
+    catalog = import_spawn_points(data["points"], world_map, category_names=data.get("category_names"))
+    return PatrolCatalog(catalog.points, tuple(data.get("excluded", [])) + catalog.excluded)
 
 
 def plan_short_patrol(world_map: WorldMap, pending_points: Iterable[PatrolPoint], *,

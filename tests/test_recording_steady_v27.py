@@ -104,6 +104,51 @@ class SteadyGeometryTests(unittest.TestCase):
             self.assertEqual(matcher._active_profile['validated_at'],last)
             self.assertIsNone(matcher._profile(last+2.01))
 
+    def test_follow_profile_recheck_needs_new_support_and_never_renews_the_old_stamp(self):
+        stable = correspondences(scale=1.073,count=96,offset=(100.,100.))
+        changed = correspondences(scale=1.080,count=96,offset=(100.,100.))
+        for case in ('disabled','same_scale','changed','expired'):
+            with self.subTest(case=case):
+                matcher = localizer()
+                matcher.follow_profile_retry = case != 'disabled'
+                data = [stable]
+                with input_mock(matcher,lambda:data[0]), patch('src.map.recording_localizer.time.perf_counter',return_value=0.):
+                    for stamp in (10.,10.08,10.16):
+                        self.assertFalse(publish_frame(matcher,stamp).accepted)
+                    start = publish_frame(matcher,10.24)
+                    self.assertTrue(start.accepted)
+                    profile = matcher._active_profile
+                    matrix = profile['matrix'].copy()
+                    data[0] = changed
+                    self.assertFalse(publish_frame(matcher,10.32).accepted)
+                    self.assertEqual(matcher.geometry['reason'],'profile_current_geometry_disagreement')
+                    self.assertIsNone(matcher._active_profile)
+                    data[0] = stable
+                    self.assertFalse(publish_frame(matcher,10.32).accepted)  # 冲突帧不可重放。
+                    data[0] = tuple(points[:8] for points in stable)
+                    self.assertFalse(publish_frame(matcher,10.36).accepted)
+                    self.assertEqual(profile['validated_at'],10.24)
+                    self.assertIsNone(matcher._active_profile)
+                    data[0] = changed if case=='changed' else (stable[0],stable[1]+(1.,-2.))
+                    self.assertFalse(publish_frame(matcher,10.36).accepted)
+                    stamp = 10.60 if case=='expired' else 10.40
+                    fix = publish_frame(matcher,stamp)
+                    self.assertEqual(fix.accepted,case=='same_scale',matcher.geometry)
+                    if case == 'same_scale':
+                        self.assertEqual(matcher.geometry['profile_retry'],'confirmed')
+                        self.assertEqual(fix.captured_at,stamp)
+                        self.assertEqual(matcher._active_profile['validated_at'],stamp)
+                        np.testing.assert_array_equal(matcher._active_profile['matrix'],matrix)
+                        np.testing.assert_allclose(fix.position,np.asarray(start.position)+(1.,2.))
+                    else:
+                        self.assertIsNone(matcher._active_profile)
+                    if case == 'changed':
+                        self.assertEqual(matcher.geometry['profile_retry'],'invalidated')
+                        for stamp in (10.48,10.56):
+                            self.assertFalse(publish_frame(matcher,stamp).accepted)
+                        self.assertTrue(publish_frame(matcher,10.64).accepted)
+                        self.assertAlmostEqual(matcher._active_profile['matrix'][0,0],1.080)
+
     def test_steady_over_budget_never_updates_validation_or_reuses_old_frame(self):
         matcher=localizer();q,t=correspondences(offset=(100.,100.))
         with input_mock(matcher,lambda:(q,t)),patch('src.map.recording_localizer.time.perf_counter',return_value=0.):
@@ -111,7 +156,7 @@ class SteadyGeometryTests(unittest.TestCase):
         before=matcher._active_profile.copy()
         fixed=fixed_geometry(q,t,(83.5,83.),before['matrix'],max_seconds=.1)
         with input_mock(matcher,lambda:(q,t)),patch('src.map.recording_localizer.fixed_geometry',return_value=fixed),patch(
-                'src.map.recording_localizer.time.perf_counter',side_effect=[0.,1.]):
+                'src.map.recording_localizer.time.perf_counter',side_effect=[0.,.01,1.]):
             self.assertFalse(publish_frame(matcher,10.32).accepted)
         self.assertEqual(matcher._active_profile['validated_at'],before['validated_at'])
         with input_mock(matcher,lambda:(q,t)):
@@ -129,13 +174,14 @@ class SteadyGeometryTests(unittest.TestCase):
         with input_mock(matcher,lambda:(q,t)), patch(module+'.fixed_geometry',return_value=fixed) as geometry:
             with patch(module+'.time.perf_counter',side_effect=[0.,.055]):
                 self.assertFalse(publish_frame(matcher,10.32).accepted)
-            self.assertEqual(geometry.call_args.kwargs['max_seconds'],.025)
+            geometry.assert_not_called()  # 25 ms 已耗尽，不能再给求解器一份新预算。
             matcher.fixed_geometry_seconds = .060
-            with patch(module+'.time.perf_counter',side_effect=[0.,.055,.055]):
+            with patch(module+'.time.perf_counter',side_effect=[0.,.010,.055,.055]):
                 self.assertTrue(publish_frame(matcher,10.40).accepted)
-            self.assertEqual(geometry.call_args.kwargs['max_seconds'],.060)
+            self.assertAlmostEqual(geometry.call_args.kwargs['max_seconds'],.050)
             with patch(module+'.time.perf_counter',side_effect=[0.,.061]):
                 self.assertFalse(publish_frame(matcher,10.48).accepted)
+            self.assertEqual(geometry.call_count,1)
             geometry.return_value = dict(accepted=False,reason='competing_or_weak_geometry')
             with patch(module+'.time.perf_counter',return_value=0.):
                 self.assertFalse(publish_frame(matcher,10.56).accepted)

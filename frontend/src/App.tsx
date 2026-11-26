@@ -93,10 +93,11 @@ export default function App() {
               <Button
                 data-map-name-occluder
                 variant="ghost"
-                className={cn('absolute top-16 right-3 z-[500] h-10 gap-2 px-4', pill)}
+                className={cn('absolute top-3 right-14 z-[500] h-10 gap-2 px-3.5 text-xs font-medium shadow-sm', pill)}
                 onClick={() => setPanelOpen(true)}
               >
-                <PanelRightOpen /> 展开面板
+                <PanelRightOpen className="size-4 text-primary" />
+                {{ patrol: '展开巡航', routes: '展开线路', discoveries: '展开发现', history: '展开记录' }[page as 'patrol' | 'routes' | 'discoveries' | 'history'] ?? '展开面板'}
               </Button>
             )}
           </section>
@@ -108,7 +109,7 @@ export default function App() {
           >
             <div className="flex h-full w-[400px] flex-col">
               <div className="min-h-0 flex-1"><TaskPanel page={page} /></div>
-              {page === 'routes' && <CoordinatesPreference />}
+              {(page === 'routes' || page === 'patrol') && <CoordinatesPreference />}
             </div>
           </aside>
           {(page === 'settings' || page === 'appearance') && (

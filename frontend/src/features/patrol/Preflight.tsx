@@ -41,26 +41,26 @@ export function GateSummary() {
     <Collapsible.Root open={expanded} onOpenChange={(open) => setChoice({ key, open })}>
       <Collapsible.Trigger
         className={cn(
-          'flex w-full items-center gap-3 rounded-lg border px-3.5 py-3 text-left transition-colors hover:bg-muted/60',
+          'flex w-full items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-colors hover:bg-muted/60',
           !passed ? 'border-warning/40 bg-warning/5' : 'bg-card',
         )}
       >
         {state.status === 'loading' ? (
-          <LoaderCircle className="size-5 shrink-0 animate-spin text-muted-foreground" />
+          <LoaderCircle className="size-4 shrink-0 animate-spin text-muted-foreground" />
         ) : passed ? (
-          <CheckCircle2 className="size-5 shrink-0 text-primary" />
+          <CheckCircle2 className="size-4 shrink-0 text-primary" />
         ) : (
-          <CircleAlert className="size-5 shrink-0 text-warning" />
+          <CircleAlert className="size-4 shrink-0 text-warning" />
         )}
-        <span className="flex-1" aria-busy={state.status === 'loading'}>
-          <span className="block text-sm font-medium">{demo && passed ? '演示控制已就绪' : state.title}</span>
-          <span className="block text-xs text-muted-foreground">
-            {demo ? '仅检查界面控制，不代表游戏窗口或OCR已就绪' : state.detail}
+        <span className="min-w-0 flex-1" aria-busy={state.status === 'loading'}>
+          <span className="block text-[13px] font-medium">{demo && passed ? '演示环境就绪' : state.title}</span>
+          <span className="block truncate text-[11px] text-muted-foreground">
+            {demo ? '仅用于界面预览，不会操控游戏' : state.detail}
           </span>
         </span>
-        <ChevronDown className={cn('size-4 text-muted-foreground transition-transform', expanded && 'rotate-180')} />
+        <ChevronDown className={cn('size-4 shrink-0 text-muted-foreground transition-transform', expanded && 'rotate-180')} />
       </Collapsible.Trigger>
-      <Collapsible.Content className="mt-1 flex flex-col px-1">
+      <Collapsible.Content className="mt-1.5 flex flex-col rounded-xl border border-border/60 bg-muted/25 p-1.5">
         {state.status !== 'passed' && state.status !== 'failed' && (
           <p role={state.status === 'error' ? 'alert' : 'status'} className="px-2.5 py-2 text-xs text-warning">
             {state.detail}。检查会自动重试。
@@ -224,7 +224,6 @@ export function ModeSection({
           )}
         </fieldset>
       </Section>
-      {recommended && <p className="text-xs text-muted-foreground">请使用前台镜头转向＋W，并在游戏中确认小地图为北向锁定方向。</p>}
       {experimentalUnlocked ? (
         <Section title="导航选择（实验）">
           <fieldset disabled={disabled} className={cn('flex flex-col gap-2', disabled && 'opacity-60')}>

@@ -9,6 +9,9 @@ from uuid import uuid4
 
 from skibo.recording_observer import POSITION_TTL
 
+# 常驻坐标用于边跑图边切回软件编辑路线，保留最近一次已确认坐标，不因切后台或短时无新帧而撤点。
+MANUAL_PERSIST_TTL = 3600.0
+
 
 class _Cancelled(Exception):
     pass
@@ -25,6 +28,8 @@ class ManualObservationService:
         self.binding = self.current = self.key = None
         self.stage = '未观察'
         self.seq = 0
+        self.generation = 0
+        self.suspended = False
 
     def status(self):
         with self.lock:
@@ -44,15 +49,18 @@ class ManualObservationService:
 
     def start(self, map_id, source_factory, observer_factory, *, key=None):
         with self.lock:
-            if self.closed or self.worker is not None:
+            if self.closed or self.suspended or self.worker is not None:
                 return False
             self.done = threading.Event()
-            lease = self.runtime.acquire_manual_observation(self.stop)
+            self.generation += 1
+            generation = self.generation
+            lease = self.runtime.acquire_manual_observation(self._owner_stop)
             self.map_id, self.observation_id = map_id, uuid4().hex
             self.key, self.current, self.binding, self.seq = key, None, None, 0
-            self.stage = '按 M 打开所选地图，确认玩家位置'
+            self.stage = '正在准备小地图坐标观察'
+            self._last_stamp = -math.inf
             self._wall_offset = time.time() - time.perf_counter()
-            self.worker = threading.Thread(target=self._run, args=(lease, source_factory, observer_factory),
+            self.worker = threading.Thread(target=self._run, args=(lease, source_factory, observer_factory, generation),
                                            name='manual-observation', daemon=True)
             try:
                 self.worker.start()
@@ -62,6 +70,17 @@ class ManualObservationService:
                 self.runtime.release_manual_observation(lease)
                 raise
             return True
+
+    def rearm(self):
+        with self.lock:
+            self.suspended = False
+
+    def _owner_stop(self):
+        with self.lock:
+            self.suspended = True
+            if self.worker is not None:
+                self.stage = '坐标观察已停止，重新开启常驻坐标可恢复'
+        return self.stop()
 
     def stop(self, timeout=.75):
         with self.lock:
@@ -87,87 +106,123 @@ class ManualObservationService:
             self.stage = stage
 
     def _publish(self, stamp, result):
-        """仅发布原帧的有效期；识别耗时、轮询或无纹理帧不延长坐标。"""
+        """发布已确认坐标并保留最近有效位置，切后台编辑路线时不撤点。"""
         with self.lock:
             self._checkpoint()
             now = time.perf_counter()
-            if (stamp is None or type(stamp) not in (int, float) or not math.isfinite(stamp)
-                    or not stamp <= now < stamp + POSITION_TTL or result is None):
-                self.current = None
+            valid_stamp = (stamp is not None and type(stamp) in (int, float) and math.isfinite(stamp)
+                           and stamp <= now)
+            if not valid_stamp or result is None:
+                if self.current is not None:
+                    self.stage = '已保留上次坐标，切回游戏继续更新'
+                    return
                 self.stage = '等待新的游戏画面'
                 return
-            self.stage = result.stage or ('已确认地图位置，请按 Esc 返回' if result.anchor else '只读坐标观察')
+            if now >= stamp + 2.0:
+                if self.current is not None:
+                    return
+                self.stage = '等待新的游戏画面'
+                return
+            self.stage = result.stage or ('已确认地图位置，请按 Esc 返回' if result.anchor else '常驻坐标已同步')
             if result.position is None:
-                # 同一原始有效期内可保最后已接受点；不得从先验或历史轨迹补点。
-                if not (result.world_verified or result.waiting):
-                    self.current = None
+                # 短时未匹配或切界面期间保留最近一次已确认位置，便于对照地图编辑。
                 return
             xy = result.position
             if (not isinstance(xy, (tuple, list)) or len(xy) != 2
                     or any(type(v) not in (int, float) or not math.isfinite(v) or abs(v) > 1e5 for v in xy)):
-                self.current = None
                 return
-            if self.current is not None and stamp <= self.current['captured_at']:
+            if stamp <= getattr(self, '_last_stamp', -math.inf):
                 return
+            self._last_stamp = stamp
             self.seq += 1
             heading = result.heading
+            expires = now + MANUAL_PERSIST_TTL
             self.current = dict(source='manual_bigmap' if result.anchor else 'manual_sift',
                 map_id=self.map_id, observation_id=self.observation_id, frame_seq=self.seq,
-                captured_at=stamp, expires=stamp + POSITION_TTL,
-                expires_at_ms=int((self._wall_offset + stamp + POSITION_TTL) * 1000),
+                captured_at=stamp, expires=expires,
+                expires_at_ms=int((self._wall_offset + expires) * 1000),
                 x=float(xy[0]), y=float(xy[1]),
                 heading=heading if type(heading) in (float, int) and math.isfinite(heading) else None)
 
-    def _run(self, lease, source_factory, observer_factory):
+    def _run(self, lease, source_factory, observer_factory, generation):
         source = observer = None
-        try:
+        def checkpoint():
+            if generation != self.generation:
+                raise _Cancelled
             self._checkpoint()
+        try:
+            checkpoint()
             source = source_factory()
-            observer = observer_factory(self._checkpoint)
+            observer = observer_factory(checkpoint)
             previous = None
             while not self.done.is_set():
                 binding = source.foreground()
+                context = (binding, getattr(source, 'context', None))
                 with self.lock:
-                    self._checkpoint()
+                    checkpoint()
                     self.binding = binding
-                if binding != previous:
-                    observer.reset()
-                    self._withdraw('按 M 打开所选地图，确认玩家位置' if binding else '请切换到 1920×1080 游戏前台')
-                    previous = binding
+                if context != previous:
+                    if getattr(source, 'invalid', False) or (previous is not None and binding is not None and previous[0] != binding):
+                        observer.reset()
+                        with self.lock:
+                            self.observation_id, self.seq = uuid4().hex, 0
+                        self._withdraw(getattr(source, 'stage', '请切换到游戏一次以绑定窗口'))
+                    else:
+                        with self.lock:
+                            self.stage = ('正在从小地图寻找当前位置' if binding else
+                                          '已保留上次坐标，切回游戏继续更新' if self.current is not None else
+                                          getattr(source, 'stage', '请切换到游戏一次以绑定窗口'))
+                    previous = context
                 if binding:
                     frame, stamp = source.frame(binding)
-                    self._checkpoint()
+                    checkpoint()
                     result = None
                     if (frame is not None and type(stamp) in (float, int) and math.isfinite(stamp)
-                            and 0 <= time.perf_counter() - stamp < POSITION_TTL):
+                            and 0 <= time.perf_counter() - stamp < 2.0):
                         result = observer.observe(frame, stamp)
                     del frame
-                    self._checkpoint()
-                    if source.foreground() != binding:
-                        observer.reset()
+                    checkpoint()
+                    after = source.foreground(), getattr(source, 'context', None)
+                    if after != context:
                         previous = None
                         with self.lock:
                             self.binding = None
-                        self._withdraw('游戏已失去前台，坐标观察暂停')
+                            if getattr(source, 'invalid', False):
+                                self.current = None
+                            self.stage = ('已保留上次坐标，切回游戏继续更新' if self.current is not None else
+                                          getattr(source, 'stage', '游戏已切后台，坐标观察暂停'))
                     else:
                         self._publish(stamp, result)
                 self.done.wait(.10)
         except _Cancelled:
             pass
-        except Exception:
-            self._withdraw('只读坐标观察暂不可用，请检查地图和识别资源')
+        except Exception as exc:
+            from skibo.recording_observer import RecordingError
+            with self.lock:
+                self.suspended = True
+            self._withdraw(str(exc) if isinstance(exc, RecordingError) else
+                           '只读坐标观察暂不可用，请检查地图和识别资源')
         finally:
             self.done.set()
             self._withdraw(self.stage)
-            cleaned = source is None
+            cleaned = True
             try:
                 if source is not None:
                     source.close()
-                    cleaned = True
             except Exception:
+                cleaned = False
+            try:
+                close = getattr(observer, 'close', None)
+                if callable(close):
+                    # 取消全图工作后等待它确实退出；不释放租约给下一个真实所有者。
+                    while close() is False:
+                        time.sleep(.05)
+            except Exception:
+                cleaned = False
+            if not cleaned:
                 self._withdraw('坐标观察未完成清理，请重启软件')
-            finally:
-                with self.lock:
+            with self.lock:
+                if generation == self.generation:
                     self.binding = None
                     if cleaned:
                         self.runtime.release_manual_observation(lease)

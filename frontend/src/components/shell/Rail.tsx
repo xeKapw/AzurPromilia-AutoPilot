@@ -17,7 +17,7 @@ const GROUPS: { title: string; items: { page: Page; label: string; icon: Icon }[
     title: '工作台',
     items: [
       { page: 'patrol', label: '巡航', icon: Compass },
-      { page: 'routes', label: '航线', icon: Route },
+      { page: 'routes', label: '线路', icon: Route },
       { page: 'discoveries', label: '发现', icon: Sparkles },
       { page: 'history', label: '记录', icon: History },
     ],
@@ -44,12 +44,12 @@ export function Rail() {
         aria-current={active ? 'page' : undefined}
         aria-label={mini ? label : undefined}
         className={cn(
-          'flex h-9 w-full items-center gap-3 rounded-xl px-3 text-sm transition-colors outline-none',
+          'flex h-9 w-full items-center gap-3 rounded-xl border px-3 text-sm transition-colors outline-none',
           'focus-visible:ring-[3px] focus-visible:ring-ring',
           mini && 'justify-center px-0',
           active
-            ? 'bg-accent font-medium text-foreground'
-            : 'text-muted-foreground hover:bg-accent/70 hover:text-foreground',
+            ? 'border-border/70 bg-card font-medium text-foreground shadow-xs'
+            : 'border-transparent text-muted-foreground hover:bg-accent/70 hover:text-foreground',
         )}
       >
         <Icon className={cn('size-[18px] shrink-0', active && 'text-primary')} strokeWidth={active ? 2.2 : 1.8} />

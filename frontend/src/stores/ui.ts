@@ -121,7 +121,7 @@ export const useUi = create<UiState>()(
       mapId: 'sprout_valley',
       portraitSpecies: {},
       setPortraitSpecies: (mapId, species) => set((state) => ({
-        portraitSpecies: { ...state.portraitSpecies, [mapId]: [...new Set(species)].slice(0, 16) },
+        portraitSpecies: { ...state.portraitSpecies, [mapId]: [...new Set(species)] },
       })),
       runId: null,
       layers: resolveLayers('patrol'),

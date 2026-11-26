@@ -11,6 +11,7 @@ import {
   useGeometry,
   useLayerDefs,
   useMaps,
+  useManualObservation,
   useObservations,
   useRoutes,
   useRecordedEdit,
@@ -965,18 +966,22 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
     useUi.getState().setFollowPlayer(true)
   }, [snapshot.running, historic, runGeneration])
 
+  const manualObservation = useManualObservation(geometry.id)
+  const manual = !historic && !recording && !active && !snapshot.recording_active ? manualObservation.current : null
   const inputTrack = 'input_track_pose' in snapshot
   const rawPose = activePlan && !historic && !editing && !recording &&
     (!inputTrack || samePatrol(activePlan, snapshot.input_track_pose))
     ? playerPose(snapshot, { mapId: geometry.id, mapName: geometry.name, taskMap: activePlan.map_id }) : null
-  const pose = !inputTrack ? rawPose : rawPose && activePlan && trackDisplay && samePatrol(activePlan, trackDisplay)
+  const patrolPose = !inputTrack ? rawPose : rawPose && activePlan && trackDisplay && samePatrol(activePlan, trackDisplay)
     ? { ...rawPose, x: trackDisplay.x, y: trackDisplay.y } : null
+  // 手动观察仅绕过任务/编辑入口；巡航计划、输入轨和运行状态的原门限保持原义。
+  const pose = manual ? { ...manual, headingConfirmed: manual.heading !== null } : patrolPose
   const x = pose?.x ?? null, y = pose?.y ?? null, heading = pose?.heading ?? null
   const headingConfirmed = pose?.headingConfirmed ?? false
-  const poseToken = inputTrack ? trackDisplay?.token : null
-  const poseScope = JSON.stringify([runGeneration, activePlan?.run_id, activePlan?.map_id, activePlan?.route_id,
+  const poseToken = manual ? `${manual.observation_id}:${manual.frame_seq}` : inputTrack ? trackDisplay?.token : null
+  const poseScope = manual ? JSON.stringify([manual.map_id, manual.observation_id]) : JSON.stringify([runGeneration, activePlan?.run_id, activePlan?.map_id, activePlan?.route_id,
     trackDisplay?.pose_token, inputTrack ? 'input_track_sift' : 'estimated'])
-  const playerLabel = inputTrack && snapshot.input_track_pose
+  const playerLabel = manual ? `当前位置实测${heading === null ? '；无同帧朝向' : ''}` : inputTrack && snapshot.input_track_pose
     ? `输入轨小地图实测（显示短窗）；定位误差 ${snapshot.input_track_pose.uncertainty_world.toFixed(1)} 世界单位${heading === null ? '；无同帧朝向' : ''}`
     : headingConfirmed
       ? '引擎估计位置（仅供参考）'

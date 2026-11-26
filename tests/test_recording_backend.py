@@ -165,7 +165,7 @@ class RecordingTests(unittest.TestCase):
         source.foreground = Mock(return_value=window)
         source.key_state = Mock(side_effect=lambda vk:0x8001 if vk in (0x57,0x11) else 1)
         self.assertEqual(source.keys(window), {'W','Ctrl'})
-        self.assertEqual([c.args[0] for c in source.key_state.call_args_list], [0x57,0x41,0x53,0x44,0x20,0x11,0x10])
+        self.assertEqual([c.args[0] for c in source.key_state.call_args_list], [0x57,0x41,0x53,0x44,0x20,0x11,0x10,0x54])
         source.key_state.reset_mock(); source.foreground.return_value=None
         self.assertIsNone(source.keys(window)); source.key_state.assert_not_called()
         source.foreground.side_effect = [window,None]
@@ -412,20 +412,27 @@ class RecordingTests(unittest.TestCase):
         self.assertEqual(guide(.48)['end_state'],'held')
         s.pending.append((tr.origin+.51,set(),True)); self.assertEqual(guide(.52)['end_state'],'pending_fix')
         self.assertTrue(tr.open); self.assertEqual(len(s.pending),1)  # 显示提示不消费输入队列。
-        emit(.55,pose); self.assertEqual(guide(.56),dict(phase='recording',substep='recording',text='正在录制',
+        emit(.55,pose); self.assertEqual(guide(.56),dict(phase='recording',substep='recording',text='停稳后按住 Alt 点「停录」',
                                                        end_state='covered',phase_name='ground'))
         s.turn_queue.append((tr.origin+.57,2,1)); self.assertEqual(guide(.57)['end_state'],'pending_fix')
-        self.assertEqual(guide(3.)['phase'],'gap'); tr.finish(tr.origin+.60); self.assertEqual(guide(.61)['phase'],'stopped')
+        self.assertEqual(guide(6.)['phase'],'gap'); tr.finish(tr.origin+.60); self.assertEqual(guide(.61)['phase'],'stopped')
 
     def test_fix_age_expires_even_though_world_hud_remains(self):
-        s = _Session('m','长按空格',WORLD); s.trace.origin=time.perf_counter()-8
+        s = _Session('m','长按空格',WORLD); s.trace.origin=time.perf_counter()-12
         emit = lambda t, obs: RecordingService._publish(s,s.trace.origin+t,obs)
         emit(0,Observation(position=(0,0),flight='ground'))
-        for i in range(1,15):
+        # 2 秒短时定位缺失保持同段连通
+        for i in range(1,21):
             emit(i/10,Observation('纹理缺失',world_verified=True,flight='airborne'))
-        self.assertEqual(len(s.trace.points),1); self.assertFalse(s.trace.live_segment)
-        emit(1.5,Observation(position=(3,0),flight='airborne'))
-        self.assertEqual([p['segment'] for p in s.trace.points],[1,2])
+        self.assertTrue(s.trace.live_segment)
+        emit(2.1,Observation(position=(3,0),flight='airborne'))
+        self.assertEqual([p['segment'] for p in s.trace.points],[1,1])
+        # 超过 FIX_GAP (5.0s) 后才真正断段
+        for i in range(22,74):
+            emit(i/10,Observation('纹理缺失',world_verified=True,flight='airborne'))
+        self.assertEqual(len(s.trace.points),2); self.assertFalse(s.trace.live_segment)
+        emit(7.5,Observation(position=(6,0),flight='airborne'))
+        self.assertEqual([p['segment'] for p in s.trace.points],[1,1,2])
 
 
 if __name__ == '__main__':

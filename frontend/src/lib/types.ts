@@ -268,6 +268,8 @@ export interface PlaybackCheck {
   mode: 'input_track' | 'recorded_path' | 'waypoint' | 'derived_feedback'
   source_duration?: number | null
   issues: string[]
+  follow_valid?: boolean | null
+  follow_issues?: string[]
   air_speed: number | null
   ground_speed: number | null
   first_input: { key: string; at: number; duration: number; w_overlap: number } | null
@@ -360,6 +362,31 @@ export interface UiPreferences {
   last_routes: Record<string, { route_id: string; run_id: string }>
   persistent_coordinates: boolean
 }
+export interface ManualPose {
+  source: 'manual_sift' | 'manual_bigmap'
+  map_id: string
+  observation_id: string
+  frame_seq: number
+  captured_at: number
+  expires: number
+  expires_at_ms: number
+  x: number
+  y: number
+  heading: number | null
+}
+export interface ManualObservationResponse {
+  ok: true
+  readonly: boolean
+  enabled: boolean
+  observation: {
+    status: 'observing' | 'idle'
+    map_id: string | null
+    observation_id: string | null
+    stage: string
+    current: ManualPose | null
+  }
+}
+
 export interface UiPreferencesResponse {
   ok: true
   readonly: boolean

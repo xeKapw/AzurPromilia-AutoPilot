@@ -60,6 +60,22 @@ class AltitudeFrameWindowTests(unittest.TestCase):
         self.assertIsNone(read(self.frame).heading)
         self.assertEqual(len(r._altitude_frames.evidence()['approach']),1)
 
+    def test_ordinary_post_action_uses_same_owned_frame_without_lowering_reader_gates(self):
+        r=Runner.__new__(Runner)
+        r._continuous_turn=True
+        r.experiment_selection={'ordinary_altitude':'stopped'}
+        r.reader=Mock();r.reader.read_frame.return_value=self.reading
+        r.reader.read_altitude_frame.return_value=ArrowReading(55.,score=.99,margin=.1,sigma_deg=3.)
+        r.brain=NS(recorded_context=None,cursor=4,phase='align',_post_altitude=(4,11.8),RECOVERY_MAX_S=9.)
+        r.task=NS(metadata_for_frame=Mock(return_value=NS(sequence=70,timestamp=12.)),_patrol_failure_evidence=None)
+        r._resumed_at=11.9;r._control_frame_stamp=12.;r._altitude_resume=4
+        r._world_airborne=Mock(return_value=NS(stamp=12.))
+        self.assertEqual(r._read_current_arrow(self.frame,12.,12.1).heading,55.)
+        r.reader.read_altitude_frame.assert_called_once_with(self.frame,captured_at=12.,not_before=11.9)
+        r.task.metadata_for_frame.return_value=None
+        self.assertIs(r._read_current_arrow(self.frame,12.,12.1),self.reading)
+        self.assertEqual(r.reader.read_altitude_frame.call_count,1)
+
     def test_altitude_reader_scoped_after_resume_and_never_for_unknown_original(self):
         r = Runner.__new__(Runner)
         r.reader = Mock(); r.reader.read_frame.return_value=self.reading

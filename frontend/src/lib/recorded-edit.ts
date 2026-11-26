@@ -80,8 +80,11 @@ export function deleteRecordedPoints(route: Route, ids: readonly string[], sourc
   const measured = measuredPoints(route.waypoints), deleting = new Set(ids)
   if ((measured[0] && deleting.has(measured[0].id)) || (measured.at(-1) && deleting.has(measured.at(-1)!.id)))
     throw new Error('保留录制的首尾实测点，才能保留完整出发与收尾。')
+  if (route.waypoints.some(p => p.departure_ref && deleting.has(p.id)))
+    throw new Error('出发点不能单独删除，如需更换请在上方修改出发点。')
   const points = route.waypoints.filter(p => !deleting.has(p.id) || p.departure_ref)
-  if (points.length === route.waypoints.length) return route
+  if (points.length === route.waypoints.length)
+    throw new Error('未选中可删除的中间录制点。')
   const recorded_edit = deriveRecordedEdit(route, points, sourceDigest)
   return { ...route, waypoints: points, recorded_edit }
 }

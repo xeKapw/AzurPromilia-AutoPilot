@@ -145,6 +145,7 @@ class ArrowReader:
             self._refs.append(self._reference(s))
         self._altitude_matcher = None
         self._altitude_unavailable = False
+        self._follow_outline = None
 
     def _reference(self, scale, *, bright_core=False):
         iso = self._isolate(self.render(90.0, scale), area_max=float("inf"), bright_core=bright_core)
@@ -199,17 +200,56 @@ class ArrowReader:
             return ArrowReading(None, reason="frame_invalid")
         return self._read_bright_core(roi.image, self.read_roi(roi.image))
 
-    def read_follow_core(self, frame: np.ndarray, baseline: ArrowReading) -> ArrowReading:
+    def read_follow_core(self, frame: np.ndarray, baseline: ArrowReading, *, allow_isolated=False) -> ArrowReading:
         """跟飞调用方只在已验证的同帧空中位置上复核箭头。"""
-        if baseline.reason not in ('off_center', 'score') or baseline.area_ratio < 1.25:
+        if baseline.reason not in ('off_center', 'score'):
             return baseline
         roi = crop_minimap(frame, ROI_HALF)
-        return self._read_bright_core(roi.image, baseline, follow=True) if roi is not None else baseline
+        return (self._read_bright_core(roi.image, baseline, follow=True, allow_isolated=allow_isolated)
+                if roi is not None else baseline)
 
-    def _read_bright_core(self, roi, baseline, *, follow=False):
-        # 金色面积膨胀但未偏心，跟飞也可用亮芯轮廓和精灵配色独立复核；其余模式不变。
+    def prepare_follow_outline(self) -> bool:
+        if self._follow_outline is not None:
+            return True
+        if REFERENCE_SCALES[0] not in self.scales or self._altitude_unavailable:
+            return False
+        try:
+            if self._altitude_matcher is None:
+                self._altitude_matcher = _CoreSprite(self)
+            self._follow_outline = _FollowOutline(self,self._altitude_matcher)
+        except RuntimeError:
+            return False  # 现有主读数和备用读数继续适用，不为轮廓重新扫描。
+        return True
+
+    def read_follow_outline(self, frame: np.ndarray) -> ArrowReading:
+        """已预热的固定圆心平面轮廓；与常规和升降箭头入口分开。"""
+        roi = crop_minimap(frame, ROI_HALF) if self._follow_outline is not None else None
+        return (self._follow_outline.read(roi.image) if roi is not None
+                else ArrowReading(None, reason='outline_unavailable'))
+
+    def read_follow_corroborated_outline(self, frame: np.ndarray) -> ArrowReading:
+        """同一原帧须通过两个现有读法；运动证据不参与找角度。"""
+        if self._follow_outline is None or self._altitude_matcher is None:
+            return ArrowReading(None, reason='outline_unavailable')
+        roi = crop_minimap(frame,ROI_HALF)
+        if roi is None:
+            return ArrowReading(None, reason='frame_invalid')
+        outline = self._follow_outline.read(roi.image)
+        if not outline.accepted:
+            return outline
+        core = self._altitude_matcher.read(self,roi.image)
+        if core is None or abs((outline.heading-core.heading+180.) % 360.-180.) > 6.:
+            return replace(outline,heading=None,source='',reason='outline_core_disagreement')
+        return replace(outline,source='follow_motion_corroborated_outline')
+
+    def _read_bright_core(self, roi, baseline, *, follow=False, allow_isolated=False):
         score_case = follow and baseline.reason == 'score'
-        if ((baseline.reason != 'off_center' and not score_case) or baseline.area_ratio < 1.25
+        # 金色边缘会产生竞争峰。主峰差不足时，只让更强的同帧亮芯和配色裁定。
+        mild_score = (score_case and 1. <= baseline.area_ratio < 1.25
+                      and .70 <= baseline.score < SCORE_MIN and baseline.margin >= .025)
+        weak_margin = mild_score and baseline.margin < .08
+        if ((baseline.reason != 'off_center' and not score_case)
+                or (baseline.area_ratio < 1.25 and not mild_score)
                 or REFERENCE_SCALES[0] not in self.scales or self._altitude_unavailable):
             return baseline
         if self._altitude_matcher is None:
@@ -219,14 +259,27 @@ class ArrowReader:
                 # 自定义参考可能能读普通金色，却没有可用于备用识别的亮金核心。
                 self._altitude_unavailable = True
                 return baseline
-        core = self._altitude_matcher.read(self, roi, min_score=.90 if score_case else .93)
+        score_floor = .96 if weak_margin else .93 if mild_score or not score_case else .90
+        core = self._altitude_matcher.read(self, roi, min_score=score_floor)
         if core is None:
             return baseline
+        if weak_margin and (core.margin < .18 or math.dist(core.centroid, (16.5, 16.)) > 1.2):
+            return baseline
         if score_case:
-            if (baseline.raw_heading is None or not math.isfinite(baseline.raw_heading)
-                    or abs((core.heading - baseline.raw_heading + 180) % 360 - 180) > 12):
+            tolerance = 6 if weak_margin else 8 if mild_score else 12
+            if baseline.raw_heading is None or not math.isfinite(baseline.raw_heading):
                 return baseline
-            return replace(core, source='follow_core_sprite', sigma_deg=max(10., core.sigma_deg))
+            source = 'follow_tight_core_sprite' if weak_margin else 'follow_core_sprite'
+            if abs((core.heading - baseline.raw_heading + 180) % 360 - 180) > tolerance:
+                # 低分、无明确胜峰且明显膨胀的金色团可能主要是地形，不能否决居中的精灵。
+                # 此处分支仍要求上面的完整配色复核，并且亮芯自身须有更明显的唯一峰。
+                if not (allow_isolated and 1.25 <= baseline.area_ratio <= self.area_ratio[1]
+                        and baseline.score < .70 and baseline.margin < MARGIN_MIN
+                        and core.score >= .95 and core.margin >= .18
+                        and math.dist(core.centroid, (16.5, 16.)) <= 1.2):
+                    return baseline
+                source = 'follow_isolated_core_sprite'
+            return replace(core, source=source, sigma_deg=max(10., core.sigma_deg))
         return core
 
     def _read_polar(self, roi, refs, *, bright_core=False):
@@ -352,12 +405,26 @@ class _CoreSprite:
         my = 16.0 - np.sin(theta)*(x-16) + np.cos(theta)*(y-16)
         self.maps = cv2.convertMaps(mx.astype(np.float32), my.astype(np.float32), cv2.CV_16SC2)
 
-    def _matches_pigment(self, roi, heading):
+    def _matches_pigment(self, roi, heading, *, outline=False):
         if any(not np.any(group) for group in self.groups):
             return False
-        samples = cv2.remap(roi, *self.maps, cv2.INTER_LINEAR).astype(np.float32)
+        if outline:
+            # 轮廓已在完整角域排过竞争峰；这里只在其角度附近确认白边与尾纹，不再找新朝向。
+            distance = np.abs((self.angles-heading+180) % 360-180)
+            candidates = np.flatnonzero(distance <= 8.)
+            mx, my = (part[candidates] for part in self.maps)
+            samples = cv2.remap(roi,mx,my,cv2.INTER_LINEAR).astype(np.float32)
+        else:
+            samples = cv2.remap(roi, *self.maps, cv2.INTER_LINEAR).astype(np.float32)
         error = np.sqrt(np.mean(np.square(samples - self.color), axis=2))
         parts = np.stack([error[:, group].mean(axis=1) for group in self.groups], axis=1)
+        if outline:
+            # 底图最容易污染的是边缘混色区；只复核不易被替代的填充、白边和暗纹。
+            for row in np.flatnonzero(np.all(parts[:,:3] <= (18,38,42),axis=1)):
+                fill, rim, glyph = [np.median(samples[row,g],axis=0) for g in self.groups[:3]]
+                if rim[0]-fill[0] >= 48 and rim[1]-glyph[1] >= 42:
+                    return True
+            return False
         cost = parts @ np.array([.35, .20, .25, .20], np.float32)
         k = int(np.argmin(cost))
         rival = np.abs((self.angles - self.angles[k] + 180) % 360 - 180) >= 30
@@ -377,6 +444,51 @@ class _CoreSprite:
             return None
         # 极坐标分数不是置信概率；不给一次备用识别主读数的亚度精度。
         return replace(core, source="altitude_core_sprite", sigma_deg=max(8., core.sigma_deg))
+
+
+class _FollowOutline:
+    """平面上旋转自有亮金轮廓；始终围绕真圆心，不平移追逐同色地形。"""
+
+    def __init__(self, reader, pigment):
+        self.pigment = pigment
+        self.angles = np.arange(0,360,3)
+        self.center = (ROI_HALF+.5,float(ROI_HALF))
+        side = 2*ROI_HALF+1
+        y,x = np.mgrid[:side,:side].astype(np.float32)
+        self.mask = (x-self.center[0])**2+(y-self.center[1])**2 <= 10.**2
+        dx,dy = x[self.mask]-self.center[0],y[self.mask]-self.center[1]
+        a = np.deg2rad(self.angles[:,None]-90.)
+        c,s = np.cos(a),np.sin(a)
+        fg,_ = reader.render(90.,REFERENCE_SCALES[0],dx=-1/16,dy=-1/16,return_alpha=True)
+        ref = self._gold(np.clip(fg,0.,255.).astype(np.uint8))
+        self.templates = cv2.remap(ref,(ROI_HALF+c*dx-s*dy).astype(np.float32),
+                                   (ROI_HALF+s*dx+c*dy).astype(np.float32),cv2.INTER_LINEAR)
+        self.mass = self.templates.sum(axis=1)
+        if self.mass.min() < 8.:
+            raise RuntimeError('参考精灵亮金轮廓不足')
+
+    @staticmethod
+    def _gold(roi):
+        return gold_membership(roi)*np.clip((roi[...,2].astype(np.float32)-195.)/40.,0.,1.)
+
+    def read(self, roi):
+        query = self._gold(roi)[self.mask]
+        mass = float(query.sum())
+        # 平面掩膜交叠分：同一轮比较主峰与远角竞争峰，分值不是角度误差。
+        scores = 2.*np.minimum(self.templates,query).sum(axis=1)/(self.mass+mass)
+        best = int(np.argmax(scores))
+        angle, score = float(self.angles[best]),float(scores[best])
+        rival = np.abs((self.angles-angle+180) % 360-180) > 30.
+        margin = score-float(scores[rival].max())
+        ratio = mass/float(self.mass[best])
+        if not (.82 <= ratio <= 1.18 and score >= .78 and margin >= .08):
+            return ArrowReading(None, score=score, margin=margin, area_ratio=ratio,
+                                raw_heading=angle, reason='outline_shape')
+        if not self.pigment._matches_pigment(roi,angle,outline=True):
+            return ArrowReading(None, score=score, margin=margin, area_ratio=ratio,
+                                raw_heading=angle, reason='outline_pigment')
+        return ArrowReading(angle, score=score, margin=margin, area_ratio=ratio, raw_heading=angle,
+                            scale=REFERENCE_SCALES[0], sigma_deg=10., source='follow_center_outline')
 
 
 __all__ = ["ArrowReader", "ArrowReading", "gold_membership", "REFERENCE_SCALES", "ROI_HALF"]

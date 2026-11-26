@@ -11,8 +11,9 @@ from skibo.recording_observer import POSITION_TTL, RecordingError
 from skibo.recording_trace import FIX_GAP, KEY_GAP, MAX_TIME, FullTrace, Trace, idle
 
 
-STOP_TIMEOUT = 1.5
+STOP_TIMEOUT = 2.5
 STOP_QUIET = .18
+_STOP_COVER_TTL = 1.5
 _STOP_TIMEOUT = '停录收尾超时：未确认松键、鼠标静止及末次定位，输入轨仅供复核。'
 _STOP_FOCUS = '停录收尾时游戏失去前台，无法确认末尾输入覆盖，输入轨仅供复核。'
 _STOP_GAP = '停录收尾时连续定位或输入采样中断，无法确认末尾输入覆盖，输入轨仅供复核。'
@@ -51,7 +52,7 @@ class _Session:
         self.done = threading.Event()
         self.window = None
         self.epoch = 0
-        self.pending = deque(maxlen=96)
+        self.pending = deque(maxlen=512)
         self.turn_queue = deque()
         self.mouse_segment = self.mouse_after = None
         self.last_sample = None
@@ -76,7 +77,7 @@ class _Session:
             phase = 'gap' if tr.points else 'origin' if tr.frame_at >= 0 else 'anchor'
         elif tr.early_control or tr.relative_ok is False:
             phase = 'review'
-        elif stale or tr.frame_at > tr.world_at:
+        elif stale:
             phase = 'gap'
         elif not tr.armed or tr.relative_ok is not True or tr.origin_window.origin is None:
             phase = 'origin'
@@ -103,7 +104,7 @@ class _Session:
             'close_map': '按 Esc 关闭大地图',
             'wait_still': '松开按键，保持鼠标静止',
             'ready': '原点已就绪，可以开始操作',
-            'recording': '正在录制',
+            'recording': '停稳后按住 Alt 点「停录」',
             'finishing': '正在收尾，请松开按键并保持鼠标静止',
             'review': '本段需复核，请重新录制',
             'relocalize': '定位中断，按 M 重新确认位置',
@@ -183,8 +184,31 @@ class RecordingService:
             self._finish(s, '引擎已结束录制' if s.stop_tail is None else
                          '录制收尾被中止，末尾输入未确认，输入轨仅供复核。', issue=s.stop_tail is not None)
 
+    @staticmethod
+    def _try_clean_settle(s):
+        """用户已松开所有移动键、仅差末帧 SIFT 确认时，将未闭合按键干净收口到末次世界帧。"""
+        tr = s.trace
+        if not (bool(tr.points) and tr.armed and tr.relative_ok is True
+                and not tr.track_issues and not tr.segment_issues.get(tr.segment)):
+            return False
+        # 必须已观测到松键（pending 末尾为空，或 tr.open 本身已空且无待确认按键）。
+        if s.latest_keys():
+            return False
+        if tr.open:
+            if not math.isfinite(tr.world_at):
+                return False
+            for group in list(tr.open):
+                tr._end_group(group, tr.world_at, True)
+        # 既然用户已停稳松键，清空收尾期间残留的空键采样与微抖动转向，避免误报覆盖外输入。
+        s.pending.clear()
+        s.turn_queue.clear()
+        return True
+
     def _expire(self, s, now):
         if s.stop_tail is not None and now >= s.stop_tail.deadline:
+            if self._try_clean_settle(s):
+                self._finish(s, '已完成录制，可预览线路')
+                return True
             self._finish(s, _STOP_TIMEOUT, issue=True)
             return True
         return False
@@ -240,6 +264,10 @@ class RecordingService:
                 self._cancel(s)
                 self.session = None
             elif not s.done.is_set() and s.stop_tail is None:
+                # 用户飞完松键停稳后切回软件点击结束录制时，若已松键且轨迹完整，直接正常收尾不再报失去前台。
+                if s.window is None and self._try_clean_settle(s):
+                    self._finish(s, '已完成录制，可预览线路')
+                    return self.status()
                 deadline = time.perf_counter() + STOP_TIMEOUT
                 tail = _StopTail(deadline, s.window, s.epoch, s.trace.segment, bool(s.latest_keys()))
                 timer = threading.Thread(target=self._expire_session, args=(s, tail), name='recording-stop', daemon=True)
@@ -418,7 +446,7 @@ class RecordingService:
                     return
                 tail.observe(sampled_at, keys, packets)
                 # 再做一次真实轮询，避免在视觉发布和 Raw Input 消息队列之间漏掉尾包或切焦。
-                if tail.covered_at is not None and key_stamp > tail.covered_at and now - tail.covered_at < POSITION_TTL:
+                if tail.covered_at is not None and key_stamp > tail.covered_at and now - tail.covered_at < _STOP_COVER_TTL:
                     self._finish(s, '已完成录制收尾，可预览航线')
 
     def _vision(self, s, source, observer_factory):
@@ -486,8 +514,8 @@ class RecordingService:
             if s.stop_tail is not None:
                 s.stop_tail.covered_at = None  # 仅有 HUD、缺绝对坐标的更新不能作为末次定位。
             t = stamp-trace.origin
-            if result.world_verified and 0 < t-trace.world_at <= FIX_GAP and t > trace.frame_at:
-                # HUD 仍然可信，允许短时缺少地形内点；不延长世界坐标的有效期。
+            if result.world_verified and trace.live_segment and 0 < t-trace.world_at <= FIX_GAP and t > trace.frame_at:
+                # 世界 HUD 仍可信，飞行中途短时定位缺失不断段、不丢键；恢复定位后在同段直接连上。
                 trace.frame_at = t
                 trace.note_flight(t, result.flight)
                 trace.heading = None
@@ -523,7 +551,7 @@ class RecordingService:
             now = time.perf_counter()
             tail = s.stop_tail
             if tail is not None and continuous and trace.segment == segment == tail.segment and (
-                    tail.quiet_through is not None and tail.quiet_through <= stamp <= now < stamp + POSITION_TTL
+                    tail.quiet_through is not None and tail.quiet_through <= stamp <= now < stamp + _STOP_COVER_TTL
                     and trace.world_at == t and trace.armed and trace.relative_ok is True and not trace.open
                     and not s.turn_queue and not any(keys or not available for _, keys, available in s.pending)):
                 tail.covered_at = stamp

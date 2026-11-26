@@ -115,28 +115,26 @@ class TPObservationStore:
             raise ValueError('不支持的 TP 观测数据结构')
 
     def lookup(self, map_id, tp, *, camera_id, max_landing_distance):
-        """优先本地实测，其次是内置搜索先验；二者都不能替代本次验证。"""
+        """Return the latest usable measured landing, never a cached inference."""
         def finite(value):
             return (not isinstance(value, bool) and isinstance(value, (int, float))
                     and math.isfinite(value))
 
         try:
             xy = [float(tp['x']), float(tp['y'])]
-            if not all(finite(v) for v in xy) or not finite(max_landing_distance) or max_landing_distance <= 0:
-                return None
             identity = ','.join(format(v, '.9g') for v in xy)
             item = self.data['maps'].get(map_id, {}).get('teleporters', {}).get(identity)
-            if isinstance(item, dict) and (item.get('tp_id') != identity or item.get('tp_xy') != xy):
-                return None
-            builtin = not isinstance(item, dict) or not item.get('samples')
-            if builtin:
+            invalid = self.data.get('baseline_invalidations', {}).get(map_id, {}).get(identity)
+            if not isinstance(item, dict) or not item.get('samples'):
                 from src.map.tp_baseline import VERSION, sample
-                invalid = self.data.get('baseline_invalidations', {}).get(map_id, {}).get(identity)
-                if invalid == VERSION:
-                    return None
-                samples = [sample(map_id, identity)]
-            else:
-                samples = item['samples']
+                baseline = sample(map_id, identity)
+                if baseline is not None and invalid != VERSION:
+                    item = dict(tp_id=identity, tp_xy=xy, samples=[baseline])
+            if (not isinstance(item, dict) or item.get('tp_id') != identity
+                    or item.get('tp_xy') != xy or not finite(max_landing_distance)
+                    or max_landing_distance <= 0):
+                return None
+            samples = item.get('samples', [])
             if not isinstance(samples, list):
                 return None
             valid = []
@@ -148,10 +146,8 @@ class TPObservationStore:
                 point = sample.get('actual_player_xy')
                 heading = sample.get('heading_deg')
                 timestamp = sample.get('timestamp')
-                if (not isinstance(context, dict)
-                        or (not builtin and (not isinstance(quality, dict)
-                            or context.get('actual_teleport') is not True
-                            or not finite(timestamp) or timestamp <= 0))
+                if (not isinstance(context, dict) or not isinstance(quality, dict)
+                        or context.get('actual_teleport') is not True
                         or context.get('camera_id') != camera_id
                         # 朝向只需要"当时量到过"，不要求 quality.accepted。
                         # 2026-10 实机：一次方向识别失败（accepted=False）会
@@ -160,14 +156,13 @@ class TPObservationStore:
                         # 决定；quality 只作为诊断信息保留。
                         or not isinstance(point, (list, tuple)) or len(point) != 2
                         or not all(finite(v) for v in point)
-                        or not finite(heading) or not 0 <= heading < 360):
+                        or not finite(heading) or not 0 <= heading < 360
+                        or not finite(timestamp) or timestamp <= 0):
                     continue
                 uncertainty = context.get('uncertainty_world')
                 if (not finite(uncertainty) or uncertainty < 0
                         or math.dist(point, xy) + uncertainty > max_landing_distance):
                     continue
-                if builtin:
-                    return sample
                 valid.append(sample)
             return max(valid, key=lambda s: s['timestamp']) if valid else None
         except (TypeError, ValueError, KeyError, AttributeError):

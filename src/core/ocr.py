@@ -223,6 +223,17 @@ class OCREngine:
             self._record_call("ok" if boxes else "empty")
             return boxes
 
+    def try_ocr_with_status(self, image):
+        """后台使用已预热的模型；与框一起取本次状态，不在调用方再读共享状态。"""
+        if not self._lock.acquire(blocking=False):
+            return (), 'busy'
+        try:
+            if self._ocr_model is None:
+                return (), 'unavailable'
+            return self.ocr(image), self._last_call
+        finally:
+            self._lock.release()
+
 
 _OCR: OCREngine | None = None
 _OCR_LOCK = threading.Lock()

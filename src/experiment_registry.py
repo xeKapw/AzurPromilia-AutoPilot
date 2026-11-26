@@ -5,7 +5,9 @@ from copy import deepcopy
 import hashlib
 import json
 
-VERSION = 'optimization-registry-v16'
+VERSION = 'optimization-registry-v17'
+ORDINARY_ALTITUDE_KEY = 'AA普通升降准入'
+STOPPED_REJOIN_KEY = 'AA停车接回'
 # 旧版全局设置不参与选择或配置指纹；不修改磁盘上的旧配置。
 _RETIRED_ALTITUDE_KEY = 'AA平滑升降'
 ICON_TRACKING_KEY = 'AA图标时序识别'
@@ -59,7 +61,133 @@ RECORDED_FEEDBACK = _variant('derived_feedback', '编辑后跟线', 'recorded-fe
     scope='用户显式几何编辑才选择此变体；原始录制保持v29宏；纯Mock接线验证，实机待验')
 
 
+RECORDED_FOLLOW_VISUAL = _variant('recorded_follow_visual', '跟飞同帧复核', 'recorded-follow-visual-recheck-v55',
+    expected=1, measured=None, benefit='隔离小地图地形金色污染；短时重新验证曾被当前纹理支持的固定尺度',
+    cost='少量额外同帧几何计算；只在原升降内且两张真实位置及朝向一致时跨一个尺度失读窗，不增加输入许可',
+    evidence='tests/test_recorded_follow_full_route.py；tests/test_recording_steady_v27.py',
+    scope='显式按路线跟飞；仅两张留存原帧和受控时序，原始回放和普通巡航不变')
+
+
+RECORDED_FOLLOW_CRUISE_RECOVERY = _variant('recorded_follow_cruise_recovery', '巡航朝向两帧恢复',
+    'recorded-follow-cruise-heading-v56', expected=1, measured=None,
+    benefit='同一直段上连续定位有效时，两张可信实测箭头之间允许短暂的箭头失读',
+    cost='核对额外的同帧位移和航段边界；只保留恢复锚点，不凭失读续租或放宽转向、升降和刹车门',
+    evidence='tests/test_recorded_follow_full_route.py',
+    scope='仅显式跟飞的空中巡航段；按 V55 已保存时序复核，不代表实机整线或地形净空')
+
+
+RECORDED_FOLLOW_POSE_PRIORITY = _variant('recorded_follow_pose_priority', '临界帧位姿优先',
+    'recorded-follow-pose-before-ocr-v57', expected=1, measured=None,
+    benefit='世界证据仍新鲜且位置许可即将先到期时，本帧定位和箭头不与新启动的 OCR 争抢',
+    cost='本帧的 OCR 发起稍晚；已完成结果仍先消费，过期不提交，不延长世界或位置许可',
+    evidence='tests/test_input_track_launch_v21.py；tests/test_recorded_follow_full_route.py',
+    scope='仅空中录制跟飞的恢复窗口；真实末帧与受控调度对照，非实时保证')
+
+
+RECORDED_FOLLOW_OUTLINE = _variant('recorded_follow_outline', '固定圆心平面箭头',
+    'recorded-follow-center-outline-v58', expected=1, measured=None,
+    benefit='金色地形污染时，固定圆心平面轮廓与独立白边、暗纹可确认少量同帧朝向',
+    cost='仅原读数拒绝时额外复核，随原帧龄预算撤下；不提高转向级别、定位或续租资格',
+    evidence='tests/test_altitude_arrow.py；tests/test_recorded_follow_full_route.py',
+    scope='仅显式空中跟飞；原帧离线及反例，不是整体识别率或飞行验收')
+
+
+RECORDED_FOLLOW_CONTROL_PRIORITY = _variant('recorded_follow_control_priority', '跟飞控制优先',
+    'recorded-follow-control-priority-v59', expected=1, measured=None,
+    benefit='保留同帧实测轨迹和地图位置，去掉发键前同步的非控制发现识别',
+    cost='按路线跟飞期间不扫描沿途奇波或蛋；不排队补旧帧，不创建额外工作器',
+    evidence='tests/test_input_track_display.py；tests/test_recorded_follow_full_route.py',
+    scope='仅显式按路线跟飞；受控耗时对照，普通巡航和原始输入回放不变')
+
+
+RECORDED_FOLLOW_REJOIN_HOLD = _variant('recorded_follow_rejoin_hold', '直段并回等待',
+    'recorded-follow-straight-rejoin-v60', expected=1, measured=None,
+    benefit='箭头失读时，连续定位证实同一直段正在并回且保有余量，允许原 W 等待新的箭头',
+    cost='短时继续已有水平输入；不发转向或升降，横偏、世界证据、原超时和松键保护仍生效',
+    evidence='tests/test_recorded_follow_full_route.py',
+    scope='仅显式空中跟飞、非升降窗；按 V59 留存位置和时序核验并回，不代表实机已续飞')
+
+
+RECORDED_FOLLOW_VERTICAL_CONTINUITY = _variant('recorded_follow_vertical_continuity', '升降中实测续接',
+    'recorded-follow-vertical-continuity-v61', expected=1, measured=None,
+    benefit='原升降内用连续位置验证有余量的直段，短等两次新朝向；原主参考过期时同帧双读法可作一票',
+    cost='只保留原持键；不越动作窗口，不把位移当作朝向，不改截止、时长或识别阈值',
+    evidence='tests/test_recorded_follow_full_route.py；tests/test_recorded_follow_runtime.py',
+    scope='仅显式空中跟飞、非起飞过渡；保存实测时序与异形路线替身，非实机整线验收')
+
+
+RECORDED_FOLLOW_EARLY_WORLD_TAKE = _variant('recorded_follow_early_world_take', '已完成世界证据优先交付',
+    'recorded-follow-world-take-before-capture-v62', expected=1, measured=None,
+    benefit='上一空中帧的后台界面确认已完成时，不在当前取帧与 HUD 复核后排队交付',
+    cost='控制线程多一次非阻塞领取；只使用原采集时刻世界证据，不更新位置、朝向或原动作截止',
+    evidence='tests/test_input_track_launch_v21.py；tests/test_recorded_follow_full_route.py',
+    scope='仅跟飞后台界面确认；原帧及实际启动时序回归，非实机整线验收')
+
+
+RECORDED_FOLLOW_ORIGIN_WAIT = _variant('recorded_follow_origin_wait', '无键起步重新取证',
+    'recorded-follow-origin-requalification-v63', expected=1, measured=None,
+    benefit='未提交第一键时允许在准备预算内重新取得原点证据；按源顺序接手 W／Space',
+    cost='失读后等两张新原点帧，启动可能稍晚；第一个提交尝试后不可回到准备态，不延长总截止',
+    evidence='tests/test_recorded_follow_runtime.py',
+    scope='仅显式跟飞，非原始按键回放；独立模拟录制和时序，不是实机验收')
+
+
+RECORDED_FOLLOW_TIMED_VERTICAL = _variant('recorded_follow_timed_vertical', '升降按时长独立收尾',
+    'recorded-follow-timed-vertical-release-v63', expected=1, measured=None,
+    benefit='已按下的升降不再因同一航段的水平航程提前到达而判整趟失败',
+    cost='松键仍由独立绝对时限和回执核对；保留下一动作开始窗、平面纠偏和边界，不测高度',
+    evidence='tests/test_recorded_follow_full_route.py；tests/test_recorded_follow_runtime.py',
+    scope='仅显式跟飞；V62 原时序和独立原轨离线对照，非实机整线验收')
+
+
+RECORDED_FOLLOW_OBSERVATION_RECOVERY = _variant('recorded_follow_observation_recovery', '同航段重新取证',
+    'recorded-follow-shared-evidence-recovery-v64', expected=1, measured=None,
+    benefit='定位、朝向、阶段、投影和方向失读共用恢复状态；第一票先试算，不改已确认航程',
+    cost='第二张有效帧才推进；通过原资格的并回等真实响应，仍受原持键、界面和绝对时限约束',
+    evidence='tests/test_recorded_follow_runtime.py；tests/test_recorded_follow_full_route.py',
+    scope='显式跟飞，不包含松开 W 后自动复飞；独立合成路线与实测时序离线回归')
+
+
+RECORDED_FOLLOW_WORLD_HANDOFF = _variant('recorded_follow_world_handoff', '世界确认按同一采集时钟交付',
+    'recorded-follow-world-source-handoff-v64', expected=1, measured=None,
+    benefit='去掉已有效的世界证据重复过期；单槽 OCR 按实际提交间隔限频，位姿后再非阻塞领一次上一帧结果',
+    cost='不主动等待 OCR；仍用原截图的绝对截止，不让迟到或旧上下文续期',
+    evidence='tests/test_input_track_launch_v21.py',
+    scope='仅跟飞后台世界确认；保持独立位置许可，非实机断档率验收')
+
+
+RECORDED_FOLLOW_STOPPED_REJOIN = _variant('recorded_follow_stopped_rejoin', '刹停后同航段接回',
+    'shared-stopped-rejoin-v66', expected=1, measured=None,
+    benefit='原地重新搜索并核对双帧，空中先短 S、地面只松键；测得回正后才重新开始 W',
+    cost='新增 W 区间和停留；保留事件顺序、总截止和松键回执，未知高度的已中断升降不补发',
+    evidence='tests/test_recorded_follow_rejoin.py；tests/test_recorded_follow_full_route.py',
+    scope='显式跟飞，可独立关闭；仅原航段内有空间余量的接回，不是飞行绕障或实机验收')
+
+
+RECORDED_FOLLOW_RESILIENT_V66 = _variant('recorded_follow_resilient_v66', '抗中断融合跟飞',
+    'recorded-follow-resilient-fusion-v66', expected=3, measured=None,
+    benefit='转向预测+SIFT航迹角+箭头校准融合航向、异步OCR与位置租期解耦、弯道连续PD转向与分层横偏回线',
+    cost='短时箭头失读期间使用融合航向维持飞行，失焦/离世/卡死仍硬停；可独立开关回退至v65严格门限',
+    evidence='tests/test_recorded_follow_resilient_v66.py',
+    scope='显式录制跟飞；离线A/B对照覆盖箭头遮挡、毫秒超时、急弯外甩与升降中断恢复')
+
+
 MODULES = (
+    dict(id='ordinary_altitude', key=ORDINARY_ALTITUDE_KEY, label='普通航线自动升降', default='stopped', mode='live',
+         reason='普通路线自动短升降的控制帧截止在慢帧时可能先于当前证据交付；自动模式先停车保持原时长。',
+         variants=[_legacy('ordinary-auto-moving-altitude-v64'), _variant('stopped', '自动动作停车执行',
+             'ordinary-auto-stopped-altitude-v66', expected=1, measured=None,
+             benefit='自动短升降保留原时长和顺序，避免新移动辅助键证据墙截断动作',
+             cost='增加停车和恢复时间；显式 smooth 仍按原门控执行，未知部分动作不补发',
+             evidence='tests/test_aa_continuity.py；tests/test_ordinary_rejoin.py',
+             scope='仅普通 AA 自动模式；隔离时序验证，不是实机飞行验收')], history=[]),
+    dict(id='stopped_rejoin', key=STOPPED_REJOIN_KEY, label='普通航线停车接回', default='shared', mode='live',
+         reason='失读后先松键，在冻结原航段取新位置及方向证据，复用录制 V65 接回状态机。',
+         variants=[_off(), _variant('shared', '同航段重新取证', 'shared-stopped-rejoin-v66',
+             expected=1, measured=None, benefit='局部不足才扩大搜索，双帧和测向通过后回到原游标；中等横偏走临时接回段',
+             cost='有界额外定位与短停；空中点 S，地面不点 S；未知升降、硬输入故障保持终止',
+             evidence='tests/test_recorded_follow_rejoin.py；tests/test_ordinary_rejoin.py',
+             scope='普通 AA 使用原 Actuator/Flight，录制保留原 Owner；离线验证，实机待验')], history=[]),
     dict(id='report', key=REPORT_KEY, label='报告发布', default='async', mode='live',
          reason='避免文件读取、覆盖计算和报告写入占用控制线程。',
          variants=[_legacy('sync-publish-v1'), _variant('async', '异步发布', 'aa-report-writer-v2',

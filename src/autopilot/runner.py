@@ -843,7 +843,11 @@ class AutopilotPatrolRunner:
     def _altitude_arrow_window(self, stamp, now):
         """当前动作的额外读数只取当帧；普通过点、地面和其他方案仍用原箭头。"""
         brain = self.brain
-        if (getattr(brain, 'recorded_context', None) is None or stamp is None or not 0 <= now-stamp <= .3
+        ordinary = (getattr(self,'_continuous_turn',False)
+                    and (getattr(self,'experiment_selection',{}).get('ordinary_altitude') == 'stopped'
+                         or getattr(self,'_ordinary_rejoin_enabled',lambda:False)()))
+        if ((getattr(brain, 'recorded_context', None) is None and not ordinary)
+                or stamp is None or not 0 <= now-stamp <= .3
                 or stamp != self._control_frame_stamp or stamp <= self._resumed_at):
             return None
         if brain._post_altitude is not None:

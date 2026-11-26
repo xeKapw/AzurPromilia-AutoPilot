@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
-import { ArrowDown, ArrowUp, GripVertical, Plus } from 'lucide-react'
+import { ArrowDown, ArrowUp, Footprints, GripVertical, Plane, Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Segmented } from '@/components/ui/segmented'
 import type { Route, Waypoint } from '@/lib/types'
@@ -51,7 +51,7 @@ export function WaypointTimeline({
         const action = route.actions_version !== 1 && selected !== point.id ? altitudeAction(point) : null
         return (
           <li key={point.id} data-waypoint-id={point.id}>
-            <div data-waypoint-body className={cn('relative rounded-lg', selected === point.id && 'bg-accent/60')}>
+            <div data-waypoint-body className={cn('relative rounded-xl transition-colors', selected === point.id && 'border border-primary/25 bg-accent/40')}>
               <div
                 draggable
                 onDragStart={(event) => event.dataTransfer.setData('text/plain', String(index))}
@@ -61,10 +61,7 @@ export function WaypointTimeline({
                   const from = Number(event.dataTransfer.getData('text/plain'))
                   if (Number.isInteger(from) && from >= 0 && from < route.waypoints.length) reorder(from, index)
                 }}
-                className={cn(
-                  'group flex items-center gap-1 rounded-lg px-1 py-1',
-                  selected === point.id && 'bg-accent/60',
-                )}
+                className="group flex items-center gap-1 rounded-xl px-1.5 py-1"
               >
                 <button
                   type="button"
@@ -159,12 +156,12 @@ export function WaypointTimeline({
                 </div>
                 <Segmented
                   aria-label={`航段 ${index + 1} 到 ${index + 2} 的移动方式`}
-                  className="w-fit gap-0.5 p-0.5 [&_button]:h-5 [&_button]:px-2 [&_button]:text-[10px]"
+                  className="w-fit gap-0.5 rounded-full bg-muted/70 p-0.5 [&_button]:h-6 [&_button]:rounded-full [&_button]:px-2.5 [&_button]:text-[11px]"
                   value={next.ground_arrival ? 'ground' : 'flight'}
                   onValueChange={(value) => mode(next.id, value === 'ground')}
                   options={[
-                    { value: 'flight', label: '飞行' },
-                    { value: 'ground', label: '陆行' },
+                    { value: 'flight', label: <span className="inline-flex items-center gap-1"><Plane className="size-3 text-primary" />飞行</span> },
+                    { value: 'ground', label: <span className="inline-flex items-center gap-1"><Footprints className="size-3 text-warning" />陆行</span> },
                   ]}
                 />
                 {/* 引擎在陆行段开始前若仍在飞行，会按 T 退出飞行骑乘再等这么久落地；飞行段不读此值，故只在陆行段显示。 */}

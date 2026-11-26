@@ -167,6 +167,26 @@ class DisplayTests(unittest.TestCase):
         with self.assertRaises(ReplayDenied): f.frame(3.,4.,skew=-.1)
         self.assertIsNone(f.runtime.snapshot()['input_track_pose']);self.assertEqual(len(f.task._first_report['trajectory']),2)
 
+    def test_follow_control_priority_keeps_accepted_trace_without_discovery_call(self):
+        f = self.f
+        f.ob.follow_publish = dict(discoveries='paused', trace_samples=0)
+        fix = f.frame(17.,25.,40.)
+        pose = f.runtime.snapshot()['input_track_pose']
+        row, = f.task._first_report['trajectory']
+        self.assertEqual((pose['captured_at'],row['capture_timestamp']),(fix.stamp,fix.stamp))
+        self.assertEqual((pose['x'],pose['y'],pose['heading']),(17.,25.,40.))
+        f.ob.publish(replace(fix),0.)
+        f.task._special_capture.assert_not_called()
+        self.assertEqual(f.ob.follow_publish['trace_samples'],1)
+        self.assertEqual(len(f.task._first_report['trajectory']),1)
+        self.assertIsNone(f.runtime.snapshot()['input_track_pose'])
+        # 原始输入回放的老入口仍同步交给发现识别，并保留原帧时戳。
+        del f.ob.follow_publish
+        again = f.frame(18.,26.,40.)
+        f.task._special_capture.assert_called_once()
+        self.assertEqual(f.task._special_capture.call_args.kwargs['frame_stamp'],again.stamp)
+        self.assertFalse(f.task._special_capture.call_args.kwargs['pose_verified'])
+
     def test_action_epochs_keep_source_metadata_without_forcing_display_gaps(self):
         from src.map.input_timeline import Edge
         f=self.f

@@ -11,7 +11,8 @@ FONT_SIZES = dict(small=12, body=13, title=14, metric=17)
 
 def _font(size, *, numeric=False):
     directory = Path('C:/Windows/Fonts')
-    names = ('seguisb.ttf', 'msyhbd.ttc') if numeric else ('msyhbd.ttc', 'seguisb.ttf')
+    # 始终优先中文字体，避免 metric 字段含「点」「动作」等中文时出现框框字。
+    names = ('msyhbd.ttc', 'msyh.ttc', 'simhei.ttf', 'seguisb.ttf')
     for name in names:
         path = directory / name
         if path.is_file():

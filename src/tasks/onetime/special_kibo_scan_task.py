@@ -42,7 +42,8 @@ import threading
 from pathlib import Path
 from uuid import uuid4
 
-from src.map.daily_patrol import (DailyPatrolStore, load_patrol_points, map_identity,
+from src.map.daily_patrol import (DailyPatrolStore, PatrolError, load_patrol_point_asset,
+                                  load_patrol_points, map_identity,
                                   plan_short_patrol, segment_allowed, SCAN_RADIUS_METERS)
 from src.core.config_migration import _NO_MIGRATION, _NO_MIGRATION as _NO_MIGRATION_SENTINEL
 from src.interaction.mouse import click_down, click_up
@@ -61,14 +62,14 @@ from src.core.base_game_task import BaseGameTask
 from src.core.capture import ScreenCapture, normalize_capture_backend
 from src.image.minimap_local import minimap_motion_sample, minimap_terrain_unchanged
 from src.map.patrol_motion import fast_bigmap, arrival_heading, TPObservationStore, MotionLearning
-from src.tasks.screen_state import (ADVENTURE_MAP, ScreenClassifier,
-                                    WORLD_MAP, name_matches, read_texts,
-                                    BOTTOM_RIGHT, MIDDLE)
+from src.tasks.screen_state import (ADVENTURE_MAP, ADVENTURE_TITLES, ScreenClassifier,
+                                    WORLD_MAP, name_matches, read_adventure_identity, read_texts,
+                                    unique_ground_landmarks, BOTTOM_RIGHT, MIDDLE)
 from src.image.bigmap_marker import BigMapMarkerDetector
 from src.image.detection_assets import write_image
 from src.interaction.flight import TAKEOFF_DOUBLE_PRESS, TAKEOFF_HOLD, FlightController, \
     CardinalPulse, game_input_allowed
-from src.map.map_data import MapRegistry
+from src.map.map_data import MapDataError, MapRegistry
 from src.map.bigmap_registrar import BigMapRegistrar
 from src.map.planner import PlanError, plan_cruise
 from src.map.patrol_routes import LANDING_SECONDS_MAX, consume_departure, effective_altitude_mode, plan_authored_departure
@@ -206,7 +207,7 @@ CALIBRATION_STRATEGY_VALUE_MIGRATIONS = {
 
 PATROL_CONTROL_FIXED = "固定镜头 WASD"
 PATROL_CONTROL_CAMERA = "转镜头 + W（实验）"
-PATROL_CONTROL_OPTIONS = (PATROL_CONTROL_FIXED, PATROL_CONTROL_CAMERA)
+PATROL_CONTROL_OPTIONS = (PATROL_CONTROL_CAMERA, PATROL_CONTROL_FIXED)
 
 #: 小地图可信分数（含）以上：位置直接可用（实测 0.975+ 误差中位数 ~3 米）。
 MINIMAP_TRUSTED_SCORE_DEFAULT = 0.35
@@ -3374,16 +3375,15 @@ class SpecialKiboScanTask(BaseGameTask):
             raise NavigationError('TP 配准重采时焦点/输入门控拒绝；不重试输入')
         self._patrol_budget()
         frame, stamp = next(self._first_fresh_frames(time_out=5, previous=after))
-        if self._diagnostic_screen(frame, force=True) != 'bigmap':
-            raise NavigationError('TP 配准重采时已离开目标大地图；不继续选择 TP')
         state = self._classify_screen(frame, force=True)
-        current = state.map_name
-        if (state.map_level != ADVENTURE_MAP
-                or current != self._patrol_target_map_name()):
-            raise NavigationError('TP 配准重采时目标冒险地图身份未确认；不继续点击')
+        if not state.is_bigmap:
+            raise NavigationError('TP 配准重采时已离开目标大地图；不继续选择 TP')
+        identity = self._patrol_read_map_identity(frame, state)
         self._first_report['teleport'].setdefault('registration_frames', []).append({
             'reason': reason, 'captured_at': stamp, 'after': after,
-            'map_id': self._patrol_map_id})
+            'map_id': self._patrol_map_id, 'identity': asdict(identity)})
+        if identity.name != self._patrol_target_map_name():
+            raise NavigationError('TP 配准重采时目标冒险地图身份未确认；不继续点击')
         return frame, stamp
 
     def _patrol_tp_affine(self, frame, stamp):
@@ -3761,7 +3761,7 @@ class SpecialKiboScanTask(BaseGameTask):
                                       source='minimap_tp_arrival')
                 registration = MinimapArrival(self._patrol_map_id, (float(tp['x']), float(tp['y'])),
                     frame_id, stamp, stamp, arrow.heading,
-                    'air' if phase == 'airborne' else 'ground', cached.get('timestamp'))
+                    'air' if phase == 'airborne' else 'ground', cached['timestamp'])
                 self._patrol_arrival_heading = arrow.heading
                 self._patrol_heading_quality = dict(source='minimap_tp_arrival', accepted=True,
                                                     captured_at=stamp, frame_id=frame_id)
@@ -3769,7 +3769,7 @@ class SpecialKiboScanTask(BaseGameTask):
                     arrival_source='minimap_tp_arrival', arrival_visual_verified=False,
                     landing_frame_id=frame_id, heading_deg=arrow.heading,
                     heading_source='minimap', heading_quality=self._patrol_heading_quality,
-                    cache_recorded_at=cached.get('timestamp'), minimap_registration=registration.to_dict())
+                    cache_recorded_at=cached['timestamp'], minimap_registration=registration.to_dict())
                 self._first_world_ready_at = stamp
                 self._special_pose, self._special_pose_error = point.as_tuple(), error
                 self._special_pose_verified = False
@@ -6235,6 +6235,7 @@ class SpecialKiboScanTask(BaseGameTask):
                 raise NavigationError("地图不可用")
             self._patrol_catalog = load_patrol_points(world_map)
             self._patrol_map_id = map_identity(world_map)
+            self._patrol_landmark_names = None
             self._patrol_minimap_radius_m = world_map.minimap.radius_m
             from src.image.actual_special_kibo import ActualSpecialKiboDetector
             from src.map.discovery_journal import DiscoveryJournal
@@ -6932,6 +6933,22 @@ class SpecialKiboScanTask(BaseGameTask):
             raise NavigationError(f'未知目标冒险地图：{key}；不切图')
         return MAP_NAME_TO_ADVENTURE_MAP[key]
 
+    def _patrol_load_adventure_landmarks(self):
+        """仅在标题未读时读取两图的现有点位目录，每轮巡航最多一次。"""
+        names = getattr(self, '_patrol_landmark_names', None)
+        if names is None:
+            try:
+                rows = {name: load_patrol_point_asset(self._registry.get(name)).get('excluded', ())
+                        for name in ADVENTURE_TITLES}
+                names = unique_ground_landmarks(rows)
+            except (MapDataError, PatrolError):
+                names = {}
+            self._patrol_landmark_names = names
+        return names
+
+    def _patrol_read_map_identity(self, frame, state):
+        return read_adventure_identity(self._ocr_boxes, frame, state, self._patrol_load_adventure_landmarks)
+
     def _patrol_press_esc(self, why):
         """按 Esc 退回大世界；失败不抛错（与原版行为一致）。
 
@@ -7054,19 +7071,20 @@ class SpecialKiboScanTask(BaseGameTask):
 
             level = state.map_level
             if level == ADVENTURE_MAP:
-                current = state.map_name
+                identity = self._patrol_read_map_identity(frame, state)
+                current = identity.name
                 if current == target_name:
-                    self.log_info(f"adventure map '{current}' confirmed for "
-                                  f"target '{target_name}'")
+                    self.log_info(f"adventure map '{current}' confirmed ({identity.source}"
+                                  f"{': ' + '、'.join(identity.landmarks) if identity.landmarks else ''})")
                     return True
-                if not (current or "").strip():
+                if not current:
                     # 地图名读出来是空：不是"进错地图"，是"还没读出来"。
                     # 2026-10-27 实机 204：开图后横幅 OCR 偶发读空，旧逻辑
                     # 立刻去点"世界地图"按钮，世界地图上自然也找不到目标区域，
                     # 3 次重试全空后整轮停止。正确做法是等横幅渲染完再读。
                     failures += 1
-                    self.log_info(f"adventure map banner not readable yet "
-                                  f"(attempt {failures}/{max_attempts}); waiting for redraw")
+                    self.log_info(f"adventure map identity unresolved ({identity.source}; "
+                                  f"attempt {failures}/{max_attempts}); waiting for redraw")
                     self.sleep(1.0)
                     continue
                 if trust_current_view:
