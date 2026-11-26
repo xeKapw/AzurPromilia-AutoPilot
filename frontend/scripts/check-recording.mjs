@@ -94,7 +94,7 @@ const manual = (seq, captured, extra = {}) => ({ ok: true, readonly: true, enabl
     current: { source: 'manual_sift', map_id: 'island', observation_id: 'manual-a', frame_seq: seq,
       captured_at: captured, expires: captured + .45, expires_at_ms: clock + 400, x: seq, y: 2,
       heading: 30, ...extra } } })
-gate.reset('scope-a', clock - 100)
+gate.reset('scope-a')
 const accept = (state, scope = 'scope-a') => gate.receive(state, 'island', scope, clock, mono)
 assert.equal(accept(manual(1, 1)).x, 1)
 const first = gate.current, expires = first.expires_at_ms
@@ -107,7 +107,7 @@ assert.equal(accept(manual(2, 1.12)), null)
 assert.equal(accept(manual(3, 1.24)).x, 3)
 assert.equal(accept({ ...manual(4, 1.36), enabled: false }), null)
 assert.equal(accept(manual(3, 1.24)), null)
-gate.reset('scope-b', clock)
+gate.reset('scope-b')
 assert.equal(gate.read('scope-a', clock, mono), null)
 assert.equal(accept(manual(4, 1.36), 'scope-b'), null) // 捕获早于切图/重连/开关边界。
 clock += 100; mono += 100

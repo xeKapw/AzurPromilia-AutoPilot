@@ -13,7 +13,7 @@ export class ManualPoseGate {
   private retired = new Set<string>()
   private deadline = 0
 
-  reset(scope: string, _now = Date.now()) {
+  reset(scope: string) {
     this.scope = scope
     this.current = null
     this.deadline = 0
@@ -27,7 +27,7 @@ export class ManualPoseGate {
 
   receive(response: ManualObservationResponse | undefined, mapId: string, scope: string,
     now = Date.now(), monotonic = performance.now()) {
-    if (scope !== this.scope) this.reset(scope, now)
+    if (scope !== this.scope) this.reset(scope)
     const state = response?.observation, fix = state?.current
     const remaining = (fix?.expires_at_ms ?? 0) - now
     if (!response?.enabled || state?.status !== 'observing' || state.map_id !== mapId ||
