@@ -224,6 +224,33 @@ export function useRecordingDraft(state: ManualRecording | undefined, mid: strin
 export const useEnvironment = () =>
   useQuery({ queryKey: ['environment'], queryFn: api.environment, retry: false, staleTime: 0 })
 
+/* ── 动作录制：会话状态与列表同一次轮询，录制中加快刷新 ───────── */
+export const actionRecordingsKey = ['action-recordings'] as const
+export function useActionRecordings(enabled = true) {
+  return useQuery({ queryKey: actionRecordingsKey, queryFn: ({ signal }) => api.actionRecordings(signal), enabled,
+    retry: false, refetchOnMount: 'always', refetchOnWindowFocus: false,
+    refetchInterval: (q) => !enabled ? false : q.state.data?.recording ? 500 : 5000,
+    refetchIntervalInBackground: true })
+}
+
+/** 开始/停止/丢弃/删除/导入都只回传服务端结果，随后重新读取列表，不做乐观缓存。 */
+export function useActionRecordingCommand() {
+  const client = useQueryClient()
+  const refresh = () => client.invalidateQueries({ queryKey: actionRecordingsKey })
+  const option = { retry: false, onSuccess: refresh, onError: refresh }
+  return {
+    start: useMutation({ mutationKey: ['action-recording', 'start'], mutationFn: api.actionRecordingStart, ...option }),
+    stop: useMutation({ mutationKey: ['action-recording', 'stop'], mutationFn: api.actionRecordingStop, ...option }),
+    discard: useMutation({ mutationKey: ['action-recording', 'discard'], mutationFn: api.actionRecordingDiscard, ...option }),
+    remove: useMutation({ mutationKey: ['action-recording', 'delete'], mutationFn: api.actionRecordingDelete, ...option }),
+    import: useMutation({ mutationKey: ['action-recording', 'import'], mutationFn: api.actionRecordingImport, ...option }),
+  }
+}
+
+export const useActionRecording = (id: string | null) =>
+  useQuery({ queryKey: ['action-recording', id], queryFn: ({ signal }) => api.actionRecording(id as string, signal),
+    enabled: !!id, retry: false })
+
 export const useResourceSetup = (enabled = true) => useQuery({
   queryKey: ['resource-setup'], queryFn: api.resourceSetup, enabled, retry: false,
   refetchInterval: (query) => !enabled ? false : ['running', 'cancelling'].includes(query.state.data?.status ?? '') ? 1_000 : 10_000,

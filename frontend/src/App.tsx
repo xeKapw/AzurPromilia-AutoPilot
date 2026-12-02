@@ -4,6 +4,7 @@ import { DesktopTitleBar } from '@/components/shell/DesktopTitleBar'
 import { Rail } from '@/components/shell/Rail'
 import { Button } from '@/components/ui/button'
 import { DialogHost } from '@/components/ui/dialog'
+import { ActionsPanel } from '@/features/actions/ActionsPanel'
 import { DiscoveriesPanel } from '@/features/discoveries/DiscoveriesPanel'
 import { HistoryPanel } from '@/features/history/HistoryPanel'
 import { CoordinatesPreference, MapOverlay } from '@/features/map/MapOverlay'
@@ -53,6 +54,8 @@ function TaskPanel({ page }: { page: Page }) {
       return <RoutesPanel />
     case 'history':
       return <HistoryPanel />
+    case 'actions':
+      return <ActionsPanel />
     default:
       return null
   }

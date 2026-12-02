@@ -1,4 +1,4 @@
-import { Compass, History, Palette, PanelLeftClose, PanelLeftOpen, Route, Settings, Sparkles } from 'lucide-react'
+import { Compass, History, Keyboard, Palette, PanelLeftClose, PanelLeftOpen, Route, Settings, Sparkles } from 'lucide-react'
 import type { ComponentType } from 'react'
 import { Tip } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
@@ -20,6 +20,7 @@ const GROUPS: { title: string; items: { page: Page; label: string; icon: Icon }[
       { page: 'routes', label: '线路', icon: Route },
       { page: 'discoveries', label: '发现', icon: Sparkles },
       { page: 'history', label: '记录', icon: History },
+      { page: 'actions', label: '动作', icon: Keyboard },
     ],
   },
   {

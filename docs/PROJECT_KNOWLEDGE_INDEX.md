@@ -20,6 +20,7 @@
 | 栖息地与首领 | `src/map/habitat_catalog.py`、`src/map/fixed_sites.py`、`src/map/boss_sites.py` | 同站最多3个体、每巢1蛋；邻近不同巢不合并。网站头像不是实机识别模板。 |
 | 模型与实验 | `src/inference/`、`src/experiment_registry.py`、`tools/install_perception_model.py` | 1427参数CNN为development，无特殊正类；OCR是第三方模型。缺权重/证据不宣称可用。 |
 | UI与配置 | `frontend/src/lib/queries.ts`、`types.ts`、`features/settings/`、`components/shell/` | 请求集中、地图常驻、实验会话隐藏；参见[前端设计](frontend/DESIGN.md)。 |
+| 动作录制 | `skibo/action_recording.py`、`skibo/server/api.py`、`frontend/src/features/actions/` | 只监听按键、不发输入；按键序列是权威，动作由事件重算；readonly会话只在内存。 |
 | 测试与许可 | `tools/check_offline.py`、`tests/`、`tools/verify_project_licenses.py` | 逐文件新进程、768MiB、单线程；离线通过不等于实机或权利放行。 |
 
 历史原帧/报告留在原开发目录；换机器不得假设这些本机文件存在。需要重放时先核文件身份，不执行历史脚本、不复制整套旧资源回当前树。
