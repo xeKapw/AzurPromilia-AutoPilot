@@ -67,6 +67,8 @@ def _parse_args():
     p.add_argument('--probe-ocr', action='store_true', help='仅与--preflight一起，对合成空白图推理；不截屏')
     p.add_argument('--preflight-output', type=Path, help='仅与--preflight一起，新建测试目录内的JSON报告')
     p.add_argument('--ocr-model-dir', type=Path, help='本机自备PP-OCRv5目录（det/、rec/、ppocrv5_dict.txt）')
+    p.add_argument('--game-locale', choices=['zh_CN', 'zh_TW'],
+                   help='游戏客户端语言；zh_TW 时 OCR 结果先转简体再匹配（也可设 APAP_GAME_LOCALE）')
     mode = p.add_mutually_exclusive_group()
     mode.add_argument('--real', action='store_true', default=None, help='进入实机界面，手动开始后执行任务')
     mode.add_argument('--simulate', dest='real', action='store_false', help='仅演示界面，不连接游戏')
@@ -311,6 +313,9 @@ def main(args, startup):
         local_models = root / 'local-ocr'
         if all((local_models / value).is_file() for value in ('det/det.onnx', 'rec/rec.onnx', 'ppocrv5_dict.txt')):
             os.environ['SKIBO_OCR_MODEL_DIR'] = str(local_models)
+    if args.game_locale:
+        from src.core.ocr_text import GAME_LOCALE_ENV
+        os.environ[GAME_LOCALE_ENV] = args.game_locale
     # 自检仍是严格只读命令；真实入口的缺图状态交给引擎和UI，不能窗口前退出。
     if args.preflight:
         from skibo.live_setup import inspect_setup

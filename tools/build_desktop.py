@@ -29,6 +29,7 @@ REQUIRED_INPUTS = (
     'skibo/server/app.py', 'skibo/server/api.py', 'skibo/server/contract.py',
     'skibo/server/mock_runtime.py', 'skibo/server/event_loop.py', 'skibo/server/events.py',
     'assets/lang/patrol.json', 'assets/lang/home.json', 'assets/lang/example.json',
+    'assets/lang/zh_tw_to_zh_cn.json', 'assets/lang/zh_tw_to_zh_cn.LICENSE.txt',
     # 模块相对读取的程序资产（arrow.py/arrow_heading.py/bigmap_marker.py/
     # minimap_special_icon.py/actual_special_kibo.py），随程序进 _internal，
     # 不在用户数据目录：缺失会让推荐导航/蛋检测/箭头bank在起飞后崩溃。

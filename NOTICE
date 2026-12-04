@@ -18,6 +18,10 @@ Collected upstream license/notice texts are under LICENSES/; see the collection
 manifest for exact versions, file hashes, omissions and collection scope.
 This is not a claim that every listed development dependency is bundled in a
 binary release, nor that outer package licenses cover all embedded components.
+The Traditional Chinese OCR normalization table under assets/lang/ is compiled
+from OpenCC (https://github.com/BYVoid/OpenCC, Apache-2.0) dictionaries; the
+upstream license text is bundled as assets/lang/zh_tw_to_zh_cn.LICENSE.txt and
+the source commit is recorded in assets/lang/zh_tw_to_zh_cn.json.
 
 Assets, models and user data
 ---------------------------
