@@ -20,12 +20,12 @@ from src.map.input_track import number as track_number, validate_input_track
 from src.map.route_actions import MAX_ACTIONS, RouteAction, validate_actions
 
 DEFAULT_PATH = Path(__file__).resolve().parents[2] / 'special_kibo_outputs/patrol_routes.json'
-#: 出厂默认航线：新芽山谷(100) 100001-100012，弗利斯城邦(101) 101001-101012（兼容旧版 101-112 / 201-212，
-#: 不可删除；可原位编辑保存，重置时从基线还原）。
+# 弗利斯现行编号和旧库编号共用同一份序号，重建基线时也按此集合筛选。
+_FELIS_DEFAULT_NUMBERS = (1, 2, 3, 6, 8, 10, 11)
 MAP_CODES = {'sprout_valley': 100, 'felis': 101}
 DEFAULT_ROUTE_IDS = frozenset(
-    [str(n) for n in range(100001, 100013)] + [str(n) for n in range(101001, 101013)]
-    + [str(n) for n in range(201, 213)] + [str(n) for n in range(101, 113)]
+    [str(n) for n in range(100001, 100013)] + [f'101{n:03d}' for n in _FELIS_DEFAULT_NUMBERS]
+    + [str(200 + n) for n in _FELIS_DEFAULT_NUMBERS] + [str(n) for n in range(101, 113)]
     + [f'qs-felis-{n:03d}' for n in range(1, 10)] + [f'qs-sv-{n:03d}' for n in range(1, 9)]
 )
 _BASELINE_PATH = DEFAULT_PATH.with_name('patrol_routes_baseline.json')
@@ -666,7 +666,7 @@ def _baseline_routes(path=None):
 def reset_route(world_map, route_id, path=None):
     """Restore one default route from the baseline; user routes have no baseline."""
     if route_id not in DEFAULT_ROUTE_IDS:
-        raise RouteError('只有默认航线（100001-100012 / 101001-101012）可以重置')
+        raise RouteError('只有默认航线可以重置')
     target = Path(path or DEFAULT_PATH)
     raw = _baseline_routes(path).get(map_identity(world_map), {}).get(route_id)
     if not isinstance(raw, dict):
@@ -683,8 +683,7 @@ def reset_route(world_map, route_id, path=None):
 def reset_default_routes(world_map, path=None):
     """Restore every default route of this map from the baseline; customs untouched.
 
-    每张图只要求基线覆盖**本图**的默认 ID（felis=201-212，sprout=101-112），
-    不拿另一张图的默认集合来校验。
+    只恢复本图基线中仍属默认航线的条目。
     """
     mid = map_identity(world_map)
     baseline = _baseline_routes(path).get(mid, {})
@@ -707,7 +706,7 @@ def reset_default_routes(world_map, path=None):
 def delete_route(world_map, route_id, path=None):
     """Delete a user route; the factory defaults are protected and never deleted."""
     if route_id in DEFAULT_ROUTE_IDS:
-        raise RouteError('默认航线（100001-100012 / 101001-101012）不可删除；如需还原请用“重置为默认”')
+        raise RouteError('默认航线不可删除；如需还原请用“重置为默认”')
     target = Path(path or DEFAULT_PATH)
     with _LOCK:
         data = _read(target)
