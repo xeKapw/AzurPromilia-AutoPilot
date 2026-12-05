@@ -11,6 +11,7 @@ import numpy as np
 from src.core.file_util import read_json_file
 from src.core.geometry import Box, sort_boxes
 from src.core.logger import Logger
+from src.core.ocr_text import canonicalize_ocr_text, get_game_locale
 
 logger = Logger.get_logger(__name__)
 
@@ -63,6 +64,7 @@ class OCREngine:
                 "initialization_error": self._initialization_error,
                 "last_call": self._last_call,
                 "last_error": self._last_error,
+                "game_locale": get_game_locale(),
             }
 
     def initialize(self, retry: bool = False) -> bool:
@@ -169,7 +171,7 @@ class OCREngine:
             boxes.append(Box(
                 x=offset_x + int(x_min), y=offset_y + int(y_min),
                 width=int(x_max - x_min), height=int(y_max - y_min),
-                confidence=score, name=str(text).strip(),
+                confidence=score, name=canonicalize_ocr_text(str(text).strip()),
             ))
         return boxes
 

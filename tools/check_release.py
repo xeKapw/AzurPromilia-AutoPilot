@@ -98,6 +98,8 @@ EXTRA_ENGINEERING_FILES = frozenset({
     ".gitignore", ".gitattributes", "resources/setup-catalog.json",
     "tools/refresh_release_policy.py", "frontend/tsconfig.app.json", "frontend/tsconfig.node.json",
     "assets/lang/patrol.json", "assets/lang/home.json", "assets/lang/example.json",
+    "assets/lang/zh_tw_to_zh_cn.json", "assets/lang/zh_tw_to_zh_cn.LICENSE.txt",
+    "docs/ZH_TW_ADAPTATION.md",
 })
 NATIVE_SUFFIXES = (".dll", ".pyd", ".so", ".dylib", ".a", ".lib", ".exe")
 REQUIRED_GATES = {

@@ -210,6 +210,13 @@ PATROL_CONTROL_FIXED = "固定镜头 WASD"
 PATROL_CONTROL_CAMERA = "转镜头 + W（实验）"
 PATROL_CONTROL_OPTIONS = (PATROL_CONTROL_CAMERA, PATROL_CONTROL_FIXED)
 
+#: 游戏客户端语言。选择繁体中文后，OCR 文本先经 assets/lang/zh_tw_to_zh_cn.json
+#: 转成简体再参与全部既有匹配；命令行 --game-locale 优先于此处。
+GAME_LANGUAGE_KEY = "游戏语言"
+GAME_LANGUAGE_DEFAULT = "zh_CN"
+GAME_LANGUAGE_OPTIONS = ("zh_CN", "zh_TW")
+GAME_LANGUAGE_LABELS = {"zh_CN": "简体中文", "zh_TW": "繁體中文"}
+
 #: 小地图可信分数（含）以上：位置直接可用（实测 0.975+ 误差中位数 ~3 米）。
 MINIMAP_TRUSTED_SCORE_DEFAULT = 0.35
 #: 小地图警戒分数：[警戒, 可信) 区间只作粗略游标推进，并按半票计入低分连击；
@@ -340,6 +347,7 @@ class SpecialKiboScanTask(BaseGameTask):
 
         self.default_config = {
             "地图": first_map,
+            GAME_LANGUAGE_KEY: GAME_LANGUAGE_DEFAULT,
             "截图后端": "auto",
             "运行模式": "全地图巡航",
             "固定镜头标识": "manual-fixed-camera",
@@ -423,6 +431,7 @@ class SpecialKiboScanTask(BaseGameTask):
             "小地图朝向算法": "legacy",
         }
         self.config_description = {
+            GAME_LANGUAGE_KEY: "选择游戏客户端语言。繁体中文时，OCR 结果会先转成简体再匹配界面与地名，无需改动其他设置；命令行 --game-locale 优先于此处。",
             "3D地形防触底抬升": "巡航期间根据 3D 地形高度预判贴地时自动边飞边抬升；默认关闭，避免经过山洞或贴地低空航段时被误抬升。",
             "截图后端": "默认自动（WGC 优先，Win10 等环境不支持时自动回退 PrintWindow 实时截图）；也可手动指定 WGC 或兼容模式。停止后修改，下次运行生效。",
             "巡航测试按键时长(秒)": '固定镜头模式单次按键时长上限，范围0.05～2秒；镜头连续飞行不使用此项。',
@@ -505,6 +514,8 @@ class SpecialKiboScanTask(BaseGameTask):
             "小地图朝向算法": '选择现有朝向识别、实验识别或仅记录差异的影子对照。',
         }
         self.config_type = {
+            GAME_LANGUAGE_KEY: {"type": "drop_down", "options": list(GAME_LANGUAGE_OPTIONS),
+                                "option_labels": dict(GAME_LANGUAGE_LABELS)},
             "截图后端": {"type": "drop_down", "options": ["auto", "wgc", "bitblt"],
                          "option_labels": {"auto": "自动（WGC 优先，异常自动回退）", "wgc": "WGC（强制）", "bitblt": "兼容模式（PrintWindow）"}},
             "运行模式": {"type": "drop_down", "options": ["全地图巡航", "录制模式"]},
@@ -622,11 +633,22 @@ class SpecialKiboScanTask(BaseGameTask):
         """用户数据与打包资源分离；兼容旧版未注入目录的调用和离线替身。"""
         return Path(getattr(self, 'data_root', PROJECT_ROOT))
 
+    def load_config(self):
+        super().load_config()
+        self._apply_game_locale()
+
+    def _apply_game_locale(self):
+        """把界面选择写入 OCR 规范化；环境变量由 ocr_text 内部优先。"""
+        from src.core.ocr_text import set_game_locale
+        set_game_locale(self.config.get(GAME_LANGUAGE_KEY, GAME_LANGUAGE_DEFAULT))
+
     #: 巡航TP链必须可用的语言条目；缺失会让OCR匹配退化为"区域有字即命中"。
     REQUIRED_LANG_KEYS = ('teleport_button', 'custom_marker_panel')
 
     def validate_detection_assets(self):
+        from src.core.ocr_text import require_game_locale_assets
         from src.image.detection_assets import require_detection_assets
+        require_game_locale_assets()
         missing = []
         for key in self.REQUIRED_LANG_KEYS:
             if getattr(self.lang.patrol, key, None) is None:
@@ -1135,6 +1157,7 @@ class SpecialKiboScanTask(BaseGameTask):
         self._recorded_follow_window = None
         self._clear_patrol_live_plan()
         self.info.pop('跟飞前台交接', None)
+        self._apply_game_locale()
         try:
             self._reset_run()
             mode = self.config.get("运行模式", "全地图巡航")
