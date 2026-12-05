@@ -347,6 +347,136 @@ export const api = {
     if (!res.ok) throw new ApiError(res.status, '下载导出包失败')
     return res.blob()
   },
+
+  // ── AI 助手（左侧独立对话框 · 多轮受控 Agent + 历史会话持久化）──
+  aiConfig: () =>
+    request<{ ok: true; readonly: boolean; config: AiConfig }>('/api/ai/config', { cache: 'no-store' }),
+  saveAiConfig: (patch: Partial<AiConfig> & { api_key?: string; clear_api_key?: boolean }) =>
+    post<{ ok: true; readonly: boolean; config: AiConfig }>('/api/ai/config', patch),
+  aiModels: () =>
+    request<{ ok: boolean; models: string[]; error?: string }>('/api/ai/models', { cache: 'no-store' }),
+  aiChats: () =>
+    request<{ ok: true; chats: AiChatSummary[] }>('/api/ai/chats', { cache: 'no-store' }),
+  aiNewChat: () =>
+    post<{ ok: true; chat: AiChatState; chats: AiChatSummary[] }>('/api/ai/chats/new'),
+  aiDeleteChat: (chatId: string) =>
+    request<{ ok: true; chat: AiChatState; chats: AiChatSummary[] }>(`/api/ai/chats/${encodeURIComponent(chatId)}`, { method: 'DELETE' }),
+  aiChat: (chatId = 'latest') =>
+    request<{ ok: true; chat: AiChatState }>(`/api/ai/chat?chat_id=${encodeURIComponent(chatId)}`, { cache: 'no-store' }),
+  aiSend: (body: { message: string; chat_id?: string; map_id?: string; route_id?: string; model?: string; reasoning_effort?: AiReasoningEffort }) =>
+    post<{ ok: true; chat: AiChatState }>('/api/ai/chat/send', body),
+  aiCancel: (chatId = 'default') =>
+    post<{ ok: true; chat: AiChatState }>('/api/ai/chat/cancel', { chat_id: chatId }),
+  aiReset: (chatId = 'default') =>
+    post<{ ok: true; chat: AiChatState }>('/api/ai/chat/reset', { chat_id: chatId }),
+
+  // ── 巡航定时调度（工作台与 AI 助手共用）──
+  schedules: () =>
+    request<{ ok: true; readonly: boolean; now: string; schedules: PatrolSchedule[] }>('/api/schedules', { cache: 'no-store' }),
+  createSchedule: (body: PatrolScheduleCreate) =>
+    post<{ ok: true; schedule: PatrolSchedule; schedules: PatrolSchedule[] }>('/api/schedules', body),
+  updateSchedule: (id: string, patch: Partial<PatrolScheduleCreate> & { enabled?: boolean }) =>
+    request<{ ok: true; schedule: PatrolSchedule; schedules: PatrolSchedule[] }>(`/api/schedules/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deleteSchedule: (id: string) =>
+    request<{ ok: true; schedules: PatrolSchedule[] }>(`/api/schedules/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  runScheduleNow: (id: string) =>
+    post<{ ok: boolean; result: { ok: boolean; status: string; message: string }; schedule: PatrolSchedule; schedules: PatrolSchedule[] }>(
+      `/api/schedules/${encodeURIComponent(id)}/run-now`,
+      {},
+    ),
+}
+
+export type ScheduleKind = 'daily' | 'once' | 'interval'
+export type SchedulePlanMode = 'explicit' | 'current'
+
+export interface PatrolSchedulePlanEntry {
+  map_id: 'sprout_valley' | 'felis'
+  route_ids?: string[]
+}
+
+export interface PatrolScheduleCreate {
+  name?: string
+  enabled?: boolean
+  kind: ScheduleKind
+  time_of_day?: string
+  run_at?: string
+  delay_minutes?: number
+  interval_minutes?: number
+  plan_mode?: SchedulePlanMode
+  plan?: PatrolSchedulePlanEntry[]
+}
+
+export interface PatrolSchedule {
+  id: string
+  name: string
+  enabled: boolean
+  kind: ScheduleKind
+  time_of_day?: string | null
+  interval_minutes?: number | null
+  run_at?: string | null
+  plan_mode: SchedulePlanMode
+  plan: PatrolSchedulePlanEntry[]
+  trigger_label: string
+  plan_label: string
+  next_run_at?: string | null
+  next_run_ts?: number | null
+  last_run_at?: string | null
+  last_status?: string | null
+  last_message?: string
+  created_at?: string | null
+}
+
+export type AiApiFormat = 'openai_chat' | 'openai_responses' | 'anthropic' | 'gemini'
+export type AiReasoningEffort = 'default' | 'none' | 'low' | 'medium' | 'high' | 'xhigh'
+
+export interface AiChatSummary {
+  chat_id: string
+  title: string
+  updated_at: string
+  message_count: number
+  status: 'idle' | 'running' | 'error'
+}
+
+export interface AiConfig {
+  api_format: AiApiFormat
+  base_url: string
+  model: string
+  reasoning_effort: AiReasoningEffort
+  has_api_key: boolean
+  api_key_masked: string
+  custom_prompt: string
+}
+
+export interface AiToolStep {
+  name: string
+  label: string
+  ok: boolean
+}
+
+export interface AiMessage {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  tools?: AiToolStep[]
+  at: string
+  pending?: boolean
+}
+
+export interface AiChatState {
+  chat_id: string
+  title: string
+  created_at: string
+  updated_at: string
+  status: 'idle' | 'running' | 'error'
+  error: string
+  current_action: string
+  routes_mutated_maps: string[]
+  usage: { prompt_tokens: number; completion_tokens: number; total_tokens: number }
+  compaction_count?: number
+  messages: AiMessage[]
 }
 
 export function wsUrl() {

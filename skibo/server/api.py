@@ -2461,3 +2461,35 @@ class Api:
         except Exception as exc:
             return {'ok': False, 'error': f'已启动新实例，但关闭当前软件失败：{exc}。请手动退出。'}
         return {'ok': True, 'restarting': True, 'message': '已启动新实例，正在关闭当前软件。'}
+
+    # ── AI 路线医生（惰性初始化，完全隔离于核心巡航链路） ───────────
+
+    def route_doctor(self):
+        with self._lock:
+            svc = getattr(self, '_route_doctor_service', None)
+            if svc is None:
+                from skibo.desktop import resource_root
+                from skibo.route_doctor_agent import RouteDoctorService
+                svc = RouteDoctorService(
+                    api=self,
+                    data_root=self.root,
+                    resource_root=resource_root(),
+                    readonly=self.readonly,
+                )
+                self._route_doctor_service = svc
+            return svc
+
+    def patrol_scheduler(self):
+        with self._lock:
+            sched = getattr(self, '_patrol_scheduler_service', None)
+            if sched is None:
+                from skibo.patrol_scheduler import PatrolSchedulerService
+                sched = PatrolSchedulerService(
+                    api=self,
+                    data_root=self.root,
+                    readonly=self.readonly,
+                )
+                if not self.readonly and self.runtime is not None:
+                    sched.start()
+                self._patrol_scheduler_service = sched
+            return sched

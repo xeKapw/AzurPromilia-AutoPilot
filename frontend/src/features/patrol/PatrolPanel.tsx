@@ -43,6 +43,7 @@ import { LastResult } from './LastResult'
 import { MissingResourcesNotice } from '@/features/setup/MissingResourcesNotice'
 import { GateSummary, ModeSection, type ModeConversion } from './Preflight'
 import { ROUTE_KEY, RouteList } from './RouteList'
+import { PatrolScheduleCard } from './PatrolScheduleCard'
 
 /* 巡航页任务面板（DESIGN.md §5.1）。
  * 自上而下就是一次巡航的流程：检查环境 → 选方式 → 选航线 → 开始；
@@ -145,6 +146,7 @@ export function PatrolPanel() {
             <ModeSection locked={locked} conversion={conversion} onConversionChange={setConversion} />
             <RouteList locked={locked || conversion?.converting === true} />
             <PatrolMapDropdown locked={locked || readonly} />
+            <PatrolScheduleCard readonly={readonly} />
             <label className="mt-3 flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-border/60 bg-muted/25 px-3 py-2.5 text-xs transition-colors hover:bg-muted/45">
               <span>
                 <span className="block font-medium text-foreground">游戏内巡航 HUD</span>

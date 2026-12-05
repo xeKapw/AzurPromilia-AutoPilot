@@ -278,9 +278,23 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
     async def lifespan(_app: FastAPI):
         api.warmup_async()
         hub.start(asyncio.get_running_loop())
+        if api.runtime is not None and not api.readonly:
+            api.patrol_scheduler()
         try:
             yield
         finally:
+            sched = getattr(api, '_patrol_scheduler_service', None)
+            if sched is not None:
+                try:
+                    sched.stop()
+                except Exception:
+                    pass
+            rd = getattr(api, '_route_doctor_service', None)
+            if rd is not None:
+                try:
+                    rd.shutdown()
+                except Exception:
+                    pass
             api.special_kibo_alarm.close()
             api.close_recording()
             api.close_manual_observation()
@@ -305,11 +319,14 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
         read_path = request.url.path.rstrip('/')
         protected_read = (read_path.startswith('/api/map-icons/')
                           or read_path.startswith('/api/runs/export/')
+                          or read_path.startswith('/api/ai/')
+                          or read_path in ('/api/schedules', '/api/settings/all', '/api/daily-summary')
                           or read_path in ('/api/environment', '/api/perception/models', '/api/setup/resources',
                                            '/api/recording', '/api/manual-observation', '/api/special-kibo-alarm',
                                            '/api/updates/check', '/api/updates/download/status')
                           or (read_path.startswith('/api/maps/') and
-                              (read_path.endswith(('/trial-discoveries', '/observations')) or '/discovery-images/' in read_path)))
+                              (read_path.endswith(('/trial-discoveries', '/observations', '/diagnose'))
+                               or '/discovery-images/' in read_path)))
         if (protected_read or request.method not in ('GET', 'HEAD', 'OPTIONS')) and not token_ok(request.headers.get(TOKEN_HEADER)):
             return JSONResponse({'ok': False, 'error': 'missing or invalid token'}, 401)
         return await call_next(request)
@@ -876,6 +893,230 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
     @app.delete('/api/gathering/records')
     def clear_gathering():
         return _ok(api.clear_gathering_records())
+
+    # ── AI 助手（左侧独立对话框 · 纯 Python 受控 Agent，零侵入飞行核心）──
+
+    @app.get('/api/ai/config')
+    def ai_config():
+        return JSONResponse({'ok': True, 'readonly': api.readonly, 'config': api.route_doctor().config_store.public_dict()},
+                            headers={'Cache-Control': 'no-store'})
+
+    @app.post('/api/ai/config')
+    def save_ai_config(patch: dict):
+        try:
+            cfg = api.route_doctor().config_store.save(patch if isinstance(patch, dict) else {})
+            return JSONResponse({'ok': True, 'readonly': api.readonly, 'config': cfg}, headers={'Cache-Control': 'no-store'})
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.get('/api/ai/models')
+    def ai_models():
+        try:
+            models = api.route_doctor().list_available_models()
+            return JSONResponse(jsonable({'ok': True, 'models': models}), headers={'Cache-Control': 'no-store'})
+        except Exception as exc:
+            return JSONResponse(jsonable({'ok': False, 'models': [], 'error': str(exc)}), headers={'Cache-Control': 'no-store'})
+
+    @app.get('/api/ai/chats')
+    def ai_chats_list():
+        return JSONResponse(jsonable({'ok': True, 'chats': api.route_doctor().list_chats()}),
+                            headers={'Cache-Control': 'no-store'})
+
+    @app.post('/api/ai/chats/new')
+    def ai_chats_new():
+        svc = api.route_doctor()
+        chat = svc.create_chat()
+        return JSONResponse(jsonable({'ok': True, 'chat': chat, 'chats': svc.list_chats()}),
+                            headers={'Cache-Control': 'no-store'})
+
+    @app.delete('/api/ai/chats/{chat_id}')
+    def ai_chats_delete(chat_id: str):
+        svc = api.route_doctor()
+        chat = svc.delete_chat(chat_id)
+        return JSONResponse(jsonable({'ok': True, 'chat': chat, 'chats': svc.list_chats()}),
+                            headers={'Cache-Control': 'no-store'})
+
+    @app.get('/api/ai/chat')
+    def ai_chat_state(chat_id: str = 'latest'):
+        try:
+            return JSONResponse(jsonable({'ok': True, 'chat': api.route_doctor().get_chat(chat_id)}),
+                                headers={'Cache-Control': 'no-store'})
+        except KeyError as exc:
+            raise HTTPException(404, '对话不存在。') from exc
+
+    @app.post('/api/ai/chat/send')
+    def ai_chat_send(body: dict):
+        payload = body if isinstance(body, dict) else {}
+        svc = api.route_doctor()
+        if svc.on_routes_changed is None:
+            svc.on_routes_changed = lambda mid: hub.publish({'type': 'routes_changed', 'map_id': mid})
+        try:
+            chat = svc.send_message(
+                str(payload.get('message') or ''),
+                chat_id=str(payload.get('chat_id') or 'default'),
+                context_map_id=str(payload.get('map_id') or ''),
+                context_route_id=str(payload.get('route_id') or ''),
+                model_override=str(payload.get('model') or ''),
+                reasoning_effort_override=str(payload.get('reasoning_effort') or ''),
+            )
+            return JSONResponse(jsonable({'ok': True, 'chat': chat}), headers={'Cache-Control': 'no-store'})
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.post('/api/ai/chat/cancel')
+    def ai_chat_cancel(body: dict | None = None):
+        cid = str((body or {}).get('chat_id') or 'default')
+        try:
+            return JSONResponse(jsonable({'ok': True, 'chat': api.route_doctor().cancel_chat(cid)}),
+                                headers={'Cache-Control': 'no-store'})
+        except KeyError as exc:
+            raise HTTPException(404, '对话不存在。') from exc
+
+    @app.post('/api/ai/chat/reset')
+    def ai_chat_reset(body: dict | None = None):
+        cid = str((body or {}).get('chat_id') or 'default')
+        return JSONResponse(jsonable({'ok': True, 'chat': api.route_doctor().reset_chat(cid)}),
+                            headers={'Cache-Control': 'no-store'})
+
+    @app.post('/api/ai/chat/compact')
+    def ai_chat_compact(body: dict | None = None):
+        cid = str((body or {}).get('chat_id') or 'default')
+        try:
+            return JSONResponse(jsonable(api.route_doctor().compact_chat_now(cid)),
+                                headers={'Cache-Control': 'no-store'})
+        except KeyError as exc:
+            raise HTTPException(404, '对话不存在。') from exc
+        except RuntimeError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.get('/api/maps/{mid}/routes/{rid}/diagnose')
+    def route_doctor_diagnose(mid: str, rid: str, include_logs: bool = True):
+        try:
+            diag = api.route_doctor().diagnose(mid, rid, include_logs=include_logs)
+            return JSONResponse(jsonable({'ok': True, 'diagnosis': diag}), headers={'Cache-Control': 'no-store'})
+        except KeyError as exc:
+            raise HTTPException(404, f'找不到地图或航线：{exc}') from exc
+
+    @app.post('/api/maps/{mid}/routes/{rid}/doctor/rollback')
+    def route_doctor_rollback(mid: str, rid: str, body: dict | None = None):
+        backup_id = str((body or {}).get('backup_id') or '').strip() or None
+        try:
+            res = api.route_doctor().rollback(mid, rid, backup_id)
+            hub.publish({'type': 'routes_changed', 'map_id': mid})
+            return JSONResponse(jsonable(res), headers={'Cache-Control': 'no-store'})
+        except FileNotFoundError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.get('/api/ai/tools')
+    def ai_tools_manifest():
+        """开放给外部 Agent（如 Claude Code / Codex / Cursor / MCP 封装）的工具清单与参数 Schema。"""
+        svc = api.route_doctor()
+        return JSONResponse(
+            jsonable({'ok': True, 'readonly': api.readonly, 'tools': svc.list_tools()}),
+            headers={'Cache-Control': 'no-store'},
+        )
+
+    @app.post('/api/ai/tools/{tool_name}')
+    def ai_tools_invoke(tool_name: str, body: dict | None = None):
+        """开放给外部 Agent 直接调用内置受控工具（复用同一白名单、护栏与实时前端刷新通知）。"""
+        svc = api.route_doctor()
+        if svc.on_routes_changed is None:
+            svc.on_routes_changed = lambda mid: hub.publish({'type': 'routes_changed', 'map_id': mid})
+        args = body if isinstance(body, dict) else {}
+        try:
+            res = svc.execute_tool(tool_name, args)
+        except KeyError as exc:
+            raise HTTPException(404, f'找不到目标资源：{exc}') from exc
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+        status = 200 if res.get('ok', True) is not False else 400
+        return JSONResponse(jsonable(res), status_code=status, headers={'Cache-Control': 'no-store'})
+
+    @app.get('/api/settings/all')
+    def settings_all_read(category: str | None = None, keyword: str | None = None):
+        """统一读取 APAP 全量配置（任务参数/速度/日志开关/外观/常驻偏好/报警/探索度/采集）。"""
+        res = api.route_doctor().execute_tool('inspect_settings', {'category': category, 'keyword': keyword})
+        return JSONResponse(jsonable(res), headers={'Cache-Control': 'no-store'})
+
+    @app.post('/api/settings/all')
+    def settings_all_write(body: dict):
+        """统一修改 APAP 任意配置（支持单项 key+value、reset=true 恢复默认或 updates 批量修改）。"""
+        res = api.route_doctor().execute_tool('update_setting', body if isinstance(body, dict) else {})
+        status = 200 if res.get('ok') else 400
+        return JSONResponse(jsonable(res), status_code=status, headers={'Cache-Control': 'no-store'})
+
+    @app.get('/api/daily-summary')
+    def daily_summary_read(map_id: str | None = None):
+        """统一读取每日巡航战报、特殊奇波/奇波蛋发现与采集统计。"""
+        res = api.route_doctor().execute_tool('get_daily_summary', {'map_id': map_id} if map_id else {})
+        return JSONResponse(jsonable(res), headers={'Cache-Control': 'no-store'})
+
+    # ── 定时巡航调度（巡航工作台与 AI 助手共用，随 lifespan 启停）────
+
+    @app.get('/api/schedules')
+    def schedules_list():
+        from datetime import datetime
+        return JSONResponse(
+            jsonable({
+                'ok': True,
+                'readonly': api.readonly,
+                'now': datetime.now().astimezone().strftime('%Y-%m-%d %H:%M:%S'),
+                'schedules': api.patrol_scheduler().list_schedules(),
+            }),
+            headers={'Cache-Control': 'no-store'},
+        )
+
+    @app.post('/api/schedules')
+    def schedules_create(body: dict):
+        try:
+            item = api.patrol_scheduler().create_schedule(body if isinstance(body, dict) else {})
+            return JSONResponse(
+                jsonable({'ok': True, 'schedule': item, 'schedules': api.patrol_scheduler().list_schedules()}),
+                headers={'Cache-Control': 'no-store'},
+            )
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.patch('/api/schedules/{schedule_id}')
+    def schedules_update(schedule_id: str, body: dict):
+        try:
+            item = api.patrol_scheduler().update_schedule(schedule_id, body if isinstance(body, dict) else {})
+            return JSONResponse(
+                jsonable({'ok': True, 'schedule': item, 'schedules': api.patrol_scheduler().list_schedules()}),
+                headers={'Cache-Control': 'no-store'},
+            )
+        except KeyError as exc:
+            raise HTTPException(404, '定时任务不存在。') from exc
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.delete('/api/schedules/{schedule_id}')
+    def schedules_delete(schedule_id: str):
+        try:
+            api.patrol_scheduler().delete_schedule(schedule_id)
+            return JSONResponse(
+                jsonable({'ok': True, 'schedules': api.patrol_scheduler().list_schedules()}),
+                headers={'Cache-Control': 'no-store'},
+            )
+        except KeyError as exc:
+            raise HTTPException(404, '定时任务不存在。') from exc
+        except RuntimeError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.post('/api/schedules/{schedule_id}/run-now')
+    def schedules_run_now(schedule_id: str):
+        try:
+            res = api.patrol_scheduler().run_now(schedule_id)
+            return JSONResponse(
+                jsonable({**res, 'schedules': api.patrol_scheduler().list_schedules()}),
+                headers={'Cache-Control': 'no-store'},
+            )
+        except KeyError as exc:
+            raise HTTPException(404, '定时任务不存在。') from exc
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(400, str(exc)) from exc
 
     # ── 实时推送 ────────────────────────────────────────────
 

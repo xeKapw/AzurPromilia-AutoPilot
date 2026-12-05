@@ -23,6 +23,7 @@ import { MAP_PAGES, type Page, useUi } from '@/stores/ui'
 const MapView = lazy(() => import('@/features/map/MapView').then((module) => ({ default: module.MapView })))
 const Terrain3DPage = lazy(() => import('@/features/terrain/Terrain3DPage').then((module) => ({ default: module.Terrain3DPage })))
 const RouteHubPage = lazy(() => import('@/features/routes/RouteHubPage').then((module) => ({ default: module.RouteHubPage })))
+const AiAssistantPage = lazy(() => import('@/features/ai/AiAssistantPage').then((module) => ({ default: module.AiAssistantPage })))
 const SettingsPage = lazy(() => import('@/features/settings/SettingsPage').then((module) => ({ default: module.SettingsPage })))
 const AppearancePage = lazy(() => import('@/features/settings/AppearancePage').then((module) => ({ default: module.AppearancePage })))
 
@@ -117,11 +118,11 @@ export default function App() {
               {(page === 'routes' || page === 'patrol') && <CoordinatesPreference />}
             </div>
           </aside>
-          {(page === 'settings' || page === 'appearance' || page === 'terrain3d' || page === 'routehub') && (
+          {(page === 'settings' || page === 'appearance' || page === 'terrain3d' || page === 'routehub' || page === 'ai') && (
             <div className="absolute inset-0 z-[600] bg-background">
               <DeferredPageBoundary key={page}>
                 <Suspense fallback={<div role="status" className="grid h-full place-items-center text-sm text-muted-foreground">加载页面…</div>}>
-                  {page === 'appearance' ? <AppearancePage /> : page === 'terrain3d' ? <Terrain3DPage /> : page === 'routehub' ? <RouteHubPage /> : <SettingsPage />}
+                  {page === 'appearance' ? <AppearancePage /> : page === 'terrain3d' ? <Terrain3DPage /> : page === 'routehub' ? <RouteHubPage /> : page === 'ai' ? <AiAssistantPage /> : <SettingsPage />}
                 </Suspense>
               </DeferredPageBoundary>
             </div>

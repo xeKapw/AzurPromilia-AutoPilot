@@ -265,19 +265,21 @@ class NativeInteraction:
         """
         if hwnd != self.hwnd or not allowed() or win32gui.GetForegroundWindow() != hwnd:
             return None
-        left, top, right, bottom = win32gui.GetClientRect(hwnd)
-        try:
-            height, width = frame_shape[:2]
-        except Exception:
-            return None
-        if (right - left, bottom - top) != (width, height):
-            return None
+        from src.interaction.mouse import physical_dpi_context
+        with physical_dpi_context():
+            left, top, right, bottom = win32gui.GetClientRect(hwnd)
+            try:
+                height, width = frame_shape[:2]
+            except Exception:
+                return None
+            if (right - left, bottom - top) != (width, height):
+                return None
 
-        original = win32api.GetCursorPos()
-        parked = win32gui.ClientToScreen(hwnd, (40, height // 2))
-        if not allowed() or win32gui.GetForegroundWindow() != hwnd:
-            return None
-        win32api.SetCursorPos(parked)
-        if win32api.GetCursorPos() != parked:
-            return None
-        return original, parked
+            original = win32api.GetCursorPos()
+            parked = win32gui.ClientToScreen(hwnd, (40, height // 2))
+            if not allowed() or win32gui.GetForegroundWindow() != hwnd:
+                return None
+            win32api.SetCursorPos(parked)
+            if win32api.GetCursorPos() != parked:
+                return None
+            return original, parked

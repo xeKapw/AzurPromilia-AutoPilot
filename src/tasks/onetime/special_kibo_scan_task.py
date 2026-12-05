@@ -1149,9 +1149,9 @@ class SpecialKiboScanTask(BaseGameTask):
             is_single_override = (
                 getattr(self, '_patrol_recovery_launch', None) is not None
                 or getattr(self, '_recorded_follow_once', None) is not None
-                or self.config.get("扫描方式") != "航线巡航"
+                or self.config.get("扫描方式", "航点位巡航") not in ("航点位巡航", "航线巡航")
             )
-            map_queue: list[tuple[str, list[str]]] = []
+            map_queue: list[tuple[str | None, str, list[str]]] = []
             if not is_single_override and isinstance(multi_raw, dict):
                 cur_map_name = str(self.config.get("地图") or "")
                 cur_routes = list(self.config.get("巡航航线") or [])
@@ -1161,19 +1161,21 @@ class SpecialKiboScanTask(BaseGameTask):
                         cur_mid = k if k in ("sprout_valley", "felis") else ("felis" if "弗利斯" in v else "sprout_valley")
                         break
                 if cur_routes:
-                    map_queue.append((cur_map_name, cur_routes))
+                    map_queue.append((cur_mid, cur_map_name, cur_routes))
                 for mid, rids in multi_raw.items():
                     if not isinstance(rids, list) or not rids:
                         continue
                     target_name = MAP_NAME_TO_ADVENTURE_MAP.get(mid, mid)
                     if mid == cur_mid or target_name == cur_map_name:
                         continue
-                    map_queue.append((target_name, [str(r) for r in rids if isinstance(r, str) and r]))
+                    map_queue.append((mid, target_name, [str(r) for r in rids if isinstance(r, str) and r]))
             if len(map_queue) >= 2:
                 orig_map = self.config.get("地图")
                 orig_routes = list(self.config.get("巡航航线") or [])
+                orig_mask = self.config.get("小地图图标遮挡掩膜", False)
+                exp_prefs = self.config.get("_地图探索偏好")
                 try:
-                    for idx, (target_map, rids) in enumerate(map_queue):
+                    for idx, (target_mid, target_map, rids) in enumerate(map_queue):
                         if self.exit_event.is_set() or not getattr(self, 'enabled', True):
                             break
                         if idx > 0:
@@ -1181,10 +1183,16 @@ class SpecialKiboScanTask(BaseGameTask):
                             self._reset_run()
                         self.config["地图"] = target_map
                         self.config["巡航航线"] = list(rids)
+                        pref = exp_prefs.get(target_mid) if isinstance(exp_prefs, dict) and target_mid in exp_prefs else None
+                        if isinstance(pref, dict) and isinstance(pref.get("mask"), bool):
+                            self.config["小地图图标遮挡掩膜"] = pref["mask"]
+                        elif idx > 0:
+                            self.config["小地图图标遮挡掩膜"] = False
                         self._run_short_patrol(full_map=True)
                 finally:
                     self.config["地图"] = orig_map
                     self.config["巡航航线"] = orig_routes
+                    self.config["小地图图标遮挡掩膜"] = orig_mask
             else:
                 self._run_short_patrol(full_map=True)
         except NavigationError as exc:
@@ -3893,15 +3901,18 @@ class SpecialKiboScanTask(BaseGameTask):
             return
         import win32api
         import win32con
+        from src.interaction.mouse import physical_dpi_context
         if wheel:
-            win32api.SetCursorPos(win32gui.ClientToScreen(hwnd, (x, y)))
+            with physical_dpi_context():
+                win32api.SetCursorPos(win32gui.ClientToScreen(hwnd, (x, y)))
             if not game_input_allowed(self):
                 raise NavigationError("滚轮缩放前大地图失去前台")
             win32api.mouse_event(win32con.MOUSEEVENTF_WHEEL, 0, 0, -120, 0)
         else:
             # 真实物理点击：移至目标 -> 悬停 40ms (触发 UI hover) -> 复查输入授权 -> 最终定位后按下前再复查 -> 保持 80ms -> 抬起
-            screen_x, screen_y = win32gui.ClientToScreen(hwnd, (x, y))
-            win32api.SetCursorPos((screen_x, screen_y))
+            with physical_dpi_context():
+                screen_x, screen_y = win32gui.ClientToScreen(hwnd, (x, y))
+                win32api.SetCursorPos((screen_x, screen_y))
             time.sleep(.04)
             if not game_input_allowed(self):
                 raise NavigationError("点击前大地图失去前台")
@@ -4007,7 +4018,9 @@ class SpecialKiboScanTask(BaseGameTask):
                     if not background.mouse_move(nx, ny):
                         raise NavigationError('后台地图拖动消息未提交')
                 else:
-                    win32api.SetCursorPos(win32gui.ClientToScreen(hwnd, point))
+                    from src.interaction.mouse import physical_dpi_context
+                    with physical_dpi_context():
+                        win32api.SetCursorPos(win32gui.ClientToScreen(hwnd, point))
                 time.sleep(.03)
         finally:
             if background is not None:
@@ -8725,7 +8738,8 @@ class SpecialKiboScanTask(BaseGameTask):
                 release_confirmed=True,
             )
         if not tp_occurred:
-            self.log_info('平滑升降中断后的恢复传送未抓到纯黑加载帧，但实测视觉落点已核验，继续执行下一条航线')
+            import logging
+            logging.getLogger(__name__).info('平滑升降中断后的恢复传送未抓到纯黑加载帧，但实测视觉落点已核验，继续执行下一条航线')
 
     def _route_attempt_has_dispatched_or_unknown_actions(self, report, altitude_offset, independent_offset):
         if getattr(self, '_patrol_action_unknown', None):

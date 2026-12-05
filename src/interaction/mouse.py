@@ -87,19 +87,45 @@ def send_relative_mouse_batch(values, permission) -> int:
     return int(send_input(count, inputs, input_size))
 
 
+_DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = ctypes.c_void_p(-4)
+
+
+@contextmanager
+def physical_dpi_context():
+    """临时切换当前线程到 Per-Monitor V2，避免跨 DPI/远程缩放下 ClientToScreen/SetCursorPos 坐标偏移。"""
+    setter = None
+    previous = None
+    try:
+        setter = user32["SetThreadDpiAwarenessContext"]
+        setter.argtypes = [ctypes.c_void_p]
+        setter.restype = ctypes.c_void_p
+        previous = setter(_DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+    except Exception:
+        previous = None
+    try:
+        yield
+    finally:
+        if previous and setter is not None:
+            try:
+                setter(previous)
+            except Exception:
+                pass
+
+
 @contextmanager
 def _cursor_position(hwnd, x, y):
     """临时借用光标；定位、等待或回调抛错时均归还原位置。"""
-    saved = ctypes.wintypes.POINT()
-    if not user32.GetCursorPos(ctypes.byref(saved)):
-        raise OSError("无法读取光标位置")
-    original = saved.x, saved.y
-    try:
-        point = win32gui.ClientToScreen(hwnd, (x, y))
-        user32.SetCursorPos(*point)
-        yield
-    finally:
-        user32.SetCursorPos(*original)
+    with physical_dpi_context():
+        saved = ctypes.wintypes.POINT()
+        if not user32.GetCursorPos(ctypes.byref(saved)):
+            raise OSError("无法读取光标位置")
+        original = saved.x, saved.y
+        try:
+            point = win32gui.ClientToScreen(hwnd, (x, y))
+            user32.SetCursorPos(*point)
+            yield
+        finally:
+            user32.SetCursorPos(*original)
 
 
 def run_at_window_pos(hwnd, func, x, y, sleep_time=0.5, *args, **kwargs):
@@ -116,34 +142,36 @@ def smooth_drag(hwnd, start, end, duration=0.12):
     位置取决于单调时钟的实际进度，使用平滑起止插值。迟到帧跳过，
     不补发过时采样；最终提交精确终点，等待不叠加系统调用耗时。
     """
-    origin = win32gui.ClientToScreen(hwnd, start)
-    target = win32gui.ClientToScreen(hwnd, end)
-    started = time.monotonic()
-    user32.SetCursorPos(*origin)
-    if duration > 0:
-        frames = max(1, math.ceil(duration * 60))
-        for frame in range(1, frames):
-            remaining = started + duration * frame / frames - time.monotonic()
-            if remaining <= 0:
-                continue
-            time.sleep(remaining)
-            progress = min(1.0, max(0.0, (time.monotonic() - started) / duration))
-            if progress >= 1:
-                break
-            weight = progress * progress * (3 - 2 * progress)
-            user32.SetCursorPos(
-                round(origin[0] + (target[0] - origin[0]) * weight),
-                round(origin[1] + (target[1] - origin[1]) * weight),
-            )
-        remaining = started + duration - time.monotonic()
-        if remaining > 0:
-            time.sleep(remaining)
-    user32.SetCursorPos(*target)
+    with physical_dpi_context():
+        origin = win32gui.ClientToScreen(hwnd, start)
+        target = win32gui.ClientToScreen(hwnd, end)
+        started = time.monotonic()
+        user32.SetCursorPos(*origin)
+        if duration > 0:
+            frames = max(1, math.ceil(duration * 60))
+            for frame in range(1, frames):
+                remaining = started + duration * frame / frames - time.monotonic()
+                if remaining <= 0:
+                    continue
+                time.sleep(remaining)
+                progress = min(1.0, max(0.0, (time.monotonic() - started) / duration))
+                if progress >= 1:
+                    break
+                weight = progress * progress * (3 - 2 * progress)
+                user32.SetCursorPos(
+                    round(origin[0] + (target[0] - origin[0]) * weight),
+                    round(origin[1] + (target[1] - origin[1]) * weight),
+                )
+            remaining = started + duration - time.monotonic()
+            if remaining > 0:
+                time.sleep(remaining)
+        user32.SetCursorPos(*target)
 
 
 def click_down(hwnd, x, y, key="left", *, before_down=None):
     """移到客户区目标并按下左键或右键；若提供 before_down，则在最终定位后、按下前复查授权。"""
-    user32.SetCursorPos(*win32gui.ClientToScreen(hwnd, (x, y)))
+    with physical_dpi_context():
+        user32.SetCursorPos(*win32gui.ClientToScreen(hwnd, (x, y)))
     if before_down is not None and not before_down():
         return False
     flags = _BUTTON_FLAGS.get(key)
