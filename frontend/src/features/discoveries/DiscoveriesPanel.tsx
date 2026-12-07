@@ -458,6 +458,7 @@ export function DiscoveriesPanel() {
     if (reviewLocked) return
     try {
       await setReview.mutateAsync({ key, status })
+      if (status !== 'active' && selected === key) setSelected(null)
       setMessage(status === 'captured' ? '已标记为已捕获并归档。' : status === 'false_positive' ? '已标记为误报并归档。' : '已取消归档，恢复到发现列表。')
     } catch {
       /* 错误由 mutation 提示 */
@@ -607,7 +608,10 @@ export function DiscoveriesPanel() {
             <button
               key={key}
               type="button"
-              onClick={() => setKindFilter(key)}
+              onClick={() => {
+                if (selected) setSelected(null)
+                setKindFilter(key)
+              }}
               className={cn(
                 'flex-1 rounded-lg py-1 text-center text-[11px] font-medium transition-all outline-none focus-visible:ring-[3px] focus-visible:ring-ring',
                 kindFilter === key ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground',
