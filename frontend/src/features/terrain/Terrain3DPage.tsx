@@ -8,6 +8,8 @@ import { useConfigItem, useEggs, useGeometry, useMaps, useOfficialPoints, useRep
 import { useRouteDraft } from '@/stores/routeDraft'
 import { useUi } from '@/stores/ui'
 import type { Discovery, ElevationField, Route, TrajectoryPoint } from '@/lib/types'
+import { bearingNorthCwToWorldDeg, getBearingTrackPose, resolveDiscoveryDisplay } from '@/lib/discovery-utils'
+import { cycleStart, isFresh } from '@/features/map/data'
 import {
   buildRouteElevationProfile,
   decodeTerrainHeightmap,
@@ -186,6 +188,7 @@ function createProgram(gl: WebGLRenderingContext, vsSrc: string, fsSrc: string):
   return p
 }
 
+
 function Terrain3DView({
   mesh,
   textureImg,
@@ -244,6 +247,7 @@ function Terrain3DView({
     egg: null,
   })
   const camRef = useRef({ yaw: -0.68, pitch: 0.62, dist: 2.05, panX: 0, panZ: 0 })
+
   const stateRef = useRef({
     samples, actualTrack, markers, diagnostics, scanRadiusM,
     showCorridor, showGroundSlice, showActualTrack, showActualCoverage,
@@ -328,7 +332,9 @@ function Terrain3DView({
          vec3 n = normalize(vNorm);
          vec3 light = normalize(vec3(0.45, 0.82, 0.35));
          float diff = 0.42 + 0.58 * max(dot(n, light), 0.0);
-         vec3 baseCol = uHasTex > 0.5 ? texture2D(uTex, vUv).rgb : vTint;
+         vec3 texCol = uHasTex > 0.5 ? texture2D(uTex, vUv).rgb : vTint;
+         float topMask = smoothstep(0.18, 0.48, n.y);
+         vec3 baseCol = mix(vec3(0.56, 0.59, 0.63), texCol, uHasTex > 0.5 ? topMask : 1.0);
          vec3 col = mix(baseCol, vTint, uTintBlend) * diff;
          gl_FragColor = vec4(col, 1.0);
        }`,
@@ -351,6 +357,7 @@ function Terrain3DView({
          gl_FragColor = vec4(vCol, 1.0);
        }`,
     )
+
 
     const alphaProg = createProgram(
       gl,
@@ -1208,6 +1215,7 @@ function Terrain3DView({
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf)
       gl.drawElements(gl.TRIANGLES, indexArr.length, gl.UNSIGNED_SHORT, 0)
 
+
       // Translucent layers with hardware STENCIL-BUFFER UNION (zero corner/self-overlap double-blending!)
       const hasPlannedAlpha = (curSlice && sliceVertCount > 0) || (curCorr && tubeVertCount > 0)
       const hasActualAlpha = curActCov && ((curSlice && actSliceVertCount > 0) || (curCorr && actTubeVertCount > 0))
@@ -2020,8 +2028,8 @@ export function Terrain3DPage() {
       yMax = Math.min(H / 2, ry1 + pad)
     }
 
-    const cols = scope === 'full' || !selectedRoute ? 180 : 140
-    const rows = Math.max(70, Math.min(180, Math.round(cols * ((yMax - yMin) / Math.max(1, xMax - xMin)))))
+    const cols = scope === 'full' || !selectedRoute ? 240 : 200
+    const rows = Math.max(80, Math.min(240, Math.round(cols * ((yMax - yMin) / Math.max(1, xMax - xMin)))))
     const grid: number[][] = []
     let altMin = Infinity
     let altMax = -Infinity
@@ -2184,6 +2192,8 @@ export function Terrain3DPage() {
   }, [replayOpen, replayPlaying, replaySpeed, actualTrack])
 
   // 飞行复现几何诊断数据：2D 交会射线、±18° 方向扇区、3D 浮标射线与确认/疑似点
+  const refreshCycle = cycleStart()
+  const [showAllToday, setShowAllToday] = useState(true)
   const diagnostics: ReplayDiagnostics = useMemo(() => {
     const empty: ReplayDiagnostics = { rays2D: [], rays3D: [], points: [] }
     if (!mesh) return empty
@@ -2207,27 +2217,33 @@ export function Terrain3DPage() {
     const points: DiagPoint[] = []
 
     const ingest = (items: Discovery[], isEgg: boolean) => {
-      const matched = activeRunId ? items.filter((it) => it.run_id === activeRunId || it.evidence_run_id === activeRunId) : items
-      const list = activeRunId ? matched : items.slice(0, 24)
+      const list = showAllToday
+        ? items.filter((it) => (!isEgg || !it.vanished) && isFresh(it, refreshCycle))
+        : activeRunId
+          ? items.filter((it) => it.run_id === activeRunId || it.evidence_run_id === activeRunId)
+          : items.slice(0, 24)
       for (const item of list) {
         const t = typeof item.last_seen === 'number' ? item.last_seen : typeof item.first_seen === 'number' ? item.first_seen : undefined
-        const pos = (Array.isArray(item.position) && item.position.length === 2 ? item.position : null)
-          ?? (Array.isArray(item.estimated_position) && item.estimated_position.length === 2 ? item.estimated_position : null)
+        const resolved = resolveDiscoveryDisplay(item)
+        const pos = resolved.pos
         const pose = (Array.isArray(item.player_pose) && item.player_pose.length === 2 ? item.player_pose : null)
           ?? (Array.isArray(item.estimated_player_pose) && item.estimated_player_pose.length === 2 ? item.estimated_player_pose : null)
         const w3 = item.world_3d_range
+        const isResolved = resolved.isResolved
+        const rayRunId = showAllToday ? null : activeRunId
 
-        // 2D 方位射线 + 动态扇区（严格按当前记录 activeRunId 过滤，避免混入其他轮次）
+        // 2D 方位射线 + 动态扇区（与 2D 地图共用同一套发现解析与角度换算工具）
         const rawBt = Array.isArray(item.bearing_track) ? item.bearing_track : []
-        const bt = activeRunId ? rawBt.filter((e) => !e.run_id || e.run_id === activeRunId) : rawBt
+        const bt = rayRunId ? rawBt.filter((e) => !e.run_id || e.run_id === rayRunId) : rawBt
         if (bt.length > 0) {
           for (const entry of bt) {
-            if (!Array.isArray(entry.pose) || entry.pose.length !== 2 || typeof entry.bearing_deg !== 'number') continue
-            const [px, py] = entry.pose
+            const ep = getBearingTrackPose(entry as { pose?: unknown; player_pose?: unknown })
+            if (!ep || typeof entry.bearing_deg !== 'number') continue
+            const [px, py] = ep
             if (!inBounds(px, py)) continue
-            const worldDeg = (90 - entry.bearing_deg + 360) % 360
+            const worldDeg = bearingNorthCwToWorldDeg(entry.bearing_deg)
             const rad = (worldDeg * Math.PI) / 180
-            const rM = pos ? Math.max(15, Math.min(110, Math.hypot(pos[0] - px, pos[1] - py) / upm)) : 75
+            const rM = pos ? Math.max(15, Math.min(180, Math.hypot(pos[0] - px, pos[1] - py) / upm)) : 75
             const tx = px + Math.cos(rad) * rM * upm
             const ty = py + Math.sin(rad) * rM * upm
             const pz = flightAltNear(px, py)
@@ -2246,7 +2262,7 @@ export function Terrain3DPage() {
           const rad = (worldDeg * Math.PI) / 180
           const rM = (typeof w3?.d_horiz_m === 'number' && w3.d_horiz_m > 3)
             ? w3.d_horiz_m
-            : pos ? Math.max(15, Math.min(110, Math.hypot(pos[0] - px, pos[1] - py) / upm)) : 75
+            : pos ? Math.max(15, Math.min(180, Math.hypot(pos[0] - px, pos[1] - py) / upm)) : 75
           const tx = px + Math.cos(rad) * rM * upm
           const ty = py + Math.sin(rad) * rM * upm
           const pz = flightAltNear(px, py)
@@ -2254,13 +2270,15 @@ export function Terrain3DPage() {
           rays2D.push({ px, py, pz, tx, ty, tz, bearingDeg: worldDeg, radiusM: rM, isEgg, t })
         }
 
-        // 3D 浮标射线：起点严格贴合实际飞行航线高度，直连地面目标落点（修复高空漂浮与空中垂直折弯）
+        // 3D 浮标射线：已通过多帧 2D+3D 联合锁定（或区域合并）的目标，将各帧 3D 球面距射线统一收敛到最终落点/区域质心
         const rawW3Hist = Array.isArray(item.world_3d_history) ? item.world_3d_history : []
-        const w3Hist = activeRunId ? rawW3Hist.filter((h) => !h.run_id || h.run_id === activeRunId) : rawW3Hist
+        const w3Hist = rayRunId ? rawW3Hist.filter((h) => !h.run_id || h.run_id === rayRunId) : rawW3Hist
         if (w3Hist.length > 0) {
           for (const h of w3Hist) {
             const hp = (Array.isArray(h.player_pose) && h.player_pose.length === 2 ? h.player_pose : null) ?? pose
-            const ht = (Array.isArray(h.target_xy) && h.target_xy.length === 2 ? h.target_xy : null) ?? pos
+            const ht = (isResolved && pos && inBounds(pos[0], pos[1]))
+              ? pos
+              : (Array.isArray(h.target_xy) && h.target_xy.length === 2 ? h.target_xy : null) ?? pos
             if (!hp || !ht || !inBounds(hp[0], hp[1]) || !inBounds(ht[0], ht[1])) continue
             const pz = flightAltNear(hp[0], hp[1])
             const tGroundZ = sampleMesh(mesh, ht[0], ht[1])
@@ -2275,11 +2293,11 @@ export function Terrain3DPage() {
           rays3D.push({ px: pose[0], py: pose[1], pz, tx: pos[0], ty: pos[1], tz: tGroundZ, tGroundZ, isEgg, t })
         }
 
-        // 发现落点（确认特殊奇波 / 确认蛋 / 疑似特殊奇波 / 疑似蛋）用于立起 2D 同款圆标
+        // 发现落点（确认特殊奇波 / 确认蛋 / 区域合并 / 疑似）用于立起 2D 同款圆标
         if (pos && inBounds(pos[0], pos[1])) {
           const gz = sampleMesh(mesh, pos[0], pos[1])
-          const isSus = item.discovery_state !== 'located' || Boolean(item.suspected)
-          const kind: DiagPoint['kind'] = isEgg ? 'egg' : isSus ? 'suspected' : w3 ? 'confirmed_3d' : 'confirmed_2d'
+          const isSus = !item.region_merged && (item.discovery_state !== 'located' || Boolean(item.suspected))
+          const kind: DiagPoint['kind'] = isEgg ? 'egg' : isSus ? 'suspected' : (w3 || item.region_merged) ? 'confirmed_3d' : 'confirmed_2d'
           points.push({ x: pos[0], y: pos[1], z: gz, groundZ: gz, kind, isEgg, suspected: isSus, t })
         }
       }
@@ -2288,7 +2306,7 @@ export function Terrain3DPage() {
     ingest(sightingsQuery.data?.groups ?? [], false)
     ingest(eggsQuery.data?.groups ?? [], true)
     return { rays2D, rays3D, points }
-  }, [mesh, actualTrack, selectedRunId, sightingsQuery.data, eggsQuery.data])
+  }, [mesh, actualTrack, selectedRunId, showAllToday, refreshCycle, sightingsQuery.data, eggsQuery.data])
 
   const { markers, kiboCov, kiboTotal, eggCov, eggTotal } = useMemo(() => {
     if (!mesh || !geo) return { markers: [] as Point3DMarker[], kiboCov: 0, kiboTotal: 0, eggCov: 0, eggTotal: 0 }
@@ -2496,6 +2514,7 @@ export function Terrain3DPage() {
               </label>
             </div>
 
+
             {/* 3. 地形与高度参数 */}
             <div className="space-y-2 border-t border-white/10 pt-2.5">
               <div className="text-[10px] font-medium tracking-wide text-slate-400">地形与高度参数</div>
@@ -2667,6 +2686,16 @@ export function Terrain3DPage() {
               ))}
             </select>
           </div>
+
+          <Button
+            size="sm"
+            variant={showAllToday ? 'default' : 'outline'}
+            className="h-8 px-2.5 text-xs"
+            onClick={() => setShowAllToday((v) => !v)}
+            title="切换显示全图今日所有有效发现（特殊奇波按北京时间 04:00 刷新，奇波蛋永久保留）或仅看当前选定任务记录"
+          >
+            {showAllToday ? '今日全局发现' : '仅当前记录'}
+          </Button>
 
           <Segmented
             value={mode}

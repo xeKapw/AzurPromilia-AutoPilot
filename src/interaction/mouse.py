@@ -112,6 +112,21 @@ def physical_dpi_context():
                 pass
 
 
+def scale_1080p_to_client(hwnd, x, y) -> tuple[int, int]:
+    """将 1920×1080 基准客户区坐标映射到实际窗口客户区；原生 1920×1080 原样零误差直通。"""
+    ix, iy = int(round(x)), int(round(y))
+    if not hwnd:
+        return ix, iy
+    try:
+        left, top, right, bottom = win32gui.GetClientRect(hwnd)
+        cw, ch = right - left, bottom - top
+        if (cw, ch) == (1920, 1080) or cw <= 0 or ch <= 0:
+            return ix, iy
+        return int(round(x * cw / 1920.0)), int(round(y * ch / 1080.0))
+    except Exception:
+        return ix, iy
+
+
 @contextmanager
 def _cursor_position(hwnd, x, y):
     """临时借用光标；定位、等待或回调抛错时均归还原位置。"""
@@ -121,7 +136,7 @@ def _cursor_position(hwnd, x, y):
             raise OSError("无法读取光标位置")
         original = saved.x, saved.y
         try:
-            point = win32gui.ClientToScreen(hwnd, (x, y))
+            point = win32gui.ClientToScreen(hwnd, scale_1080p_to_client(hwnd, x, y))
             user32.SetCursorPos(*point)
             yield
         finally:
@@ -143,8 +158,8 @@ def smooth_drag(hwnd, start, end, duration=0.12):
     不补发过时采样；最终提交精确终点，等待不叠加系统调用耗时。
     """
     with physical_dpi_context():
-        origin = win32gui.ClientToScreen(hwnd, start)
-        target = win32gui.ClientToScreen(hwnd, end)
+        origin = win32gui.ClientToScreen(hwnd, scale_1080p_to_client(hwnd, start[0], start[1]))
+        target = win32gui.ClientToScreen(hwnd, scale_1080p_to_client(hwnd, end[0], end[1]))
         started = time.monotonic()
         user32.SetCursorPos(*origin)
         if duration > 0:
@@ -171,7 +186,7 @@ def smooth_drag(hwnd, start, end, duration=0.12):
 def click_down(hwnd, x, y, key="left", *, before_down=None):
     """移到客户区目标并按下左键或右键；若提供 before_down，则在最终定位后、按下前复查授权。"""
     with physical_dpi_context():
-        user32.SetCursorPos(*win32gui.ClientToScreen(hwnd, (x, y)))
+        user32.SetCursorPos(*win32gui.ClientToScreen(hwnd, scale_1080p_to_client(hwnd, x, y)))
     if before_down is not None and not before_down():
         return False
     flags = _BUTTON_FLAGS.get(key)

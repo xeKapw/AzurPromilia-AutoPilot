@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "dgSpecHash": "ILcfbXvvosk=",
+  "success": true,
+  "projectFilePath": "D:\\Code\\Project-SPECIALkibo\\APAP-Release-exe-release-i1jegz56\\out\\gemini-recorded-follow-v86\\ready\\code\\native\\ApapDesktopHost\\ApapDesktopHost.csproj",
+  "expectedPackageFiles": [
+    "D:\\DevData\\.nuget\\packages\\microsoft.net.illink.tasks\\8.0.34\\microsoft.net.illink.tasks.8.0.34.nupkg.sha512",
+    "D:\\DevData\\.nuget\\packages\\microsoft.web.webview2\\1.0.2903.40\\microsoft.web.webview2.1.0.2903.40.nupkg.sha512"
+  ],
+  "logs": []
+}

@@ -3,6 +3,7 @@
 """
 from __future__ import annotations
 
+from datetime import datetime
 import json
 import logging
 import math
@@ -95,10 +96,10 @@ class PersistentScanner:
         self._catalog = load_patrol_points(world)
         self._patrol_stores: dict[int, DailyPatrolStore] = {}
         self._patrol_store = self._get_patrol_store(self._coverage_radius_m)
-        self._vanish = LiveEggVanishTracker(self.root, self.map_id, self.units)
+        self._vanish = LiveEggVanishTracker(self.root, self.map_id, self.units, radius_m=self._coverage_radius_m)
 
-        # 复用巡航同款 DiscoveryJournal，落盘到固定目录，viewer 自动聚合到发现页与地图。
-        self._run_id = f'persistent_scan_{self.map_id}'
+        # 复用巡航同款 DiscoveryJournal，每次会话使用独立时间戳目录，避免二次启动触发“已有发现记录不能覆盖”导致检测与叠加层整体跳过
+        self._run_id = f'persistent_scan_{self.map_id}_{datetime.now().strftime("%Y%m%d_%H%M%S")}'
         self._out_dir = self.root / 'checkpoints' / 'short_full_patrol' / self._run_id
         self._out_dir.mkdir(parents=True, exist_ok=True)
         self._report: dict = {'run_id': self._run_id, 'map_id': self.map_id, 'special_discoveries': []}
@@ -192,6 +193,7 @@ class PersistentScanner:
         self._coverage_mode = normalized
         self._coverage_radius_m = 90.0 if normalized == '90m' else 60.0
         self._patrol_store = self._get_patrol_store(self._coverage_radius_m)
+        self._vanish.check_r = float(self._coverage_radius_m) * self.units
 
     def trail(self) -> list[list[float]]:
         self._ensure_today()
@@ -238,6 +240,9 @@ class PersistentScanner:
                 max_range_m=getattr(self.world.minimap, 'forget_m', None),
                 show_count=lambda count, _path: setattr(self, 'sightings_count', int(count)),
             )
+            # 与巡航完全统一：启用同一套共享连续跟踪 + 固定点位/多帧2D+3D联合打分与区域合并管线，彻底消除分叉
+            self._discoveries.configure_shared_icon_tracking(True, variant='tracked')
+            self._discoveries.configure_site_binding(True, variant='catalog_site')
             # 接入与巡航同款的 3D 浮标 + 2x 紧裁距离 OCR 探针（复用全局共享 OCR 单例，不另起进程）
             try:
                 from src.core.ocr import get_ocr_engine
@@ -254,6 +259,11 @@ class PersistentScanner:
                 self._world_range = None
         except Exception as exc:
             logger.warning('PersistentScanner discovery init skipped: %s', exc)
+            try:
+                from src.diagnostics.health_bus import get_health_bus
+                get_health_bus().error('persistent_init', 'persistent_scanner', '常驻扫描发现模块初始化失败', exc=exc)
+            except Exception:
+                pass
             self._discoveries = None
 
     def observe(self, frame, stamp: float, position: tuple[float, float]) -> None:
@@ -307,19 +317,69 @@ class PersistentScanner:
                 logger.debug('PersistentScanner visit record failed: %s', exc)
 
         # 2. 特殊奇波 & 奇波蛋实时检测（小地图 CNN + 3D 浮标距离 OCR）
+        # 同步设置里的「识别框叠加显示」开关，确保单独开常驻扫描时也能直接叠加全部识别框
+        if now - float(getattr(self, '_last_ov_sync', 0.0)) >= 2.0:
+            self._last_ov_sync = now
+            try:
+                ov_on = False
+                for cfg_p in (
+                    self.root / 'configs' / 'SpecialKiboScanTask.json',
+                    self.root / 'configs' / 'configs' / 'SpecialKiboScanTask.json',
+                ):
+                    if cfg_p.is_file():
+                        data_cfg = json.loads(cfg_p.read_text(encoding='utf-8'))
+                        if '识别框叠加显示' in data_cfg:
+                            ov_on = bool(data_cfg.get('识别框叠加显示', False))
+                            break
+                from src.perception.debug_overlay import get_debug_overlay
+                get_debug_overlay().set_enabled(ov_on)
+            except Exception:
+                pass
+        # 若已开启「识别框叠加显示」，无论发现日志是否初始化成功，均实时标出队伍血条/大招充能、Q/E/R冷却、连击与敌方血条/米字星
+        if frame is not None:
+            try:
+                from src.perception.debug_overlay import get_debug_overlay
+                if get_debug_overlay().is_enabled():
+                    from src.perception.combat_target import ComboHitTracker, publish_combat_ui_overlay
+                    ct = getattr(self, '_ui_combo_tracker', None)
+                    if ct is None:
+                        ct = ComboHitTracker(hold_seconds=1.8)
+                        self._ui_combo_tracker = ct
+                    publish_combat_ui_overlay(frame, combo_obs=ct.observe(frame), include_targets=True)
+            except Exception:
+                pass
         detected_eggs: list[tuple[float, float]] = []
         if self._discoveries is not None and frame is not None:
-            # 消费上一帧异步 3D 浮标 OCR 结果
+            # 消费上一帧异步 3D 浮标 OCR 结果，并同步推给识别框叠加层（供实机直测 3D 浮标 CNN 准确度）
             if self._world_range is not None:
                 try:
-                    for wr in self._world_range.drain():
+                    wr = self._world_range.take()
+                    if wr is not None:
                         accept = getattr(self._discoveries, 'accept_world_range', None)
                         if callable(accept):
                             accept(wr)
                 except Exception as exc:
-                    logger.debug('PersistentScanner world_range drain failed: %s', exc)
+                    logger.debug('PersistentScanner world_range take failed: %s', exc)
             prev_egg_len = len(self._discoveries.eggs)
             try:
+                from types import SimpleNamespace
+                src_ctx = dict(
+                    captured_at=stamp,
+                    frame_id=self._frame_seq,
+                    run_id=self._run_id,
+                    route_id='persistent_scan',
+                    map_id=self.map_id,
+                    icon_epoch=self._discoveries.shared_icon_epoch,
+                )
+                self._discoveries.register_icon_source(src_ctx)
+                self._discoveries.accept_binding_fix(SimpleNamespace(
+                    accepted=True,
+                    position=(px, py),
+                    sigma=DEFAULT_POSE_ERROR_M * self.units / 3.0,
+                    captured_at=stamp,
+                    reason='persistent_scan',
+                ))
+                self._discoveries.drain_binding_fixes()
                 self._discoveries.capture(
                     frame,
                     force=True,
@@ -339,15 +399,20 @@ class PersistentScanner:
                         detected_eggs.append((float(est[0]), float(est[1])))
             except Exception as exc:
                 logger.debug('PersistentScanner capture failed: %s', exc)
+                try:
+                    from src.diagnostics.health_bus import get_health_bus
+                    get_health_bus().error('persistent_capture', 'persistent_scanner', '常驻扫描识别帧异常', exc=exc)
+                except Exception:
+                    pass
             if self._world_range is not None:
                 try:
                     self._world_range.submit(frame, dict(
                         captured_at=stamp,
-                        frame_id=str(self._frame_seq),
+                        frame_id=self._frame_seq,
                         run_id=self._run_id,
                         route_id='persistent_scan',
                         map_id=self.map_id,
-                        icon_epoch=0,
+                        icon_epoch=self._discoveries.shared_icon_epoch,
                     ))
                 except Exception as exc:
                     logger.debug('PersistentScanner world_range submit failed: %s', exc)

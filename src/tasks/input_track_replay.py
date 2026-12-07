@@ -1224,7 +1224,7 @@ class TaskObserver:
                 heading_sigma=row.get('heading_sigma'),
                 profile_rechecked_after=geometry.get('profile_retry_at') if geometry.get('profile_retry') == 'confirmed' else None)
             self.candidate = observed
-            if not warm and fix.backend == 'sift':
+            if not warm and fix.backend in ('sift', 'sift_b', 'phase_f', 'direct_d', 'spectral_e'):
                 self.display_fix = observed
             else:
                 self.display.latest = None

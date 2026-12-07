@@ -669,11 +669,13 @@ def run_macro_route(task, route, macro_track: dict, report: dict) -> dict:
                 dur = max(0.1, min(3.0, float(ev.get('seconds', 0.2) or 0.2)))
                 if not guard.alive():
                     raise RuntimeError('按键宏回放失去游戏世界画面，已安全松键停止')
-                if _macro_can_continue(task) and interaction.send_key_down('f', activate=False) is not False:
-                    held_now.add('f')
+                from src.interaction.key_config import resolve_game_key
+                g_key = resolve_game_key(task, '按键_交互', 'f')
+                if _macro_can_continue(task) and interaction.send_key_down(g_key, activate=False) is not False:
+                    held_now.add(g_key)
                     time.sleep(min(0.15, dur))
-                    interaction.send_key_up('f')
-                    held_now.discard('f')
+                    interaction.send_key_up(g_key)
+                    held_now.discard(g_key)
                     f_presses += 1
                     executed += 1
                     _schedule_async_loot_ocr(

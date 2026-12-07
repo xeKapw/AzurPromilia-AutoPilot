@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { ArrowDown, ArrowUp, Eye, EyeOff } from 'lucide-react'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { isFarmRoute, isGatherRoute, isRecordedRoute, RecordedRouteBadge, RoutePurposeBadge, shortRouteId } from '@/features/routes/RecordedRouteBadge'
 import { useConfigItem, useConfigSchema, useConfigSet, useRoutes } from '@/lib/queries'
 import { cn } from '@/lib/utils'
@@ -47,6 +48,10 @@ export function RouteList({ locked, following = false }: { locked: boolean; foll
   const item = useConfigItem(ROUTE_KEY)
   const quickScanItem = useConfigItem('快速扫描刷新')
   const quickScanOn = quickScanItem?.value === true
+  const farmLoopItem = useConfigItem('刷怪多线循环')
+  const farmCooldownItem = useConfigItem('刷怪刷新冷却(分钟)')
+  const farmLoopOn = farmLoopItem?.value === true
+  const farmCooldownMin = Number(farmCooldownItem?.value ?? 10) || 10
   const schema = useConfigSchema()
   const set = useConfigSet()
   const { mapId, setHoverRoute } = useUi()
@@ -193,7 +198,7 @@ export function RouteList({ locked, following = false }: { locked: boolean; foll
           {([
             ['patrol', `巡航 ${activeTabOptions.length === patrolOptions.length && purpose === 'patrol' ? patrolOptions.length : patrolOptions.filter((id) => !hiddenSet.has(id)).length}`],
             ['gather', `采集 ${gatherOptions.filter((id) => !hiddenSet.has(id)).length}`],
-            ['farm', `刷怪 ${farmOptions.filter((id) => !hiddenSet.has(id)).length}`],
+            ['farm', `刷怪/刷闪 ${farmOptions.filter((id) => !hiddenSet.has(id)).length}`],
           ] as const).map(([key, label]) => (
             <button
               key={key}
@@ -228,7 +233,7 @@ export function RouteList({ locked, following = false }: { locked: boolean; foll
             {purpose === 'patrol'
               ? (quickScanOn ? '当前显示：78m 快扫航线（旧 50m 已隐藏）' : '当前显示：50m 标准航线（78m 快扫已隐藏）')
               : purpose === 'farm'
-                ? '当前显示：自动刷怪航线（左键 / E / R 可循环）'
+                ? '当前显示：刷怪 / 刷闪工作站线路（电子围栏 / 多点闭环）'
                 : '当前显示：采集航线'}
           </span>
           <div className="flex items-center gap-1">
@@ -463,6 +468,41 @@ export function RouteList({ locked, following = false }: { locked: boolean; foll
                   </div>
                 )
               })}
+            </div>
+          )}
+        </div>
+      )}
+      {purpose === 'farm' && (
+        <div className="mt-2.5 space-y-2 rounded-xl border border-amber-500/25 bg-amber-500/[0.05] px-3 py-2 text-xs">
+          <label className="flex cursor-pointer items-center justify-between gap-2">
+            <span>
+              <span className="block font-medium text-foreground">跨线循环刷怪（TP1 → TP2 → …）</span>
+              <span className="text-[11px] text-muted-foreground">跑完本轮勾选线路后按刷新周期自动重开（遇闪确认仍停机）</span>
+            </span>
+            <Checkbox
+              aria-label="跨线循环刷怪"
+              checked={farmLoopOn}
+              disabled={locked || !farmLoopItem}
+              onCheckedChange={(checked) => set.mutate({ key: '刷怪多线循环', value: checked === true })}
+            />
+          </label>
+          {farmLoopOn && (
+            <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-1.5 text-[11px]">
+              <span className="text-muted-foreground">每轮奇波刷新冷却（分钟）</span>
+              <Input
+                type="number"
+                aria-label="每轮刷新冷却分钟"
+                min={0}
+                max={120}
+                step={1}
+                disabled={locked || !farmCooldownItem}
+                className="h-6.5 w-16 px-1.5 text-center font-mono text-xs"
+                value={farmCooldownMin}
+                onChange={(e) => {
+                  const v = Math.max(0, Math.min(120, Number(e.target.value) || 0))
+                  set.mutate({ key: '刷怪刷新冷却(分钟)', value: v })
+                }}
+              />
             </div>
           )}
         </div>

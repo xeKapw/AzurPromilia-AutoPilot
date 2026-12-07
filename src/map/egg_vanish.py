@@ -10,7 +10,7 @@ import threading
 import time
 
 SCHEMA_VERSION = 1
-VANISH_CHECK_RADIUS_M = 40.0
+VANISH_CHECK_RADIUS_M = 50.0
 VANISH_MATCH_RADIUS_M = 25.0
 EGG_SEEN_GUARD_RADIUS_M = 45.0
 MIN_ABSENT_FRAMES = 3
@@ -83,7 +83,7 @@ def find_vanished_match(records: list[dict], x: float, y: float, last_seen: floa
 
 def mark_egg_vanished(root: str | Path, map_id: str, x: float, y: float, *,
                       vanished_at: float | None = None,
-                      reason: str = 'absent_within_40m',
+                      reason: str = 'absent_within_78m',
                       units_per_meter: float = 3.2768) -> dict:
     ts = float(time.time() if vanished_at is None else vanished_at)
     merge_limit = float(VANISH_MATCH_RADIUS_M) * float(units_per_meter or 3.2768)
@@ -146,7 +146,7 @@ def evaluate_patrol_egg_vanish(root: str | Path, map_id: str, units_per_meter: f
         hits = sum(1 for px, py in verified_positions if math.hypot(px - ex, py - ey) <= check_r)
         if hits >= min_frames:
             mark_egg_vanished(root, map_id, ex, ey, vanished_at=ts,
-                              reason='patrol_absent_within_40m', units_per_meter=units)
+                              reason=f'patrol_absent_within_{int(round(float(radius_m)))}m', units_per_meter=units)
             marked += 1
     return marked
 
@@ -210,7 +210,7 @@ class LiveEggVanishTracker:
                 count = self._counts.get(idx, 0) + 1
                 if count >= self.min_frames:
                     mark_egg_vanished(self.root, self.map_id, ex, ey, vanished_at=ts,
-                                      reason='persistent_scan_absent_within_40m',
+                                      reason=f'persistent_scan_absent_within_{int(round(self.check_r / max(self.units, 1e-6)))}m',
                                       units_per_meter=self.units)
                     self.marked_count += 1
                     newly_marked += 1

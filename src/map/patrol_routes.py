@@ -48,6 +48,7 @@ class RouteError(ValueError):
 # 只保存录制/编辑的 Shift 区间。巡航动作分派不读取这个字段。
 SPRINT_KEYS = ('W', 'A', 'S', 'D', 'Space', 'Ctrl')
 MAX_SPRINT_INTERVALS = 4096
+FARM_ACTIONS = frozenset(('lmb', 'lmb_hold', 'q', 'e', 'r', 'shift', 'f', '1', '2', '3', 'wait05', 'wait1'))
 
 
 @dataclass(frozen=True)
@@ -117,6 +118,8 @@ class RouteWaypoint:
     #: 可自选循环战斗动作序列（如 ('e', 'r', 'lmb', 'lmb', 'lmb')）。
     farm_actions: tuple[str, ...] = ()
     farm_target: str = ''
+    farm_fence_radius_m: float = 0.0
+    farm_idle_leave_s: float = 0.0
 
 
 def effective_altitude_mode(seconds, mode=None):
@@ -131,7 +134,7 @@ GATHER_SECONDS_MAX = 30.0
 #: 单航点自动刷怪时长上限（秒）。
 FARM_SECONDS_MAX = 180.0
 FARM_MODES = frozenset(('orbit', 'spot'))
-FARM_ACTION_TOKENS = frozenset(('lmb', 'e', 'r', 'f', '1', '2', '3'))
+FARM_ACTION_TOKENS = FARM_ACTIONS
 
 
 def is_recorded_path(route_id, follow_mode=None):
@@ -151,6 +154,11 @@ class PatrolRoute:
     recorded_edit: dict | None = None
     recorded_vertical: dict | None = None
     macro_track: dict | None = None
+    farm_profile: dict | None = None
+
+    @property
+    def is_farm_route(self):
+        return self.farm_profile is not None
 
     @property
     def recorded_path(self):
@@ -165,6 +173,7 @@ class PatrolRoute:
         return {'id': self.route_id, 'name': self.name,
                 **({'input_track': deepcopy(self.input_track)} if self.input_track is not None else {}),
                 **({'macro_track': deepcopy(self.macro_track)} if self.macro_track is not None else {}),
+                **({'farm_profile': deepcopy(self.farm_profile)} if self.farm_profile is not None else {}),
                 **({'departure_input':self.departure_input, 'departure_input_digest':self.departure_input_digest}
                    if self.departure_input else {}),
                 **({'follow_mode': self.follow_mode} if self.follow_mode else {}),
@@ -186,7 +195,9 @@ class PatrolRoute:
              **({'farm_seconds': p.farm_seconds} if p.farm_seconds > 0 else {}),
              **({'farm_mode': p.farm_mode} if p.farm_mode else {}),
              **({'farm_actions': list(p.farm_actions)} if p.farm_actions else {}),
-             **({'farm_target': p.farm_target} if p.farm_target else {})}
+             **({'farm_target': p.farm_target} if p.farm_target else {}),
+             **({'farm_fence_radius_m': p.farm_fence_radius_m} if p.farm_fence_radius_m > 0 else {}),
+             **({'farm_idle_leave_s': p.farm_idle_leave_s} if p.farm_idle_leave_s > 0 else {})}
             for p in self.waypoints]}
 
 
@@ -501,10 +512,19 @@ def validate_route(data, world_map=None):
             fail('farm_target must be a string up to 80 chars', 'farm_target',
                  f'第{index+1}个航点的刷怪目标名称须为80字以内文本。', field='farm_target', **context)
         farm_target = farm_target.strip() if farm_seconds > 0 else ''
+        farm_fence_radius_m = p.get('farm_fence_radius_m', 0.0)
+        if farm_fence_radius_m is None or isinstance(farm_fence_radius_m, bool) or not isinstance(farm_fence_radius_m, (int, float)) or not math.isfinite(farm_fence_radius_m):
+            farm_fence_radius_m = 0.0
+        farm_fence_radius_m = round(max(10.0, min(120.0, float(farm_fence_radius_m))), 1) if farm_fence_radius_m > 0 else 0.0
+        farm_idle_leave_s = p.get('farm_idle_leave_s', 0.0)
+        if farm_idle_leave_s is None or isinstance(farm_idle_leave_s, bool) or not isinstance(farm_idle_leave_s, (int, float)) or not math.isfinite(farm_idle_leave_s):
+            farm_idle_leave_s = 0.0
+        farm_idle_leave_s = round(max(3.0, min(60.0, float(farm_idle_leave_s))), 1) if farm_idle_leave_s > 0 else 0.0
         result.append(RouteWaypoint(pid, float(p['x']), float(p['y']), point_name, must_reach, float(altitude_seconds),
                                     ground_arrival, float(landing_seconds), altitude_mode, intervals, ref, gap, track_t,
                                     actions, float(gather_seconds), gather_item,
-                                    float(farm_seconds), farm_mode, farm_actions, farm_target))
+                                    float(farm_seconds), farm_mode, farm_actions, farm_target,
+                                    float(farm_fence_radius_m), float(farm_idle_leave_s)))
     mode, digest = data.get('departure_input'), data.get('departure_input_digest')
     if 'departure_input' in data or 'departure_input_digest' in data:
         from src.map.input_origin import departure_digest
@@ -533,8 +553,172 @@ def validate_route(data, world_map=None):
         if not isinstance(raw_macro, dict) or not isinstance(raw_macro.get('events'), list):
             fail('按键宏数据格式无效', 'macro_track', '按键宏必须包含有效的事件列表。', field='macro_track')
         macro_track = deepcopy(raw_macro)
+    farm_profile = None
+    if 'farm_profile' in data and data['farm_profile'] is not None:
+        raw_fp = data['farm_profile']
+        if not isinstance(raw_fp, dict):
+            fail('刷怪线路配置必须是对象', 'farm_profile', '刷怪线路配置格式无效。', field='farm_profile')
+        purpose = str(raw_fp.get('purpose', 'shiny') or 'shiny').strip().lower()
+        if purpose not in ('shiny', 'farm'):
+            fail('刷怪用途模式无效', 'farm_profile', 'purpose 必须为 shiny 或 farm。', field='farm_profile')
+        loop_mode = str(raw_fp.get('loop_mode', 'infinite') or 'infinite').strip().lower()
+        if loop_mode not in ('once', 'rounds', 'minutes', 'infinite'):
+            fail('循环模式无效', 'farm_profile', 'loop_mode 必须为 once、rounds、minutes 或 infinite。', field='farm_profile')
+        loop_value = raw_fp.get('loop_value', 10)
+        if isinstance(loop_value, bool) or not isinstance(loop_value, (int, float)) or not math.isfinite(loop_value) or loop_value < 1 or loop_value > 1440:
+            loop_value = 10
+        roam_shape = str(raw_fp.get('roam_shape', 'zone') or 'zone').strip().lower()
+        if roam_shape not in ('zone', 'loop'):
+            fail('游走形态无效', 'farm_profile', 'roam_shape 必须为 zone 或 loop。', field='farm_profile')
+        fence_radius_m = raw_fp.get('fence_radius_m', 25.0)
+        if isinstance(fence_radius_m, bool) or not isinstance(fence_radius_m, (int, float)) or not math.isfinite(fence_radius_m):
+            fence_radius_m = 25.0
+        fence_radius_m = max(10.0, min(120.0, float(fence_radius_m)))
+        raw_acts = raw_fp.get('actions')
+        acts = []
+        if isinstance(raw_acts, list):
+            for tok in raw_acts[:48]:
+                t = str(tok).strip().lower()
+                if t in FARM_ACTIONS:
+                    acts.append(t)
+                elif t.startswith('wait:'):
+                    try:
+                        wv = float(t[5:])
+                        if math.isfinite(wv) and 0.05 <= wv <= 10.0:
+                            acts.append(f'wait:{round(wv, 2):g}')
+                    except ValueError:
+                        pass
+        if not acts:
+            acts = ['e', 'r', 'lmb', 'lmb', 'lmb']
+        target_name = str(raw_fp.get('target_name', '') or '').strip()[:80]
+        refresh_interval_s = raw_fp.get('refresh_interval_s', 15.0)
+        if isinstance(refresh_interval_s, bool) or not isinstance(refresh_interval_s, (int, float)) or not math.isfinite(refresh_interval_s):
+            refresh_interval_s = 15.0
+        refresh_interval_s = max(0.0, min(180.0, float(refresh_interval_s)))
+        raw_rkeys = raw_fp.get('refresh_keys')
+        rkeys = [str(k).strip() for k in raw_rkeys if str(k).strip() in ('1', '2', '3')] if isinstance(raw_rkeys, list) else ['1', '2', '3']
+        if not rkeys:
+            rkeys = ['1', '2', '3']
+        suspected_action = str(raw_fp.get('suspected_action', 'pause') or 'pause').strip().lower()
+        if suspected_action not in ('pause', 'notify_continue'):
+            suspected_action = 'pause'
+        rotation_name = str(raw_fp.get('rotation_name', '') or '').strip()[:60]
+        raw_roles = raw_fp.get('char_roles')
+        char_roles = {}
+        if isinstance(raw_roles, dict):
+            for ck in ('1', '2', '3'):
+                val = str(raw_roles.get(ck, '') or '').strip()[:24]
+                if val:
+                    char_roles[ck] = val
+        raw_cds = raw_fp.get('skill_cooldowns')
+        skill_cooldowns = {}
+        if isinstance(raw_cds, dict):
+            for ck in ('1', '2', '3'):
+                sub = raw_cds.get(ck)
+                if isinstance(sub, dict):
+                    cleaned_sub = {}
+                    for sk in ('q', 'e', 'r'):
+                        v = sub.get(sk)
+                        if not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v) and 0 < v <= 120:
+                            cleaned_sub[sk] = round(float(v), 1)
+                    if cleaned_sub:
+                        skill_cooldowns[ck] = cleaned_sub
+        raw_sm_chars = raw_fp.get('smart_mash_chars')
+        sm_chars = [int(c) for c in raw_sm_chars if str(c).strip() in ('1', '2', '3')] if isinstance(raw_sm_chars, list) else [1, 2, 3]
+        sm_chars = sorted(set(sm_chars)) or [1]
+        sm_main_char = raw_fp.get('smart_mash_main_char', 1)
+        if isinstance(sm_main_char, bool) or str(sm_main_char).strip() not in ('1', '2', '3'):
+            sm_main_char = 1
+        else:
+            sm_main_char = int(str(sm_main_char).strip())
+        sm_main_s = raw_fp.get('smart_mash_main_s', 24.0)
+        if isinstance(sm_main_s, bool) or not isinstance(sm_main_s, (int, float)) or not math.isfinite(sm_main_s):
+            sm_main_s = 24.0
+        sm_main_s = max(2.0, min(180.0, float(sm_main_s)))
+        sm_sub_s = raw_fp.get('smart_mash_sub_s', 6.0)
+        if isinstance(sm_sub_s, bool) or not isinstance(sm_sub_s, (int, float)) or not math.isfinite(sm_sub_s):
+            sm_sub_s = 6.0
+        sm_sub_s = max(1.0, min(120.0, float(sm_sub_s)))
+        step_interval_ms = raw_fp.get('step_interval_ms', 140)
+        if isinstance(step_interval_ms, bool) or not isinstance(step_interval_ms, (int, float)) or not math.isfinite(step_interval_ms):
+            step_interval_ms = 140
+        step_interval_ms = int(round(max(40, min(1000, float(step_interval_ms)))))
+        lmb_hold_s = raw_fp.get('lmb_hold_s', 0.65)
+        if isinstance(lmb_hold_s, bool) or not isinstance(lmb_hold_s, (int, float)) or not math.isfinite(lmb_hold_s):
+            lmb_hold_s = 0.65
+        lmb_hold_s = round(max(0.15, min(3.0, float(lmb_hold_s))), 2)
+        raw_ranged = raw_fp.get('ranged_pull_char', 0)
+        if isinstance(raw_ranged, bool) or str(raw_ranged).strip() not in ('1', '2', '3'):
+            ranged_pull_char = 0
+        else:
+            ranged_pull_char = int(str(raw_ranged).strip())
+        raw_ranged_next = raw_fp.get('ranged_pull_next_char', 0)
+        if isinstance(raw_ranged_next, bool) or str(raw_ranged_next).strip() not in ('1', '2', '3'):
+            ranged_pull_next_char = 0
+        else:
+            ranged_pull_next_char = int(str(raw_ranged_next).strip())
+        raw_sm_combo_char = raw_fp.get('smart_mash_combo_char', 0)
+        if isinstance(raw_sm_combo_char, bool) or str(raw_sm_combo_char).strip() not in ('1', '2', '3'):
+            sm_combo_char = 0
+        else:
+            sm_combo_char = int(str(raw_sm_combo_char).strip())
+        raw_sm_combo = raw_fp.get('smart_mash_combo')
+        sm_combo = []
+        if isinstance(raw_sm_combo, list):
+            for t in raw_sm_combo:
+                st = str(t).strip().lower()
+                if st in ('lmb', 'lmb_hold', 'wait05', 'wait1'):
+                    sm_combo.append(st)
+                elif st.startswith('wait:'):
+                    try:
+                        wv = float(st[5:])
+                        if math.isfinite(wv) and 0.05 <= wv <= 10.0:
+                            sm_combo.append(f'wait:{round(wv, 2):g}')
+                    except ValueError:
+                        pass
+                if len(sm_combo) >= 24:
+                    break
+        sm_r_after_s = raw_fp.get('smart_mash_r_after_s', 4.5)
+        if isinstance(sm_r_after_s, bool) or not isinstance(sm_r_after_s, (int, float)) or not math.isfinite(sm_r_after_s):
+            sm_r_after_s = 4.5
+        sm_r_after_s = round(max(0.0, min(10.0, float(sm_r_after_s))), 2)
+        sm_e_after_s = raw_fp.get('smart_mash_e_after_s', 2.5)
+        if isinstance(sm_e_after_s, bool) or not isinstance(sm_e_after_s, (int, float)) or not math.isfinite(sm_e_after_s):
+            sm_e_after_s = 2.5
+        sm_e_after_s = round(max(0.0, min(10.0, float(sm_e_after_s))), 2)
+        farm_profile = {
+            'purpose': purpose,
+            'loop_mode': loop_mode,
+            'loop_value': int(round(loop_value)),
+            'roam_shape': roam_shape,
+            'fence_radius_m': round(fence_radius_m, 1),
+            'actions': acts,
+            'target_name': target_name,
+            'refresh_interval_s': round(refresh_interval_s, 1),
+            'refresh_keys': rkeys,
+            'suspected_action': suspected_action,
+            'auto_ult_switch': bool(raw_fp.get('auto_ult_switch', False)),
+            'low_hp_switch': bool(raw_fp.get('low_hp_switch', False)),
+            'auto_f_break': bool(raw_fp.get('auto_f_break', True)),
+            'ranged_pull_char': ranged_pull_char,
+            'ranged_pull_next_char': ranged_pull_next_char,
+            'smart_mash': bool(raw_fp.get('smart_mash', False)),
+            'smart_mash_chars': sm_chars,
+            'smart_mash_main_char': sm_main_char,
+            'smart_mash_main_s': round(sm_main_s, 1),
+            'smart_mash_sub_s': round(sm_sub_s, 1),
+            'smart_mash_combo_char': sm_combo_char,
+            'smart_mash_combo': sm_combo,
+            'smart_mash_r_after_s': sm_r_after_s,
+            'smart_mash_e_after_s': sm_e_after_s,
+            'step_interval_ms': step_interval_ms,
+            'lmb_hold_s': lmb_hold_s,
+            **({'rotation_name': rotation_name} if rotation_name else {}),
+            **({'char_roles': char_roles} if char_roles else {}),
+            **({'skill_cooldowns': skill_cooldowns} if skill_cooldowns else {}),
+        }
     route = PatrolRoute(identity, name, tuple(result), follow_mode, track, mode, digest,
-                        actions_version, edit, vertical, macro_track)
+                        actions_version, edit, vertical, macro_track, farm_profile)
     if len(json.dumps(route.to_dict(), ensure_ascii=False, separators=(',', ':')).encode('utf-8')) > MAX_ROUTE_DOCUMENT_BYTES:
         fail('航线 JSON 超过 4 MiB。', 'route_size', '请按原始分段导出，不会截断输入轨。')
     if world_map is not None:

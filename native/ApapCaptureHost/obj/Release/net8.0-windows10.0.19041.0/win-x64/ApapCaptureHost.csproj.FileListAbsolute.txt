@@ -1,0 +1,15 @@
+D:\Code\Project-SPECIALkibo\APAP-Release-exe-release-i1jegz56\out\gemini-recorded-follow-v86-2\ready\code\native\ApapCaptureHost\obj\Release\net8.0-windows10.0.19041.0\win-x64\ApapCaptureHost.GeneratedMSBuildEditorConfig.editorconfig
+D:\Code\Project-SPECIALkibo\APAP-Release-exe-release-i1jegz56\out\gemini-recorded-follow-v86-2\ready\code\native\ApapCaptureHost\obj\Release\net8.0-windows10.0.19041.0\win-x64\ApapCaptureHost.AssemblyInfoInputs.cache
+D:\Code\Project-SPECIALkibo\APAP-Release-exe-release-i1jegz56\out\gemini-recorded-follow-v86-2\ready\code\native\ApapCaptureHost\obj\Release\net8.0-windows10.0.19041.0\win-x64\ApapCaptureHost.AssemblyInfo.cs
+D:\Code\Project-SPECIALkibo\APAP-Release-exe-release-i1jegz56\out\gemini-recorded-follow-v86-2\ready\code\native\ApapCaptureHost\obj\Release\net8.0-windows10.0.19041.0\win-x64\ApapCaptureHost.csproj.CoreCompileInputs.cache
+D:\Code\Project-SPECIALkibo\APAP-Release-exe-release-i1jegz56\out\gemini-recorded-follow-v86-2\ready\code\native\ApapCaptureHost\bin\Release\net8.0-windows10.0.19041.0\win-x64\apap_capture_host.exe
+D:\Code\Project-SPECIALkibo\APAP-Release-exe-release-i1jegz56\out\gemini-recorded-follow-v86-2\ready\code\native\ApapCaptureHost\bin\Release\net8.0-windows10.0.19041.0\win-x64\apap_capture_host.deps.json
+D:\Code\Project-SPECIALkibo\APAP-Release-exe-release-i1jegz56\out\gemini-recorded-follow-v86-2\ready\code\native\ApapCaptureHost\bin\Release\net8.0-windows10.0.19041.0\win-x64\apap_capture_host.runtimeconfig.json
+D:\Code\Project-SPECIALkibo\APAP-Release-exe-release-i1jegz56\out\gemini-recorded-follow-v86-2\ready\code\native\ApapCaptureHost\bin\Release\net8.0-windows10.0.19041.0\win-x64\apap_capture_host.dll
+D:\Code\Project-SPECIALkibo\APAP-Release-exe-release-i1jegz56\out\gemini-recorded-follow-v86-2\ready\code\native\ApapCaptureHost\bin\Release\net8.0-windows10.0.19041.0\win-x64\Microsoft.Windows.SDK.NET.dll
+D:\Code\Project-SPECIALkibo\APAP-Release-exe-release-i1jegz56\out\gemini-recorded-follow-v86-2\ready\code\native\ApapCaptureHost\bin\Release\net8.0-windows10.0.19041.0\win-x64\WinRT.Runtime.dll
+D:\Code\Project-SPECIALkibo\APAP-Release-exe-release-i1jegz56\out\gemini-recorded-follow-v86-2\ready\code\native\ApapCaptureHost\obj\Release\net8.0-windows10.0.19041.0\win-x64\ApapCapt.C02FF6DF.Up2Date
+D:\Code\Project-SPECIALkibo\APAP-Release-exe-release-i1jegz56\out\gemini-recorded-follow-v86-2\ready\code\native\ApapCaptureHost\obj\Release\net8.0-windows10.0.19041.0\win-x64\apap_capture_host.dll
+D:\Code\Project-SPECIALkibo\APAP-Release-exe-release-i1jegz56\out\gemini-recorded-follow-v86-2\ready\code\native\ApapCaptureHost\obj\Release\net8.0-windows10.0.19041.0\win-x64\refint\apap_capture_host.dll
+D:\Code\Project-SPECIALkibo\APAP-Release-exe-release-i1jegz56\out\gemini-recorded-follow-v86-2\ready\code\native\ApapCaptureHost\obj\Release\net8.0-windows10.0.19041.0\win-x64\ApapCaptureHost.genruntimeconfig.cache
+D:\Code\Project-SPECIALkibo\APAP-Release-exe-release-i1jegz56\out\gemini-recorded-follow-v86-2\ready\code\native\ApapCaptureHost\obj\Release\net8.0-windows10.0.19041.0\win-x64\ref\apap_capture_host.dll

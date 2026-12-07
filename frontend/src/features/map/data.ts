@@ -13,10 +13,16 @@ import type {
 
 import { cycleStart } from '@/lib/refresh-cycle'
 export { cycleStart }
-export const isFresh = (d: Discovery, cycle = cycleStart()) =>
-  typeof d.cycle_start === 'number' && d.cycle_start === cycle
+export const isFresh = (d: Discovery, cycle = cycleStart()) => {
+  if (typeof d.cycle_start === 'number') return d.cycle_start === cycle
+  const ts = typeof d.last_seen === 'number' ? d.last_seen : typeof d.first_seen === 'number' ? d.first_seen : null
+  return ts !== null && Number.isFinite(ts) && ts >= cycle
+}
 export const located = (d: Discovery): d is Discovery & { position: [number, number] } =>
-  d.position_allowed && Array.isArray(d.position) && d.position.length === 2 && d.position.every(Number.isFinite)
+  (d.position_allowed || Boolean(d.region_merged)) &&
+  Array.isArray(d.position) &&
+  d.position.length === 2 &&
+  d.position.every(Number.isFinite)
 
 /** 连接资格只认同源短时间窗；几何拒帧跳号与按键换代不等于移动中断。 */
 function nativeDisplayConnection(a: TrajectoryPoint, b: TrajectoryPoint) {

@@ -94,6 +94,64 @@ namespace ApapNativeCapture
         private static extern bool IsIconic(IntPtr hWnd);
 
         [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
+        // Native C# 30us inline guard: runs directly on hot BGR buffer in L1 cache.
+        // Bit 0 (0x01): valid | Bit 1 (0x02): foreground | Bit 2 (0x04): airborne (Space+Ctrl pills) | Bit 3 (0x08): not_dark_loading
+        private static bool KeycapPillPresent(byte* bgr, int width, int height, int x0, int y0, int x1, int y1)
+        {
+            if (x0 < 0 || y0 < 0 || x1 > width || y1 > height || x1 <= x0 || y1 <= y0) return false;
+            int stride = width * 3;
+            int total = (x1 - x0) * (y1 - y0);
+            int white = 0, dark = 0;
+            for (int y = y0; y < y1; y++)
+            {
+                byte* row = bgr + y * stride + x0 * 3;
+                for (int x = x0; x < x1; x++)
+                {
+                    int b = row[0], g = row[1], r = row[2];
+                    row += 3;
+                    int mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+                    int mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+                    if (mn >= 200 && (mx - mn) <= 30) white++;
+                    if (mx <= 155) dark++;
+                }
+            }
+            double wf = (double)white / total;
+            double df = (double)dark / total;
+            return wf >= 0.45 && wf <= 0.88 && df >= 0.08 && df <= 0.40;
+        }
+
+        private static uint ComputeInlineGuardFlags(byte* bgr, int width, int height, IntPtr targetHwnd)
+        {
+            uint flags = 0x01u; // valid
+            if (GetForegroundWindow() == targetHwnd) flags |= 0x02u; // foreground
+            if (width == 1920 && height == 1080)
+            {
+                bool spaceOk = KeycapPillPresent(bgr, width, height, 1792, 603, 1859, 624);
+                bool ctrlOk = KeycapPillPresent(bgr, width, height, 1810, 640, 1836, 661);
+                if (spaceOk && ctrlOk) flags |= 0x04u; // airborne
+            }
+            // Fast 16-point brightness probe across center/mid frame to detect pure black/white loading screens
+            int stride = width * 3;
+            int nonExtreme = 0;
+            for (int iy = 1; iy <= 4; iy++)
+            {
+                int py = (height * iy) / 5;
+                byte* row = bgr + py * stride;
+                for (int ix = 1; ix <= 4; ix++)
+                {
+                    int px = (width * ix) / 5;
+                    byte* p = row + px * 3;
+                    int lum = (p[0] + p[1] + p[2]) / 3;
+                    if (lum > 14 && lum < 245) nonExtreme++;
+                }
+            }
+            if (nonExtreme >= 4) flags |= 0x08u; // not_dark_loading
+            return flags;
+        }
+
+        [DllImport("user32.dll")]
         private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 
         [DllImport("user32.dll")]
@@ -353,6 +411,7 @@ namespace ApapNativeCapture
 
                                 int mhr = mapFn(d3dCtx, stagingTex, 0, D3D11_MAP_READ, 0, out D3D11_MAPPED_SUBRESOURCE mapped);
                                 if (mhr < 0) return;
+                                uint guardFlags = 0;
                                 try
                                 {
                                     byte* dstSlot = basePtr + HeaderSize + nextSlot * frameBytes;
@@ -381,6 +440,7 @@ namespace ApapNativeCapture
                                             d += 3;
                                         }
                                     }
+                                    guardFlags = ComputeInlineGuardFlags(dstSlot, width, height, hwnd);
                                 }
                                 finally
                                 {
@@ -391,6 +451,7 @@ namespace ApapNativeCapture
                                 *(long*)(basePtr + 8) = qpcNow;
                                 *(int*)(basePtr + 16) = nextSlot;
                                 *(int*)(basePtr + 28) = StatusRunning;
+                                *(uint*)(basePtr + 48) = guardFlags;
                                 seq++;
                                 *(ulong*)(basePtr + 40) = seq;
                                 Thread.MemoryBarrier();

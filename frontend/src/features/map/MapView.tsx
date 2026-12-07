@@ -1,4 +1,5 @@
 import { actionDescription, altitudeAction, isRecordedRoute } from '@/lib/route-departure'
+import { computeFenceRing, resolveDiscoveryDisplay } from '@/lib/discovery-utils'
 import { computeSmoothAltitudeEndPoints } from './elevation-utils'
 import { moveRecordedPoint } from '@/lib/recorded-edit'
 import { api } from '@/lib/api'
@@ -24,7 +25,7 @@ import {
   useTiles,
   useViewer,
 } from '@/lib/queries'
-import type { MapGeometry, MapPointDetails, PlannedWaypoint, TilesMeta, WorldPoint } from '@/lib/types'
+import type { MapGeometry, MapPointDetails, PlannedWaypoint, TilesMeta, TpLanding, WorldPoint } from '@/lib/types'
 import { useUi } from '@/stores/ui'
 import { useRouteDraft } from '@/stores/routeDraft'
 import { useTrackPreview } from '@/stores/trackPreview'
@@ -136,6 +137,35 @@ const addSmoothEndMarkers = (
       .addTo(target)
   }
 }
+const findTpLanding = (wp: WorldPoint | undefined, landings?: TpLanding[]): TpLanding | null => {
+  if (!wp || !landings?.length) return null
+  let best: TpLanding | null = null
+  let bestDist = 25
+  for (const item of landings) {
+    const d = Math.hypot(item.tp_x - wp.x, item.tp_y - wp.y)
+    if (d <= bestDist) {
+      bestDist = d
+      best = item
+    }
+  }
+  return best
+}
+
+const makeLandingBeaconHtml = (headingDeg?: number | null) => {
+  const rot = typeof headingDeg === 'number' && Number.isFinite(headingDeg) ? headingRotation(headingDeg) : null
+  const arrow =
+    rot === null
+      ? ''
+      : `<g transform="rotate(${rot.toFixed(1)} 22 22)">
+          <path d="M22 3.5 L27.2 14.5 L22 12.2 L16.8 14.5 Z" fill="#0ea5e9" stroke="#ffffff" stroke-width="1.4" stroke-linejoin="round" />
+        </g>`
+  return `<svg width="44" height="44" viewBox="0 0 44 44" style="display:block;overflow:visible;filter:drop-shadow(0 1px 3px rgba(0,0,0,.45))">
+    ${arrow}
+    <circle cx="22" cy="22" r="7.5" fill="rgba(14,165,233,0.22)" stroke="#38bdf8" stroke-width="1.5" />
+    <circle cx="22" cy="22" r="3" fill="#ffffff" stroke="#0284c7" stroke-width="1.3" />
+  </svg>`
+}
+
 const consumedMapEvents = new WeakSet<Event>()
 const consumeMapEvent = (event: L.LeafletMouseEvent) => {
   if (event.originalEvent) { consumedMapEvents.add(event.originalEvent); L.DomEvent.stopPropagation(event.originalEvent) }
@@ -213,6 +243,8 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
   const followZoomSet = useRef(false)
   const followedRun = useRef<number | null>(null)
   const playerRef = useRef<L.Marker | null>(null)
+  const combatAnchorRef = useRef<L.Circle | null>(null)
+  const farmCdLayerRef = useRef<L.LayerGroup | null>(null)
   const playerIcon = useRef<{ element: HTMLSpanElement; dot: boolean; heading: number | null; confirmed: boolean } | null>(null)
   const followPan = useRef<{ at: number; target: L.LatLng } | null>(null)
   const [W, H] = geometry.world_size
@@ -848,15 +880,92 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
         : live ? (activePlan ? [{ id: activePlan.route_id, name: activePlan.name, waypoints: activePlan.waypoints }] : [])
           : idleRoutes
     for (const [i, r] of displayedRoutes.entries()) {
-      const paths: PlannedWaypoint[][] = live && activePlan ? activePatrolPaths(activePlan)
+      const rawPaths: PlannedWaypoint[][] = live && activePlan ? activePatrolPaths(activePlan)
         : r === draftRoute && draftPaths ? draftPaths : routePaths<PlannedWaypoint>(r)
+      const wp0 = !isRecordedRoute(r) && rawPaths[0]?.length ? rawPaths[0][0] : undefined
+      const tpLanding = wp0 ? findTpLanding(wp0, geometry.tp_landings) : null
+      const hasDistinctLanding = Boolean(
+        tpLanding && wp0 && Math.hypot(tpLanding.landing_x - wp0.x, tpLanding.landing_y - wp0.y) >= 3,
+      )
+      const paths: PlannedWaypoint[][] =
+        hasDistinctLanding && tpLanding && rawPaths[0]?.length >= 2
+          ? [
+              [{ ...rawPaths[0][0], x: tpLanding.landing_x, y: tpLanding.landing_y }, ...rawPaths[0].slice(1)],
+              ...rawPaths.slice(1),
+            ]
+          : rawPaths
       const planned = historic || editing || live || selected.has(r.id)
       const hovered = !live && r.id === hoverRoute
+      const savedMeta = allSaved.find((sr) => sr.id === r.id)
+      const isFarmRouteCov = Boolean(
+        (savedMeta && savedMeta.farm_profile) || ('farm_profile' in r && (r as { farm_profile?: unknown }).farm_profile),
+      )
+      const unmountedRadius = 35 * upmPlan
+      // 计划覆盖只按线路中各段是否处于坐骑状态渲染：未上坐骑（陆行步行或下坐骑掉落段）35m，上坐骑（陆行骑乘或飞行）等同飞行覆盖
+      const wpActionKinds = (wp: PlannedWaypoint | undefined): string[] =>
+        wp && Array.isArray((wp as { actions?: { kind?: string }[] }).actions)
+          ? (wp as { actions?: { kind?: string }[] }).actions!.map((a) => String(a?.kind ?? '').toLowerCase())
+          : []
       for (const path of paths) {
-        if (planned) band(path, radius, 'coverage', color('coverage'), 'coverage', cornerRadius)
-        else band(path, radius, 'otherRoutes', defs.data?.rainbow[i % (defs.data?.rainbow.length || 1)] ?? color('otherRoutes'), `other:${r.id}`, cornerRadius)
+        const covLayer = planned ? 'coverage' : 'otherRoutes'
+        const covColor = planned
+          ? color('coverage')
+          : (defs.data?.rainbow[i % (defs.data?.rainbow.length || 1)] ?? color('otherRoutes'))
+        const covKey = planned ? 'coverage' : `other:${r.id}`
+        if (path.length >= 2) {
+          // 逐段追踪坐骑状态：刷闪线路默认从地面步行起步，普通线路非陆行段默认在坐骑/飞行态；遇到 mount/takeoff 上坐骑，dismount 下坐骑
+          let onMount = !isFarmRouteCov
+          let segStart = 0
+          let segUnmounted = false
+          const flushSeg = (endIdx: number, unmounted: boolean) => {
+            if (endIdx <= segStart) return
+            const seg = path.slice(segStart, endIdx + 1)
+            band(
+              seg,
+              unmounted ? unmountedRadius : radius,
+              covLayer,
+              covColor,
+              unmounted ? `${covKey}:u35` : covKey,
+              unmounted ? undefined : cornerRadius,
+            )
+          }
+          for (let k = 1; k < path.length; k++) {
+            const prevActs = wpActionKinds(path[k - 1])
+            const curr = path[k]
+            if (prevActs.includes('mount') || prevActs.includes('takeoff')) onMount = true
+            if (prevActs.includes('dismount')) onMount = false
+            // 非陆行段（飞行）必在坐骑上；陆行段若未显式上坐骑则按未上坐骑 35m 渲染
+            if (!curr.ground_arrival && !isFarmRouteCov && !prevActs.includes('dismount')) {
+              onMount = true
+            }
+            const legUnmounted = !onMount || (Boolean(curr.ground_arrival) && !prevActs.includes('mount') && !onMount)
+            if (k === 1) {
+              segUnmounted = legUnmounted
+            } else if (legUnmounted !== segUnmounted) {
+              flushSeg(k - 1, segUnmounted)
+              segStart = k - 1
+              segUnmounted = legUnmounted
+            }
+          }
+          flushSeg(path.length - 1, segUnmounted)
+        } else {
+          const singleUnmounted = isFarmRouteCov || Boolean(path[0]?.ground_arrival)
+          band(path, singleUnmounted ? unmountedRadius : radius, covLayer, covColor, singleUnmounted ? `${covKey}:u35` : covKey, singleUnmounted ? undefined : cornerRadius)
+        }
       }
       if (!planned && !hovered) continue
+      if (hasDistinctLanding && tpLanding && wp0) {
+        L.polyline(
+          [toLatLng(wp0.x, wp0.y), toLatLng(tpLanding.landing_x, tpLanding.landing_y)],
+          {
+            color: hovered ? '#ffffff' : '#94a3b8',
+            weight: 2,
+            opacity: 0.9,
+            dashArray: '3 3',
+            interactive: false,
+          },
+        ).addTo(g.planned)
+      }
       if (!live && !editing && !historic && isRecordedRoute(r)) {
         for (const [p, label] of recordedMarkers<PlannedWaypoint>(r, paths)) {
           const isGather = (p.gather_seconds ?? 0) > 0
@@ -884,6 +993,28 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
         for (const [wpIdx, p] of wps.entries()) {
           if (typeof p.x !== 'number' || typeof p.y !== 'number') continue
           const wpTitle = p.name ? ` (${p.name})` : ''
+          if (wpIdx === 0 && hasDistinctLanding && tpLanding) {
+            // TP 点击点不再标为 1 号点，仅保留轻量点击点标记；实际落点作为 1 号点
+            L.circleMarker(toLatLng(p.x, p.y), {
+              radius: 3.5,
+              color: '#94a3b8',
+              fillColor: '#475569',
+              fillOpacity: .85,
+              weight: 1.5,
+            })
+              .bindTooltip(tooltip(`${r.name} · TP 点击点${wpTitle}`))
+              .addTo(g.planned)
+            L.circleMarker(toLatLng(tpLanding.landing_x, tpLanding.landing_y), {
+              radius: 4.5,
+              color: color('planned'),
+              fillColor: color('planned'),
+              fillOpacity: .95,
+              weight: 1.5,
+            })
+              .bindTooltip(tooltip(`${r.name} · 航点 1 · 实际落点${wpTitle}`))
+              .addTo(g.planned)
+            continue
+          }
           L.circleMarker(toLatLng(p.x, p.y), {
             radius: 4.5,
             color: color('planned'),
@@ -893,6 +1024,31 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
           })
             .bindTooltip(tooltip(`${r.name} · 航点 ${wpIdx + 1}${wpTitle}`))
             .addTo(g.planned)
+        }
+        const fp = savedForSmooth?.farm_profile ?? ('farm_profile' in r ? r.farm_profile : undefined)
+        const farmWps = (savedForSmooth?.waypoints ?? wps) as { x: number; y: number; farm_fence_radius_m?: number; farm_seconds?: number }[]
+        if (fp && farmWps.length >= 1) {
+          const anchors = farmWps.length >= 2 ? farmWps.slice(1) : farmWps
+          const accent = fp.purpose === 'shiny' ? '#f59e0b' : '#f97316'
+          const zoned = anchors.filter((w) => (w.farm_fence_radius_m ?? 0) > 0 || (w.farm_seconds ?? 0) > 0)
+          const circleTargets = zoned.length > 0 ? zoned : (fp.roam_shape === 'zone' && anchors[0] ? [anchors[0]] : [])
+          for (const z of circleTargets) {
+            const rM = (z.farm_fence_radius_m ?? 0) > 0 ? (z.farm_fence_radius_m as number) : fp.fence_radius_m
+            const { fenceRadiusU, ringRadiusU, ringPoints } = computeFenceRing(z.x, z.y, rM, geometry.units_per_meter)
+            L.circle(toLatLng(z.x, z.y), {
+              radius: fenceRadiusU, color: accent, weight: 2, dashArray: '6 5',
+              fillColor: accent, fillOpacity: 0.14, interactive: false,
+            }).addTo(g.planned)
+            L.circle(toLatLng(z.x, z.y), {
+              radius: ringRadiusU, color: '#38bdf8', weight: 1.5, dashArray: '4 4',
+              fill: false, opacity: 0.85, interactive: false,
+            }).addTo(g.planned)
+            for (const pt of ringPoints) {
+              L.circleMarker(toLatLng(pt.x, pt.y), {
+                radius: 3, color: '#38bdf8', weight: 1.2, fillColor: '#0284c7', fillOpacity: 0.9, interactive: false,
+              }).addTo(g.planned)
+            }
+          }
         }
       }
       for (const leg of paths.flatMap(path => routeLegs(path))) {
@@ -1037,7 +1193,7 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
     let cancelledIcons = false
     const reviewMap = discoveryReviews.data?.reviews ?? {}
     const roughPosition = (item: typeof sightings.data extends { groups: (infer T)[] } | undefined ? T : never): [number, number] | null => {
-      const candidates = [item.estimated_position, item.player_pose, item.estimated_player_pose]
+      const candidates = [item.position, item.estimated_position, item.player_pose, item.estimated_player_pose]
       for (const c of candidates) {
         if (Array.isArray(c) && c.length === 2 && c.every((v) => typeof v === 'number' && Number.isFinite(v))) {
           return c as [number, number]
@@ -1060,8 +1216,8 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
         : (data?.groups ?? [])
       const visibleGroups = rawPool.filter((item) => {
         if (!located(item) && !roughPosition(item)) return false
-        // 特殊奇波按北京时间每日 04:00 刷新，过期记录自动从地图隐藏（仍保留在「发现」历史列表）
-        if (key === 'sightings' && !isFresh(item, refreshCycle)) return false
+        // 特殊奇波与奇波蛋统一按北京时间每日 04:00 刷新过期，过期记录自动从地图隐藏（仍保留在「发现」全部历史）
+        if (!isFresh(item, refreshCycle)) return false
         const rkey = `${key}:${item.group_id ?? item.ref}`
         const rev = reviewMap[rkey]
         if (rev && (rev.status === 'false_positive' || rev.status === 'captured')) return false
@@ -1069,44 +1225,68 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
       })
       const drawnSites = new Set<string>()
       for (const item of visibleGroups) {
-        const isLoc = located(item)
-        const pos = isLoc ? item.position : roughPosition(item)
+        const resolved = resolveDiscoveryDisplay(item)
+        const isLoc = resolved.isLocated
+        const pos = resolved.pos
         if (!pos) continue
         const siteId = isLoc && key === 'sightings' ? item.fixed_site_id : undefined
         if (siteId && drawnSites.has(siteId)) continue
         if (siteId) drawnSites.add(siteId)
         const siteCount = siteId ? visibleGroups.filter((other) => other.fixed_site_id === siteId).length : 1
-        const isUnknownFlash = (item as { classification?: string }).classification === 'unknown_flashing'
-        const isSuspected = !isUnknownFlash && (!isLoc || Boolean(item.suspected) || Boolean((item as { boss_suspect?: unknown }).boss_suspect))
-        const isRegionMerged = !isUnknownFlash && Boolean(item.region_merged)
-        const regionSiteCount = Number(item.region_site_count ?? 0)
+        const isUnknownFlash = resolved.isUnknownFlash
+        const isSuspected = resolved.isSuspected
+        const isRegionMerged = resolved.isRegionMerged
+        const regionSiteCount = resolved.regionSiteCount
         const isEggDiscovery = key === 'eggs'
         const candidateSpecies = key === 'sightings' && !isUnknownFlash
           ? speciesForDiscovery(geometry, item.fixed_site_id, pos, item.fixed_site_label)
           : []
         const el = document.createElement('span')
-        el.className = `map-discovery map-discovery-marker ${isEggDiscovery ? 'map-egg' : ''} ${isRegionMerged ? 'map-discovery-region' : ''} ${isSuspected || isUnknownFlash ? 'map-suspected' : ''}`.trim()
+        const useDirectionArrow = isSuspected && !isUnknownFlash
+        el.className = useDirectionArrow
+          ? 'map-discovery-arrow'
+          : `map-discovery map-discovery-marker ${isEggDiscovery ? 'map-egg' : ''} ${isRegionMerged ? 'map-discovery-region' : ''} ${isUnknownFlash ? 'map-suspected' : ''}`.trim()
         el.style.position = 'relative'
-        // 发现图标（特殊奇波与奇波蛋）统一使用浅橙底 + 橙描边，与官方点位图标清晰区分
-        el.style.borderColor =
-          isUnknownFlash ? '#f59e0b' : key === 'eggs' ? '#fb923c' : isFresh(item, refreshCycle) ? '#fb923c' : '#fdba74'
-        if (isSuspected || isUnknownFlash) {
-          el.style.opacity = isUnknownFlash ? '0.78' : '0.58'
-          el.style.borderStyle = 'dashed'
+        if (useDirectionArrow) {
+          const arrowFill = isEggDiscovery ? '#facc15' : '#a855f7'
+          const arrowStroke = isEggDiscovery ? '#713f12' : '#3b0764'
+          const hasBearing = typeof item.bearing_deg === 'number' && Number.isFinite(item.bearing_deg)
+          const rotDeg = hasBearing ? (((item.bearing_deg as number) % 360) + 360) % 360 : 0
+          el.style.display = 'inline-flex'
+          el.style.alignItems = 'center'
+          el.style.justifyContent = 'center'
+          el.style.width = '28px'
+          el.style.height = '28px'
+          el.style.cursor = 'pointer'
+          el.innerHTML = `<svg width="28" height="28" viewBox="0 0 28 28" style="display:block;overflow:visible;filter:drop-shadow(0 1px 3px rgba(0,0,0,0.65))">${
+            hasBearing
+              ? ''
+              : `<circle cx="14" cy="14" r="11" fill="none" stroke="${arrowFill}" stroke-width="1.5" stroke-dasharray="3 2.5" opacity="0.85" />`
+          }<g transform="rotate(${rotDeg.toFixed(1)} 14 14)"><path d="M14 2.5 L21.5 22 L14 17.6 L6.5 22 Z" fill="${arrowFill}" stroke="${arrowStroke}" stroke-width="1.6" stroke-linejoin="round" /></g></svg>`
+        } else {
+          // 发现图标（特殊奇波与奇波蛋）统一使用浅橙底 + 橙描边，与官方点位图标清晰区分
+          el.style.borderColor =
+            isUnknownFlash ? '#f59e0b' : key === 'eggs' ? '#fb923c' : isFresh(item, refreshCycle) ? '#fb923c' : '#fdba74'
+          if (isUnknownFlash) {
+            el.style.opacity = '0.78'
+            el.style.borderStyle = 'dashed'
+          }
+          if (isLoc && !isSuspected && !isUnknownFlash && (key === 'eggs' || isFresh(item, refreshCycle)))
+            el.style.boxShadow = '0 0 0 2px rgba(251, 146, 60, 0.45), 0 2px 6px rgba(0, 0, 0, 0.28)'
         }
-        if (isLoc && !isSuspected && !isUnknownFlash && (key === 'eggs' || isFresh(item, refreshCycle)))
-          el.style.boxShadow = '0 0 0 2px rgba(251, 146, 60, 0.45), 0 2px 6px rgba(0, 0, 0, 0.28)'
         let baseImgEl: HTMLImageElement | null = null
         let hoverAvatarEl: HTMLImageElement | null = null
         const portraitUrls: string[] = []
-        if (isUnknownFlash) {
+        if (useDirectionArrow) {
+          // 疑似/未落位目标保持方向箭头图标，保留完整悬停卡片、截图与点击复核能力
+        } else if (isUnknownFlash) {
           el.textContent = '?'
           el.style.fontWeight = '700'
           el.style.fontSize = '15px'
           el.style.color = '#f59e0b'
           el.style.background = 'rgba(24, 24, 27, 0.78)'
         } else {
-          el.textContent = key === 'eggs' ? '◇' : isSuspected ? '?' : '!'
+          el.textContent = key === 'eggs' ? '◇' : '!'
           void portraitSource(key === 'eggs' ? 'egg' : 'special').then((url) => {
             if (cancelledIcons || !url) return
             const image = document.createElement('img')
@@ -1122,12 +1302,7 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
             avatar.style.cssText = `position:absolute;inset:0;margin:auto;width:${avatarPx}px;height:${avatarPx}px;border-radius:9999px;object-fit:contain;transition:opacity 280ms ease;opacity:0;pointer-events:none;`
             hoverAvatarEl = avatar
             el.replaceChildren(image, avatar)
-            if (isSuspected) {
-              const q = document.createElement('span')
-              q.textContent = '?'
-              q.className = 'absolute -right-1 -top-1 rounded-full bg-warning px-1 text-[10px] font-bold text-warning-foreground'
-              el.append(q)
-            } else if (siteCount > 1) {
+            if (siteCount > 1) {
               const badge = document.createElement('span')
               badge.textContent = String(siteCount)
               badge.className = 'absolute -right-1 -top-1 rounded-full bg-primary px-1 text-[10px] text-primary-foreground'
@@ -1169,7 +1344,11 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
         const suspectTag = isWorldFallback
           ? '3D浮标兜底·玩家附近'
           : !isLoc ? '未精确定位' : (item as { boss_suspect?: unknown }).boss_suspect ? '临近Boss待复核' : '疑似待复核'
-        const accentColor = isUnknownFlash ? '#f59e0b' : key === 'eggs' ? color('eggs') : '#fb923c'
+        const accentColor = isUnknownFlash
+          ? '#f59e0b'
+          : useDirectionArrow
+            ? (isEggDiscovery ? '#facc15' : '#a855f7')
+            : key === 'eggs' ? color('eggs') : '#fb923c'
 
         const tipBox = document.createElement('div')
         tipBox.className = 'map-discovery-tip-card'
@@ -1442,15 +1621,60 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
     const livePulses = active && !historic
       ? (paths.length > 0 ? (activePlan?.scan_pulses ?? []).map((p) => ({ x: p.x, y: p.y, radius: pulseRadiusUnits })) : [])
       : reportPulses
-    const radius = !historic
+    const mountedRadius = !historic
       ? (quickScanOn ? 78 * upm : 55 * upm)
       : (liveSweptRadius > 0 ? liveSweptRadius : (reportPulses.length > 0 ? Math.max(baseSweepRadius, 55 * upm) : baseSweepRadius))
+    const unmountedActualRadius = 35 * upm
+    // 实际覆盖严格按轨迹点实时是否处于坐骑状态分段：未上坐骑 35m，上坐骑（天上/地上）等同飞行覆盖
     const specs: CoverageSpec[] = []
     for (const kind of ['estimated', 'input_track_fix'] as const) {
       const segments = paths.filter(segment => segment[0]?.kind === kind)
-      if (radius > 0 && segments.length) specs.push({ id: `trajectory:${kind}`, layer: 'estCoverage',
-        paths: segments, radius, pulses: kind === 'estimated' ? livePulses : undefined,
-        color: colors.estCoverage ?? '#ff5964' })
+      if (!segments.length) continue
+      const mountedSegs: typeof segments = []
+      const unmountedSegs: typeof segments = []
+      for (const seg of segments) {
+        let curFlag: boolean | null = null
+        let curRun: typeof seg = []
+        for (const pt of seg) {
+          const isUnmounted = (pt as { mounted?: boolean }).mounted === false
+          if (curFlag === null) {
+            curFlag = isUnmounted
+            curRun = [pt]
+          } else if (isUnmounted === curFlag) {
+            curRun.push(pt)
+          } else {
+            // 衔接点保留到下一段，保证覆盖带连续不断裂
+            curRun.push(pt)
+            if (curFlag) unmountedSegs.push(curRun)
+            else mountedSegs.push(curRun)
+            curFlag = isUnmounted
+            curRun = [pt]
+          }
+        }
+        if (curRun.length) {
+          if (curFlag) unmountedSegs.push(curRun)
+          else mountedSegs.push(curRun)
+        }
+      }
+      if (mountedRadius > 0 && mountedSegs.length) {
+        specs.push({
+          id: `trajectory:${kind}:mounted`,
+          layer: 'estCoverage',
+          paths: mountedSegs,
+          radius: mountedRadius,
+          pulses: kind === 'estimated' ? livePulses : undefined,
+          color: colors.estCoverage ?? '#ff5964',
+        })
+      }
+      if (unmountedActualRadius > 0 && unmountedSegs.length) {
+        specs.push({
+          id: `trajectory:${kind}:unmounted`,
+          layer: 'estCoverage',
+          paths: unmountedSegs,
+          radius: unmountedActualRadius,
+          color: colors.estCoverage ?? '#ff5964',
+        })
+      }
     }
     if (!specs.some((s) => s.pulses && s.pulses.length > 0) && livePulses.length > 0) {
       specs.push({ id: 'trajectory:pulses', layer: 'estCoverage', paths: [], radius: pulseRadiusUnits,
@@ -1545,19 +1769,100 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
     }
     const visible = draftRoute.input_track ? new Set(draftPaths?.flat()) : null
     const markers = draftPaths && isRecordedRoute(draftRoute) ? recordedMarkers(draftRoute, draftPaths) : null
+    const draftLanding = !isRecordedRoute(draftRoute)
+      ? findTpLanding(draftRoute.waypoints[0], geometry.tp_landings)
+      : null
+    const draftHasDistinctLanding = Boolean(
+      draftLanding &&
+        draftRoute.waypoints[0] &&
+        Math.hypot(
+          draftLanding.landing_x - draftRoute.waypoints[0].x,
+          draftLanding.landing_y - draftRoute.waypoints[0].y,
+        ) >= 3,
+    )
     if (!isRecordedRoute(draftRoute)) {
       addSmoothEndMarkers(group, draftRoute)
+      if (draftLanding) {
+        const headingText =
+          typeof draftLanding.heading_deg === 'number' && Number.isFinite(draftLanding.heading_deg)
+            ? ` · 落地朝向 ${Math.round(draftLanding.heading_deg)}°`
+            : ''
+        const sampleText = draftLanding.samples ? `（${draftLanding.samples} 次实测）` : ''
+        L.marker(toLatLng(draftLanding.landing_x, draftLanding.landing_y), {
+          zIndexOffset: -20,
+          bubblingMouseEvents: false,
+          icon: L.divIcon({
+            html: makeLandingBeaconHtml(draftLanding.heading_deg),
+            className: '',
+            iconSize: [44, 44],
+            iconAnchor: [22, 22],
+          }),
+        })
+          .bindTooltip(tooltip(`实际传送落点${headingText}${sampleText}`))
+          .addTo(group)
+      }
+    }
+    if (draftRoute.farm_profile && draftRoute.waypoints.length >= 1) {
+      const fp = draftRoute.farm_profile
+      const anchors = draftRoute.waypoints.length >= 2 ? draftRoute.waypoints.slice(1) : draftRoute.waypoints
+      const accent = fp.purpose === 'shiny' ? '#f59e0b' : '#f97316'
+      const zoned = anchors.filter((w) => (w.farm_fence_radius_m ?? 0) > 0 || (w.farm_seconds ?? 0) > 0)
+      const circleTargets = zoned.length > 0 ? zoned : (fp.roam_shape === 'zone' && anchors[0] ? [anchors[0]] : [])
+      for (const z of circleTargets) {
+        const rM = (z.farm_fence_radius_m ?? 0) > 0 ? (z.farm_fence_radius_m as number) : fp.fence_radius_m
+        const { fenceRadiusU, ringRadiusU, ringPoints } = computeFenceRing(z.x, z.y, rM, geometry.units_per_meter)
+        L.circle(toLatLng(z.x, z.y), {
+          radius: fenceRadiusU, color: accent, weight: 2, dashArray: '6 5',
+          fillColor: accent, fillOpacity: 0.14, interactive: false,
+        }).addTo(group)
+        L.circle(toLatLng(z.x, z.y), {
+          radius: ringRadiusU, color: '#38bdf8', weight: 1.5, dashArray: '4 4',
+          fill: false, opacity: 0.85, interactive: false,
+        }).addTo(group)
+        for (const pt of ringPoints) {
+          L.circleMarker(toLatLng(pt.x, pt.y), {
+            radius: 3, color: '#38bdf8', weight: 1.2, fillColor: '#0284c7', fillOpacity: 0.9, interactive: false,
+          }).addTo(group)
+        }
+      }
+      if (fp.loop_mode !== 'once' && anchors.length >= 2) {
+        const first = anchors[0]
+        const last = anchors[anchors.length - 1]
+        L.polyline([toLatLng(last.x, last.y), toLatLng(first.x, first.y)], {
+          color: accent,
+          weight: 2,
+          dashArray: '6 5',
+          opacity: 0.75,
+          interactive: false,
+        }).addTo(group)
+      }
     }
     for (const [index, p] of draftRoute.waypoints.entries()) {
       if (visible && !p.departure_ref && !visible.has(p)) continue
+      const isTpClickWithLanding = index === 0 && draftHasDistinctLanding && Boolean(draftLanding)
+      if (isTpClickWithLanding && draftLanding) {
+        // TP 点击点（含 Boss 传送点）不再标为 1 号点，保留轻量点击点标记供参考
+        L.circleMarker(toLatLng(p.x, p.y), {
+          radius: 4,
+          color: '#94a3b8',
+          fillColor: '#475569',
+          fillOpacity: .9,
+          weight: 1.5,
+        })
+          .bindTooltip(tooltip(`TP 点击点 · ${p.name || '传送起点'}`))
+          .on('click', event => { consumeMapEvent(event); useRouteDraft.getState().select(p.id) })
+          .addTo(group)
+      }
+      const markerX = isTpClickWithLanding && draftLanding ? draftLanding.landing_x : p.x
+      const markerY = isTpClickWithLanding && draftLanding ? draftLanding.landing_y : p.y
       const role = markers?.get(p)
       const isGather = (p.gather_seconds ?? 0) > 0
       const el = document.createElement('span')
       el.className = `map-waypoint ${isGather ? '!bg-emerald-600 !text-white ring-2 ring-emerald-300' : p.must_reach ? 'ring-2 ring-warning' : ''} ${selectedWaypoint === p.id ? 'map-waypoint-selected' : ''}`
       el.textContent = isGather ? '采' : String(index + 1)
       el.dataset.mapWaypointId = p.id
-      const marker = L.marker(toLatLng(p.x, p.y), {
-        draggable: mapEditing && !routeSaving && !p.departure_ref,
+      const marker = L.marker(toLatLng(markerX, markerY), {
+        draggable: mapEditing && !routeSaving && !p.departure_ref && !isTpClickWithLanding,
         bubblingMouseEvents: false,
         autoPan: true,
         icon: L.divIcon({ html: el, className: '', iconSize: [24, 24], iconAnchor: [12, 12] }),
@@ -1655,7 +1960,7 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
       map.off('mousemove', move)
       map.off('mouseout', leave)
     }
-  }, [editing, draftRoute, draftPaths, trackPreview, selectedWaypoint, mapEditing, routeSaving])
+  }, [editing, draftRoute, draftPaths, trackPreview, selectedWaypoint, mapEditing, routeSaving, geometry.units_per_meter, geometry.tp_landings])
 
   useEffect(() => {
     const group = groups.current.routeIssues
@@ -1766,6 +2071,93 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
       : heading === null
         ? '引擎估计位置；角色朝向未确认'
         : '引擎估计位置；箭头为镜头先验，角色朝向未确认'
+
+  const combatAnchorRaw = !historic && !editing && !recording && active ? String(snapshot.info?.['战斗锚点圈'] ?? '') : ''
+  const farmCdRaw = !historic && !editing && !recording ? String(snapshot.info?.['围栏刷新冷却'] ?? '') : ''
+  const [cdNowSec, setCdNowSec] = useState(() => Math.floor(Date.now() / 1000))
+
+  useEffect(() => {
+    if (!farmCdRaw) return
+    setCdNowSec(Math.floor(Date.now() / 1000))
+    const timer = window.setInterval(() => setCdNowSec(Math.floor(Date.now() / 1000)), 1000)
+    return () => window.clearInterval(timer)
+  }, [farmCdRaw])
+
+  useEffect(() => {
+    const group = groups.current.player
+    if (!group) return
+    if (farmCdLayerRef.current) {
+      group.removeLayer(farmCdLayerRef.current)
+      farmCdLayerRef.current = null
+    }
+    if (!farmCdRaw) return
+    let items: { name?: string; x: number; y: number; radius_m?: number; ready_at: number; kills?: number }[] = []
+    try {
+      const parsed = JSON.parse(farmCdRaw)
+      if (Array.isArray(parsed)) items = parsed
+    } catch {
+      return
+    }
+    const layer = L.layerGroup()
+    let count = 0
+    for (const it of items) {
+      if (!Number.isFinite(it?.x) || !Number.isFinite(it?.y) || !Number.isFinite(it?.ready_at)) continue
+      const rem = Math.ceil(it.ready_at - cdNowSec)
+      if (rem <= 0) continue
+      count += 1
+      const mm = String(Math.floor(rem / 60)).padStart(2, '0')
+      const ss = String(rem % 60).padStart(2, '0')
+      const rM = Number.isFinite(it.radius_m) && (it.radius_m ?? 0) > 0 ? (it.radius_m as number) : 25
+      L.circle(toLatLng(it.x, it.y), {
+        radius: rM * geometry.units_per_meter,
+        color: '#38bdf8',
+        weight: 1.5,
+        dashArray: '4 4',
+        fillColor: '#0ea5e9',
+        fillOpacity: 0.12,
+        interactive: false,
+      }).addTo(layer)
+      const killsTag = (it.kills ?? 0) > 0 ? ` · 清${it.kills}` : ''
+      const labelHtml = `<div style="display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:999px;background:rgba(15,23,42,0.38);backdrop-filter:blur(2px);border:1px solid rgba(56,189,248,0.45);color:rgba(224,242,254,0.92);font-size:11px;font-weight:700;white-space:nowrap;pointer-events:none;font-variant-numeric:tabular-nums;">⏱ ${mm}:${ss}${killsTag}</div>`
+      L.marker(toLatLng(it.x, it.y), {
+        interactive: false,
+        icon: L.divIcon({
+          html: labelHtml,
+          className: '',
+          iconSize: [0, 0],
+          iconAnchor: [38, 12],
+        }),
+      }).addTo(layer)
+    }
+    if (count > 0) {
+      layer.addTo(group)
+      farmCdLayerRef.current = layer
+    }
+  }, [farmCdRaw, cdNowSec, geometry.units_per_meter])
+
+  useEffect(() => {
+    const group = groups.current.player
+    if (!group) return
+    if (combatAnchorRef.current) {
+      group.removeLayer(combatAnchorRef.current)
+      combatAnchorRef.current = null
+    }
+    if (!combatAnchorRaw) return
+    const parts = combatAnchorRaw.split(',').map(Number)
+    if (parts.length < 3 || parts.some((v) => !Number.isFinite(v)) || parts[2] <= 0) return
+    const [ax, ay, rM] = parts
+    combatAnchorRef.current = L.circle(toLatLng(ax, ay), {
+      radius: rM * geometry.units_per_meter,
+      color: '#ef4444',
+      weight: 2,
+      dashArray: '5 4',
+      fillColor: '#ef4444',
+      fillOpacity: 0.16,
+      interactive: false,
+    })
+      .bindTooltip(tooltip(`临时战斗范围 ${rM}m（走出后触发 CNN 扫描）`))
+      .addTo(group)
+  }, [combatAnchorRaw, geometry.units_per_meter])
 
   useEffect(() => {
     const map = mapRef.current, group = groups.current.player

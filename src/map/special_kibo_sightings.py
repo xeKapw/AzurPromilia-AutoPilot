@@ -388,7 +388,8 @@ def egg_category_confirmed(record):
     保留历史世界/模型确认、多次观测与当前策略 anchor 的资格；双源轨迹
     继续完整复验。坐标是否可显示仍由各坐标消费者独立核验。
     """
-    return bool(record.get('world_confirmed') or record.get('model_temporal_confirmed')
+    return bool(record.get('world_confirmed') or record.get('world_buoy_confirmed')
+                or record.get('distance_confirmed') or record.get('model_temporal_confirmed')
                 or shared_egg_temporal_confirmed(record)
                 or record.get('observations', 0) >= 2 or _trusted_anchor(record))
 
@@ -549,7 +550,10 @@ def observe_egg_sightings(records, detections, frame, *, units_per_meter,
         elif world:
             matched["world_confirmed"] = True
             matched["world_marker_seen_at"] = max(now, matched.get("world_marker_seen_at", now))
-        matched["unconfirmed"] = not egg_category_confirmed(matched)
+        if matched.get("unconfirmed") is False or egg_category_confirmed(matched):
+            matched["unconfirmed"] = False
+        else:
+            matched["unconfirmed"] = True
         if observed is not None:
             observed.append(matched)
         claimed.add(matched["id"])
@@ -756,14 +760,17 @@ class SpecialKiboSightings:
                 candidate_spawns=candidate_ids, candidate_status=cand_status,
                 angular_uncertainty_deg=22, detection_persistence_limit_m=ICON_PERSISTENCE_M,
                 creature_confirmed=False)
-            if confirmed:
-                # A world marker confirms kind/presence only, never coordinates.
+            if confirmed or matched.get("world_buoy_confirmed") or matched.get("distance_confirmed"):
+                # A world marker / 3D buoy confirms kind/presence only, never coordinates; monotonic once confirmed.
                 matched["suspected"] = False
-                matched["world_marker_confirmed_at"] = now
+                if confirmed:
+                    matched["world_marker_confirmed_at"] = now
             elif (matched.get("classification") == "special_kibo_candidate"
                   and matched.get("observations", 0) >= 2
                   and float((matched.get("icon") or {}).get("confidence") or 0.0) >= 0.90):
                 # 高置信度 CNN 连续多次明确命中时，直接转为已确认（单帧/低分边缘候选仍保留疑似）
+                matched["suspected"] = False
+            elif matched.get("suspected") is False:
                 matched["suspected"] = False
             self.last_seen[matched["id"]] = now
             claimed.add(matched["id"])

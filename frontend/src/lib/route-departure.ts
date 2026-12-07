@@ -46,8 +46,12 @@ export function isGatherRoute(route?: Pick<Route, 'waypoints'> | null): boolean 
   return Boolean(route?.waypoints?.some((w) => typeof w.gather_seconds === 'number' && w.gather_seconds > 0))
 }
 
-export function isFarmRoute(route?: Pick<Route, 'waypoints'> | null): boolean {
-  return Boolean(route?.waypoints?.some((w) => typeof w.farm_seconds === 'number' && w.farm_seconds > 0))
+export function isFarmRoute(route?: Pick<Route, 'waypoints' | 'farm_profile'> | null): boolean {
+  return Boolean(route?.farm_profile) || Boolean(route?.waypoints?.some((w) => typeof w.farm_seconds === 'number' && w.farm_seconds > 0))
+}
+
+export function isShinyFarmRoute(route?: Pick<Route, 'farm_profile'> | null): boolean {
+  return route?.farm_profile?.purpose === 'shiny'
 }
 
 export function isRecordedRoute(route: Pick<Route, 'id' | 'follow_mode' | 'input_track' | 'macro_track'>) {

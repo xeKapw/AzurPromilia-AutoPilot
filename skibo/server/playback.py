@@ -76,8 +76,6 @@ def check_playback(raw, world, config):
         from src.map.patrol_drafts import landmark_tp_names, _tp_label
         result['departure'] = _tp_label(target, landmark_tp_names(world)) or f"目录点 ({target['x']:g}, {target['y']:g})"
         result['ground_space_confirmed'] = route.departure_input == 'ground_space_confirmed'
-        if any(wp.recording_gap_before for wp in route.waypoints):
-            raise ValueError('航点之间存在录制缺口，不能确认连续路线。')
         if route.recorded_edit is not None:
             if config.get(BACKGROUND_CONFIG_KEY, False):
                 raise ValueError('派生录制仅支持前台位置反馈跟线。')

@@ -933,6 +933,24 @@ BACKENDS = {"sift": SiftCorridorLocalizer, "loftr": LoftrLocalizer}
 
 
 def create_localizer(backend: str, corridor: CorridorImage, **options):
+    if backend in ("sift_b", "direct_d", "spectral_e", "phase_f"):
+        from .experimental_localizers import (
+            DirectGaussNewtonLocalizer,
+            PhaseCorrelateLocalizer,
+            PureSiftLocalizer,
+            SpectralFftLocalizer,
+        )
+        exp_map = {
+            "sift_b": PureSiftLocalizer,
+            "direct_d": DirectGaussNewtonLocalizer,
+            "spectral_e": SpectralFftLocalizer,
+            "phase_f": PhaseCorrelateLocalizer,
+        }
+        cls = exp_map[backend]
+        allowed_opts = {k: v for k, v in options.items() if k in ("icon_mask_enabled",)}
+        return cls(corridor, **allowed_opts)
+    if backend == "loftr_c":
+        raise LocalizerUnavailable("方案 C（LoFTR）依赖 PyTorch/CUDA 与外部权重，当前不可用")
     cls = BACKENDS.get(backend)
     if cls is None:
         raise LocalizerUnavailable(f"未知定位后端：{backend}")

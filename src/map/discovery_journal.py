@@ -598,6 +598,59 @@ class DiscoveryJournal:
                                 recent_row['estimated_world'] = proj2
                                 recent_row['edge_clamped'] = False
                                 recent_row['world_3d_range'] = w3_entry2
+                            # 2D多帧方位 + 3D多帧球面距离联合打分：奇波蛋与特殊奇波统一执行，近距竞争点自动转区域合并
+                            try:
+                                from src.map.fixed_sites import score_catalog_sites_joint
+                                cur_bind = recent_row.get('fixed_site_binding')
+                                already_locked = (
+                                    isinstance(cur_bind, dict)
+                                    and cur_bind.get('status') in ('associated', 'catalog_associated', 'region_merged')
+                                )
+                                if not already_locked:
+                                    cand_sites = self._joint_candidate_sites(cat)
+                                    if not cand_sites:
+                                        from src.diagnostics.health_bus import get_health_bus
+                                        get_health_bus().warn('empty_catalog_sites', 'discovery_journal',
+                                                              f'{cat} 候选目录点表为空，无法执行 2D+3D 联合打分')
+                                    brg_north = math.degrees(math.atan2(float(off2[0]), -float(off2[1]))) % 360.0
+                                    joint = score_catalog_sites_joint(
+                                        recent_row, cand_sites,
+                                        units_per_meter=self.units,
+                                        ground_z_fn=gfn2,
+                                        current_pose=(float(pxy[0]), float(pxy[1])),
+                                        current_bearing_deg=brg_north,
+                                    )
+                                    j_status = joint.get('status') if isinstance(joint, dict) else None
+                                    if j_status in ('associated', 'region_merged') and joint.get('catalog_position'):
+                                        from src.diagnostics.health_bus import get_health_bus
+                                        get_health_bus().inc(f'joint_{cat}_{j_status}')
+                                        j_pos = list(joint['catalog_position'])
+                                        recent_row['position'] = j_pos
+                                        recent_row['estimated_world'] = j_pos
+                                        recent_row['edge_clamped'] = False
+                                        recent_row['fixed_site_binding'] = joint
+                                        recent_row['fixed_site_binding_diagnostics'] = dict(
+                                            status=j_status, reason=joint.get('reason'),
+                                            site_id=joint.get('site_id'),
+                                        )
+                                        if joint.get('site_id'):
+                                            recent_row['fixed_site_id'] = joint['site_id']
+                                        if j_status == 'region_merged':
+                                            recent_row['region_merged'] = True
+                                            recent_row['region_site_count'] = int(joint.get('region_site_count') or 2)
+                                            if joint.get('region_site_ids'):
+                                                recent_row['region_site_ids'] = list(joint['region_site_ids'])
+                                            recent_row['position_source'] = 'region_merged_evidence'
+                                            recent_row['coordinate_status'] = 'region_merged_evidence'
+                                        if cat == 'egg':
+                                            recent_row['unconfirmed'] = False
+                                        else:
+                                            recent_row['suspected'] = False
+                                            recent_row['classification'] = 'special_kibo'
+                            except Exception as exc:
+                                from src.diagnostics.health_bus import get_health_bus
+                                get_health_bus().error('joint_score_world_range', 'discovery_journal',
+                                                       f'{cat} 3D浮标联合打分异常', exc=exc)
                         if cat == 'egg':
                             self._egg_dirty = True
                         continue
@@ -688,6 +741,39 @@ class DiscoveryJournal:
                         self._log(f"3D 浮标兜底发现疑似奇波蛋（距约 {dm}m，玩家位置 x {px:.1f} · y {py:.1f}）", notify=True)
             self._publish_live_snapshot()
 
+    def _joint_candidate_sites(self, label):
+        """统一提取多帧 2D+3D 联合打分所需的目录点位字典列表（奇波蛋与特殊奇波双通道共用）。"""
+        state = getattr(self, '_shared_runtime', None)
+        binder = getattr(state, 'binder', None) if state is not None else None
+        raw_sites = (binder.sites.get(label) if (binder is not None and isinstance(getattr(binder, 'sites', None), dict)) else None) or ()
+        if not raw_sites and label == 'egg' and isinstance(self.fixed_catalog, dict):
+            raw_sites = self.fixed_catalog.get('eggs') or ()
+        out = []
+        # 特殊奇波附加 3D 刷点高程 z，便于直接算真实 3D 球面距
+        z_pts = self._spawn_points_3d if label == 'special' else ()
+        for s in raw_sites:
+            if not isinstance(s, dict):
+                continue
+            pos = s.get('position')
+            if not isinstance(pos, (list, tuple)) or len(pos) < 2:
+                continue
+            sx, sy = float(pos[0]), float(pos[1])
+            sz = float(pos[2]) if len(pos) >= 3 and isinstance(pos[2], (int, float)) else None
+            if sz is None and z_pts:
+                best_dz = 2.5 * self.units
+                for zx, zy, zz in z_pts:
+                    d_xy = math.hypot(zx - sx, zy - sy)
+                    if d_xy <= best_dz:
+                        best_dz = d_xy
+                        sz = zz
+            item = dict(s)
+            item['position'] = [sx, sy, sz] if sz is not None else [sx, sy]
+            out.append(item)
+        if not out and label == 'special':
+            for idx_z, (zx, zy, zz) in enumerate(z_pts):
+                out.append(dict(site_id=f'spawn_3d_{idx_z}', kind='special', position=[zx, zy, zz]))
+        return out
+
     def _inherit_seed_binding(self, label, record, track_id):
         """先前原帧位置与当前双帧类别确认分开核验，不借跨轨seed补坐标。"""
         if track_id is None:
@@ -761,6 +847,63 @@ class DiscoveryJournal:
                 record['fixed_site_binding'] = result
                 if result.get('source_evidence'):
                     record['fixed_site_binding_source'] = deepcopy(result['source_evidence'][-1])
+            # 多帧 2D 射线 + 3D 球面距联合补强：当单帧绑定仍停留在 bearing/ambiguous 时，
+            # 统一对奇波蛋与特殊奇波运行多帧联合打分，支持近距竞争点自动区域合并
+            if (result.get('status') not in ('catalog_associated', 'associated', 'region_merged')
+                    and not retain):
+                try:
+                    from src.map.fixed_sites import score_catalog_sites_joint
+                    cand_sites = self._joint_candidate_sites(label)
+                    if not cand_sites:
+                        from src.diagnostics.health_bus import get_health_bus
+                        get_health_bus().warn('empty_catalog_sites', 'discovery_journal',
+                                              f'{label} 候选目录点表为空，无法执行 2D+3D 联合打分')
+                    pxy_b = (pose_evidence.get('position') if isinstance(pose_evidence, dict)
+                             else getattr(pose_evidence, 'position', None))
+                    off_b = ((record.get('icon') or {}).get('pixel_offset')
+                             or (record.get('icon') or {}).get('offset_px')
+                             or record.get('pixel_offset'))
+                    brg_b = (math.degrees(math.atan2(float(off_b[0]), -float(off_b[1]))) % 360.0
+                             if (isinstance(off_b, (list, tuple)) and len(off_b) == 2
+                                 and math.hypot(float(off_b[0]), float(off_b[1])) > 1.0) else None)
+                    joint_b = score_catalog_sites_joint(
+                        record, cand_sites,
+                        units_per_meter=self.units,
+                        current_pose=pxy_b,
+                        current_bearing_deg=brg_b,
+                    )
+                    jb_status = joint_b.get('status') if isinstance(joint_b, dict) else None
+                    if jb_status in ('associated', 'region_merged') and joint_b.get('catalog_position'):
+                        from src.diagnostics.health_bus import get_health_bus
+                        get_health_bus().inc(f'joint_{label}_{jb_status}')
+                        jpos_b = list(joint_b['catalog_position'])
+                        record['position'] = jpos_b
+                        record['estimated_world'] = jpos_b
+                        record['edge_clamped'] = False
+                        record['fixed_site_binding'] = joint_b
+                        record['fixed_site_binding_diagnostics'] = dict(
+                            status=jb_status, reason=joint_b.get('reason'),
+                            site_id=joint_b.get('site_id'),
+                            frame_id=source['frame_id'], captured_at=source['captured_at'],
+                        )
+                        if joint_b.get('site_id'):
+                            record['fixed_site_id'] = joint_b['site_id']
+                        if jb_status == 'region_merged':
+                            record['region_merged'] = True
+                            record['region_site_count'] = int(joint_b.get('region_site_count') or 2)
+                            if joint_b.get('region_site_ids'):
+                                record['region_site_ids'] = list(joint_b['region_site_ids'])
+                            record['position_source'] = 'region_merged_evidence'
+                            record['coordinate_status'] = 'region_merged_evidence'
+                        if label == 'egg':
+                            record['unconfirmed'] = False
+                        else:
+                            record['suspected'] = False
+                            record['classification'] = 'special_kibo'
+                except Exception as exc:
+                    from src.diagnostics.health_bus import get_health_bus
+                    get_health_bus().error('joint_score_bind', 'discovery_journal',
+                                           f'{label} 实时联合打分异常', exc=exc)
             self._egg_dirty = self._egg_dirty or label == 'egg'
         elif (result.get('status') == 'catalog_associated'
                 and [record.get(key) for key in ('run_id', 'route_id', 'map_id')] == list(context)):
@@ -967,6 +1110,30 @@ class DiscoveryJournal:
         else:
             icons, tracks = self._track(candidates, rejected, frame, pose=pose, pose_error=pose_error,
                                         verified=verified, stamp=stamp, confirmed=confirmed)
+            # 常驻扫描等非 shared_icon_tracking 模式同样实时推送小地图特殊奇波与奇波蛋识别框叠加
+            try:
+                from src.perception.debug_overlay import COLOR_ORANGE, COLOR_RED, COLOR_YELLOW, OverlayBox, get_debug_overlay
+                ov = get_debug_overlay()
+                if ov.is_enabled():
+                    half_ov = 16.0 * scale
+                    mm_boxes = []
+                    for sp_item in (icons or candidates or ()):
+                        sc_pt = self._shared_center(sp_item)
+                        conf = float(getattr(sp_item, 'confidence', 0.0) or 0.0)
+                        mm_boxes.append(OverlayBox(sc_pt[0] - half_ov, sc_pt[1] - half_ov, 2 * half_ov, 2 * half_ov, f"特殊奇波 {conf:.2f}", COLOR_RED))
+                    for cand in ((getattr(self.detector, 'cnn_diagnostics', None) or {}).get('suspected_specials') or ()):
+                        if isinstance(cand, dict) and isinstance(cand.get('center'), (list, tuple)) and len(cand['center']) == 2:
+                            sc_pt = (float(cand['center'][0]), float(cand['center'][1]))
+                            conf = float(cand.get('confidence', 0.0) or 0.0)
+                            mm_boxes.append(OverlayBox(sc_pt[0] - half_ov, sc_pt[1] - half_ov, 2 * half_ov, 2 * half_ov, f"疑似奇波 {conf:.2f}", COLOR_ORANGE))
+                    for eg_item in (eggs if minimap_eggs_enabled else ()):
+                        ec_pt = self._shared_center(eg_item)
+                        conf = float(getattr(eg_item, 'confidence', 0.0) or 0.0)
+                        mm_boxes.append(OverlayBox(ec_pt[0] - half_ov, ec_pt[1] - half_ov, 2 * half_ov, 2 * half_ov, f"奇波蛋 {conf:.2f}", COLOR_YELLOW))
+                    ov.update_layer("minimap", mm_boxes, frame_size=(frame.shape[1], frame.shape[0]))
+            except Exception as exc:
+                from src.diagnostics.health_bus import get_health_bus
+                get_health_bus().error('minimap_overlay_legacy', 'discovery_journal', '常驻扫描小地图识别框推送异常', exc=exc)
         if icons and self.sightings is not None:
             new_ids = self.sightings.observe(icons, frame, pose=pose, pose_error=pose_error,
                                              pose_verified=verified, timestamp=stamp, world_visible=True,
@@ -1271,7 +1438,7 @@ class DiscoveryJournal:
                 if roi0.size == 0:
                     return False
                 hsv0 = _cv2.cvtColor(roi0, _cv2.COLOR_BGR2HSV)
-                return int(_purple_mask(roi0, hsv0).sum()) >= 8
+                return int(_purple_mask(roi0, hsv0).sum()) >= 12
             except Exception:
                 return False
         suspected_cnn = (getattr(self.detector, 'cnn_diagnostics', None) or {}).get('suspected_specials') or ()
@@ -1320,7 +1487,7 @@ class DiscoveryJournal:
                     hit['last_t'] = stamp
                     hit['count'] += 1
                     hit['max_conf'] = max(hit['max_conf'], float(cand.get('confidence', 0.0)))
-                if not hit['emitted'] and hit['count'] >= 2 and (stamp - hit['first_t']) >= 0.3:
+                if not hit['emitted'] and hit['count'] >= 3 and (stamp - hit['first_t']) >= 0.55:
                     hit['emitted'] = True
                     emitted_suspected_centers.append(sc)
                     try:
@@ -1781,7 +1948,11 @@ class DiscoveryJournal:
                     raise OSError('彩蛋证据截图写入失败')
             from src.map.special_kibo_sightings import egg_category_confirmed
             for egg in self.eggs:
-                egg['unconfirmed'] = not egg_category_confirmed(egg)
+                # 确认状态单调不可逆：一旦确认过（unconfirmed=False）或满足确认条件，绝不再回退为疑似
+                if egg.get('unconfirmed') is False or egg_category_confirmed(egg):
+                    egg['unconfirmed'] = False
+                else:
+                    egg['unconfirmed'] = True
             temporary = path.with_suffix('.tmp')
             temporary.write_text(json.dumps({'schema': 1, 'map_id': self.map_id,
                 'units_per_meter': self.units, 'eggs': self.eggs},

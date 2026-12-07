@@ -322,7 +322,11 @@ def execute_farm_action(
                     executed += 1
                     _sleep_guarded(lmb_interval, deadline=deadline, check_guard=_guard, clock=clock, sleeper=sleeper)
                 else:
-                    if flight.hold(act, skill_tap, screen_guard=screen_guard) is False:
+                    from src.interaction.key_config import get_game_keys
+                    _gk = get_game_keys(task)
+                    _act_key = {'e': _gk['skill_e'], 'r': _gk['skill_r'], 'q': _gk['skill_q'],
+                                'f': _gk['interact'], 'shift': _gk['sprint'], 'space': _gk['ascend']}.get(act, act)
+                    if flight.hold(_act_key, skill_tap, screen_guard=screen_guard) is False:
                         raise _FarmGuardRejected('input_rejected')
                     executed += 1
                     _sleep_guarded(skill_delay, deadline=deadline, check_guard=_guard, clock=clock, sleeper=sleeper)
@@ -330,7 +334,8 @@ def execute_farm_action(
 
         if cfg.get('pickup_at_end'):
             _guard()
-            if flight.hold('f', skill_tap, screen_guard=screen_guard) is False:
+            from src.interaction.key_config import resolve_game_key
+            if flight.hold(resolve_game_key(task, '按键_交互', 'f'), skill_tap, screen_guard=screen_guard) is False:
                 raise _FarmGuardRejected('input_rejected')
     except _FarmGuardRejected as exc:
         return FarmResult(

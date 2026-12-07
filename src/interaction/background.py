@@ -15,6 +15,7 @@ from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
 
+WM_ACTIVATE, WM_NCACTIVATE = 0x0006, 0x0086
 WM_KEYDOWN, WM_KEYUP = 0x0100, 0x0101
 WM_MOUSEMOVE, WM_MOUSEWHEEL = 0x0200, 0x020A
 MAPVK_VK_TO_VSC_EX = 4
@@ -256,6 +257,17 @@ class BackgroundInteraction:
         elif not self.can_input():
             return False
         try:
+            if (not releasing and msg not in (WM_ACTIVATE, WM_NCACTIVATE)
+                    and self._api.GetForegroundWindow() != self._hwnd):
+                now_fa = time.monotonic()
+                # Standard Win32 non-stealing activation notification when target window is unfocused
+                if now_fa - getattr(self, '_last_fake_activate', 0.0) >= 0.55:
+                    self._last_fake_activate = now_fa
+                    try:
+                        self._api.PostMessage(self._hwnd, WM_NCACTIVATE, 1, 0)
+                        self._api.PostMessage(self._hwnd, WM_ACTIVATE, 1, 0)
+                    except Exception:
+                        pass
             result = self._api.PostMessage(self._hwnd, msg, wparam, lparam)
             if result is not None and not result:
                 raise OSError("PostMessage 返回失败")

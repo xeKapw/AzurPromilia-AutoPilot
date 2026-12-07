@@ -232,7 +232,9 @@ class ScreenCapture:
                 return None, ts
 
             def _grab_from_desktop() -> np.ndarray | None:
-                sx, sy = win32gui.ClientToScreen(hwnd, (0, 0))
+                from src.interaction.mouse import physical_dpi_context
+                with physical_dpi_context():
+                    sx, sy = win32gui.ClientToScreen(hwnd, (0, 0))
                 d0 = win32gui.GetDC(0)
                 if not d0:
                     return None

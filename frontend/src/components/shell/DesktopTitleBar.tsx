@@ -30,8 +30,36 @@ export function DesktopTitleBar() {
   }, [native, queryClient])
   if (!native) return null
   const maximized = Boolean(state.data?.maximized)
+  const resizeEdges: readonly {
+    action: 'resize-n' | 'resize-s' | 'resize-e' | 'resize-w' | 'resize-ne' | 'resize-nw' | 'resize-se' | 'resize-sw'
+    className: string
+  }[] = [
+    { action: 'resize-n', className: 'top-0 left-2 right-2 h-1.5 cursor-ns-resize' },
+    { action: 'resize-s', className: 'bottom-0 left-2 right-2 h-1.5 cursor-ns-resize' },
+    { action: 'resize-w', className: 'top-2 bottom-2 left-0 w-1.5 cursor-ew-resize' },
+    { action: 'resize-e', className: 'top-2 bottom-2 right-0 w-1.5 cursor-ew-resize' },
+    { action: 'resize-nw', className: 'top-0 left-0 size-2.5 cursor-nwse-resize' },
+    { action: 'resize-ne', className: 'top-0 right-0 size-2.5 cursor-nesw-resize' },
+    { action: 'resize-sw', className: 'bottom-0 left-0 size-2.5 cursor-nesw-resize' },
+    { action: 'resize-se', className: 'bottom-0 right-0 size-2.5 cursor-nwse-resize' },
+  ]
   return (
-    <header className="flex h-8 shrink-0 items-center bg-chrome text-xs" data-desktop-titlebar>
+    <>
+      {!maximized &&
+        resizeEdges.map((edge) => (
+          <div
+            key={edge.action}
+            aria-hidden="true"
+            className={`fixed z-[9999] select-none ${edge.className}`}
+            onMouseDown={(e) => {
+              if (e.button === 0) {
+                e.preventDefault()
+                void api.windowCommand(edge.action).catch(() => {})
+              }
+            }}
+          />
+        ))}
+      <header className="flex h-8 shrink-0 items-center bg-chrome text-xs" data-desktop-titlebar>
       <div
         className="h-full min-w-0 flex-1 select-none"
         aria-hidden="true"
@@ -82,5 +110,6 @@ export function DesktopTitleBar() {
         </span>
       )}
     </header>
+    </>
   )
 }

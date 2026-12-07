@@ -1,0 +1,4 @@
+D:\Code\Project-SPECIALkibo\APAP-Release-exe-release-i1jegz56\out\_vite_tmp\desktop_host_pub\Microsoft.Web.WebView2.Core.xml
+D:\Code\Project-SPECIALkibo\APAP-Release-exe-release-i1jegz56\out\_vite_tmp\desktop_host_pub\Microsoft.Web.WebView2.WinForms.xml
+D:\Code\Project-SPECIALkibo\APAP-Release-exe-release-i1jegz56\out\_vite_tmp\desktop_host_pub\Microsoft.Web.WebView2.Wpf.xml
+D:\Code\Project-SPECIALkibo\APAP-Release-exe-release-i1jegz56\out\_vite_tmp\desktop_host_pub\apap_desktop_host.exe

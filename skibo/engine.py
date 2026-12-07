@@ -128,6 +128,8 @@ class EngineRuntime:
         self._running_since: float | None = None
         self._accumulated = 0.0
         self._panic = None            # PanicHotkey，用户在设置里绑键后才创建
+        self._start_hotkey = None     # 全局启动任务热键（HOTKEY_ID = 2）
+        self._start_hotkey_handler = None  # 可由 API 层注入统一启动回调
         from skibo.live_trajectory import PatrolObservationStream
         self._observations = PatrolObservationStream()  # 仅REST低频pull；不进入WS/HUD快照。
 
@@ -202,6 +204,10 @@ class EngineRuntime:
             self.apply_panic_hotkey(task.config.get('急停热键', ''))
         except (ValueError, RuntimeError) as exc:
             logger.error('急停热键未启用：%s', exc)  # 不影响启动；界面改键时会再提示
+        try:
+            self.apply_start_hotkey(task.config.get('启动热键', ''))
+        except (ValueError, RuntimeError) as exc:
+            logger.error('启动热键未启用：%s', exc)
         self.bootStateChanged.emit('引擎就绪', '')
         self.stateChanged.emit(self.snapshot())
 
@@ -557,12 +563,51 @@ class EngineRuntime:
     def apply_panic_hotkey(self, spec) -> str | None:
         """按设置换绑急停热键；空 = 关闭。非法写法抛 ValueError，注册失败抛 RuntimeError。"""
         from skibo.panic_hotkey import PanicHotkey, parse_hotkey
+        parsed = parse_hotkey(spec)
         with self._lock:
+            if parsed is not None and self._start_hotkey is not None and self._start_hotkey.active == parsed[0]:
+                raise ValueError(f'停止任务快捷键 {parsed[0]} 与开始任务快捷键冲突，请换一个组合')
             if self._panic is None:
-                if parse_hotkey(spec) is None:
+                if parsed is None:
                     return None
-                self._panic = PanicHotkey(lambda name: self.panic_stop(f'急停热键 {name}'))
+                self._panic = PanicHotkey(lambda name: self.panic_stop(f'急停热键 {name}'), label='停止任务快捷键', hotkey_id=1)
             return self._panic.bind(spec)
+
+    def apply_start_hotkey(self, spec) -> str | None:
+        """按设置换绑全局开始任务热键；空 = 关闭。非法写法抛 ValueError，注册失败抛 RuntimeError。"""
+        from skibo.panic_hotkey import PanicHotkey, parse_hotkey
+        parsed = parse_hotkey(spec)
+        with self._lock:
+            if parsed is not None and self._panic is not None and self._panic.active == parsed[0]:
+                raise ValueError(f'开始任务快捷键 {parsed[0]} 与停止任务快捷键冲突，请换一个组合')
+            if self._start_hotkey is None:
+                if parsed is None:
+                    return None
+                self._start_hotkey = PanicHotkey(lambda name: self._on_start_hotkey(name), label='开始任务快捷键', hotkey_id=2)
+            return self._start_hotkey.bind(spec)
+
+    def _on_start_hotkey(self, name: str) -> None:
+        """全局开始热键触发：仅在当前空闲且无录制/手动观测时启动任务，避免重复启动。"""
+        with self._lock:
+            task = self.task
+            busy = bool(self._pending_starts or self._recording_lease is not None or self._manual_lease is not None)
+            handler = self._start_hotkey_handler
+        if task is None:
+            logger.warning('开始任务快捷键 %s：引擎尚未就绪，忽略', name)
+            return
+        if busy or getattr(task, 'enabled', False):
+            logger.info('开始任务快捷键 %s：任务已在运行或准备中，忽略', name)
+            return
+        logger.warning('开始任务快捷键 %s 已按下：启动当前已选任务', name)
+        try:
+            if callable(handler):
+                res = handler()
+                if isinstance(res, dict) and not res.get('ok'):
+                    logger.warning('开始任务快捷键启动未通过：%s', res.get('error') or res)
+            else:
+                self.start()
+        except Exception:
+            logger.error('开始任务快捷键触发失败: %s', traceback.format_exc())
 
     def panic_stop(self, source: str = '急停热键'):
         """急停：不排队，在调用线程里立即置退出、松开全部按键；再排一个常规停止收尾计时。
@@ -600,6 +645,7 @@ class EngineRuntime:
             self._pending_starts.clear()
             worker = self._action_thread
             panic, self._panic = self._panic, None
+            start_hk, self._start_hotkey = self._start_hotkey, None
             recording = self._recording_lease
             manual = self._manual_lease
         if manual is not None:
@@ -608,6 +654,8 @@ class EngineRuntime:
             recording[1]()
         if panic is not None:
             panic.stop()
+        if start_hk is not None:
+            start_hk.stop()
         if self.task is not None:
             self.task.exit_event.set()
         if self.runner is not None:

@@ -81,10 +81,12 @@ def parse_hotkey(spec) -> tuple[str, int, int] | None:
 
 
 class PanicHotkey:
-    """在专用线程里注册一个急停热键；``on_panic`` 在该线程上同步调用。"""
+    """在专用线程里注册一个全局热键；``on_panic`` 在该线程上同步调用。"""
 
-    def __init__(self, on_panic, user32=None, kernel32=None):
+    def __init__(self, on_panic, user32=None, kernel32=None, *, label: str = '急停热键', hotkey_id: int = HOTKEY_ID):
         self._on_panic = on_panic
+        self._label = label
+        self._hotkey_id = int(hotkey_id)
         self._user32 = user32 if user32 is not None else ctypes.WinDLL('user32', use_last_error=True)
         self._kernel32 = kernel32 if kernel32 is not None else ctypes.WinDLL('kernel32', use_last_error=True)
         self._lock = threading.Lock()
@@ -96,7 +98,7 @@ class PanicHotkey:
         """换绑：先注销旧键，再注册 ``spec``（空 = 关闭）。返回生效的规范写法。
 
         写法非法抛 ``ValueError``；系统拒绝注册（多半已被其他程序占用）抛 ``RuntimeError``，
-        此时急停保持关闭。
+        此时热键保持关闭。
         """
         parsed = parse_hotkey(spec)
         with self._lock:
@@ -107,11 +109,11 @@ class PanicHotkey:
             ready = threading.Event()
             result = {}
             thread = threading.Thread(target=self._loop, args=(name, modifiers, vk, ready, result),
-                                      name='panic-hotkey', daemon=True)
+                                      name=f'hotkey-{self._hotkey_id}', daemon=True)
             thread.start()
             if not ready.wait(timeout) or not result.get('ok'):
                 thread.join(timeout)
-                raise RuntimeError(f'急停热键 {name} 注册失败，可能已被其他程序占用；请换一个组合')
+                raise RuntimeError(f'{self._label} {name} 注册失败，可能已被其他程序占用；请换一个组合')
             self._thread = thread
             self.active = name
             return name
@@ -132,19 +134,19 @@ class PanicHotkey:
 
     def _loop(self, name, modifiers, vk, ready, result):
         self._thread_id = self._kernel32.GetCurrentThreadId()
-        result['ok'] = bool(self._user32.RegisterHotKey(None, HOTKEY_ID, modifiers | MOD_NOREPEAT, vk))
+        result['ok'] = bool(self._user32.RegisterHotKey(None, self._hotkey_id, modifiers | MOD_NOREPEAT, vk))
         ready.set()
         if not result['ok']:
-            logger.warning('急停热键 %s 注册失败（可能已被其他程序占用）', name)
+            logger.warning('%s %s 注册失败（可能已被其他程序占用）', self._label, name)
             return
         msg = wintypes.MSG()
         try:
             while self._user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-                if msg.message == WM_HOTKEY and msg.wParam == HOTKEY_ID:
-                    logger.warning('急停热键 %s 已按下', name)
+                if msg.message == WM_HOTKEY and msg.wParam == self._hotkey_id:
+                    logger.warning('%s %s 已按下', self._label, name)
                     try:
                         self._on_panic(name)
                     except Exception:
-                        logger.exception('急停处理失败')
+                        logger.exception('%s处理失败', self._label)
         finally:
-            self._user32.UnregisterHotKey(None, HOTKEY_ID)
+            self._user32.UnregisterHotKey(None, self._hotkey_id)

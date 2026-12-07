@@ -17,6 +17,7 @@ namespace ApapNativeDesktop
     {
         private const int WM_NCCALCSIZE = 0x0083;
         private const int WM_NCHITTEST = 0x0084;
+        private const int WM_NCACTIVATE = 0x0086;
         private const int WM_NCLBUTTONDOWN = 0x00A1;
         private const int HTCAPTION = 2;
         private const int HTLEFT = 10;
@@ -31,6 +32,7 @@ namespace ApapNativeDesktop
         private const int WS_MINIMIZEBOX = 0x00020000;
         private const int WS_MAXIMIZEBOX = 0x00010000;
         private const int WS_SYSMENU = 0x00080000;
+        private const int DWMWA_CLOAK = 13;
         private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
         private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
         private const int DWMWCP_ROUND = 2;
@@ -107,13 +109,37 @@ namespace ApapNativeDesktop
             private bool _hwndAnnounced;
             private bool _revealed;
 
+            private void SyncWebViewBounds()
+            {
+                if (IsDisposed || _webView.IsDisposed) return;
+                try
+                {
+                    var rc = ClientRectangle;
+                    if (WindowState == FormWindowState.Maximized)
+                    {
+                        rc = new Rectangle(rc.X + 8, rc.Y + 8, Math.Max(1, rc.Width - 16), Math.Max(1, rc.Height - 16));
+                    }
+                    if (_webView.Bounds != rc)
+                    {
+                        _webView.Bounds = rc;
+                    }
+                }
+                catch { }
+            }
+
             private void RevealOnce()
             {
                 if (_revealed || IsDisposed) return;
                 _revealed = true;
                 try
                 {
-                    Opacity = 1.0;
+                    SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0,
+                        SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                    SyncWebViewBounds();
+                    int uncloak = 0;
+                    DwmSetWindowAttribute(Handle, DWMWA_CLOAK, ref uncloak, sizeof(int));
+                    Invalidate(true);
+                    Update();
                     Activate();
                 }
                 catch { }
@@ -144,9 +170,6 @@ namespace ApapNativeDesktop
                 StartPosition = FormStartPosition.CenterScreen;
                 BackColor = Color.FromArgb(0x0b, 0x0f, 0x14);
                 Padding = new Padding(0);
-                // 启动首帧先保持全透明，待无边框 DWM 属性与 WebView2 首屏渲染就绪后再显示，
-                // 避免闪现经典 Win7/Win10 默认窗口边框或黑屏。
-                Opacity = 0.0;
 
                 if (!string.IsNullOrWhiteSpace(iconPath) && File.Exists(iconPath))
                 {
@@ -155,7 +178,8 @@ namespace ApapNativeDesktop
 
                 _webView = new WebView2
                 {
-                    Dock = DockStyle.Fill,
+                    Dock = DockStyle.None,
+                    Bounds = ClientRectangle,
                     DefaultBackgroundColor = Color.FromArgb(0x0b, 0x0f, 0x14)
                 };
                 Controls.Add(_webView);
@@ -164,6 +188,9 @@ namespace ApapNativeDesktop
                 {
                     try
                     {
+                        // 使用 DWM 合成层隐身（DWMWA_CLOAK）代替 Opacity=0，避免 WS_EX_LAYERED 切换导致首帧偏移与经典边框残留
+                        int cloak = 1;
+                        DwmSetWindowAttribute(Handle, DWMWA_CLOAK, ref cloak, sizeof(int));
                         int dark = 1;
                         DwmSetWindowAttribute(Handle, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
                         int round = DWMWCP_ROUND;
@@ -172,6 +199,7 @@ namespace ApapNativeDesktop
                         DwmExtendFrameIntoClientArea(Handle, ref margins);
                         SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0,
                             SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                        SyncWebViewBounds();
                     }
                     catch { }
                     if (!_hwndAnnounced)
@@ -186,6 +214,9 @@ namespace ApapNativeDesktop
                     }
                 };
 
+                Resize += (_, _) => SyncWebViewBounds();
+                SizeChanged += (_, _) => SyncWebViewBounds();
+                Layout += (_, _) => SyncWebViewBounds();
                 Shown += async (_, _) => await InitWebViewAsync();
                 FormClosing += OnFormClosing;
                 StartCommandLoop();
@@ -195,18 +226,16 @@ namespace ApapNativeDesktop
 
             protected override void WndProc(ref Message m)
             {
-                if (m.Msg == WM_NCCALCSIZE && m.WParam != IntPtr.Zero)
+                if (m.Msg == WM_NCCALCSIZE)
                 {
-                    // 去掉系统标题栏，保持无边框；最大化时避免内容溢出屏幕工作区
-                    if (WindowState == FormWindowState.Maximized)
-                    {
-                        Padding = new Padding(8);
-                    }
-                    else
-                    {
-                        Padding = new Padding(0);
-                    }
+                    // 彻底消除非客户区边框（WParam=0 与 WParam!=0 均返回 0），让 WebView2 完整铺满整个窗口不留右/下黑边
                     m.Result = IntPtr.Zero;
+                    return;
+                }
+                if (m.Msg == WM_NCACTIVATE)
+                {
+                    // 拦截经典 Win32 非客户区重绘，防止失焦/聚焦时暴露老式 Windows 窗口边框
+                    m.Result = (IntPtr)1;
                     return;
                 }
                 if (m.Msg == WM_NCHITTEST && WindowState == FormWindowState.Normal)

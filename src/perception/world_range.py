@@ -38,7 +38,7 @@ class WorldRangeResult:
 def read_world_ranges(frame, ocr, *, max_candidates=4, budget_seconds=.8, clock=time,
                       icon_counts=None, raw_icons_out=None):
     """图标下方局部OCR；可选输出原始图标计数，保持二元返回值兼容。"""
-    from src.image.minimap_special_icon import detect_egg_world, detect_world_marker
+    from src.image.minimap_special_icon import detect_egg_world, detect_world_marker, world_buoy_matches_kind
     started = clock.perf_counter()
     if icon_counts is not None:
         icon_counts.clear()
@@ -49,16 +49,18 @@ def read_world_ranges(frame, ocr, *, max_candidates=4, budget_seconds=.8, clock=
             return (), 'invalid_frame'
         height, width = frame.shape[:2]
         scale = height / 1080.
-        icons = [('egg', tuple(hit[0])) for hit in detect_egg_world(frame, world_visible=True)]
-        icons += [('special', tuple(hit[0])) for hit in detect_world_marker(frame, world_visible=True)]
+        raw_egg = [('egg', tuple(hit[0])) for hit in detect_egg_world(frame, world_visible=True)]
+        raw_sp = [('special', tuple(hit[0])) for hit in detect_world_marker(frame, world_visible=True)]
+        # 3D 浮标双模板互斥：防止奇波蛋浮标与特殊奇波浮标互相误认。
+        icons = [(kind, c) for kind, c in (raw_egg + raw_sp) if world_buoy_matches_kind(frame, c, kind)]
         if icon_counts is not None:
             icon_counts.update({kind: sum(category == kind for category, _ in icons)
                                 for kind in ('egg', 'special')})
         if raw_icons_out is not None:
             raw_icons_out.extend((kind, (float(c[0]), float(c[1]))) for kind, c in icons[:8])
-        # 大量近邻/冲突不挑首条当正确目标。
+        # 仅抑制同一浮标重叠冲突（22px 内），保留相邻共存的真实奇波蛋与特殊奇波浮标。
         icons = [(kind, center) for kind, center in icons if all(
-            other_kind == kind or math.dist(center, other) > 32*scale
+            other_kind == kind or math.dist(center, other) > 22*scale
             for other_kind, other in icons)]
         # 总候选预算只限OCR工作，不因其他类别杂点挤掉唯一蛋；同类仍多目标保留歧义。
         if len(icons) > max_candidates:
@@ -70,10 +72,11 @@ def read_world_ranges(frame, ocr, *, max_candidates=4, budget_seconds=.8, clock=
                 return (), 'candidate_budget'
         candidates = []
         import cv2
+        import numpy as np
         # 主裁区：84x42 (+11px) 紧裁去背景并 2x 放大，解决远距三位数丢首位（如 113m->13m）；
-        # 仅在主裁区无有效读数且仍有预算/候选数不多时，退到 108x56 (+8px) 2x 兜底。
+        # 若原色图漏读（例如 9m 等短数字在复杂背景上），自动补跑「白字反色黑底白边」高对比度增强 OCR。
         ocr_calls = 0
-        max_ocr_calls = max(max_candidates, 4)
+        max_ocr_calls = max(max_candidates * 2, 6)
         for kind, center in icons:
             if clock.perf_counter()-started > budget_seconds:
                 return (), 'processing_budget'
@@ -95,45 +98,61 @@ def read_world_ranges(frame, ocr, *, max_candidates=4, budget_seconds=.8, clock=
                 up = 2.0
                 uw, uh = max(1, int(round(w * up))), max(1, int(round(h * up)))
                 up_img = cv2.resize(roi_img, (uw, uh), interpolation=cv2.INTER_CUBIC)
-                ocr_calls += 1
-                pass_labels = []
-                for box in ocr(frame=up_img, box=None, threshold=.70, log=False):
-                    text = str(getattr(box, 'name', '')).strip()
-                    match = _DISTANCE.fullmatch(text)
-                    confidence = float(getattr(box, 'confidence', 0.))
-                    values = tuple(float(getattr(box, key, 0.)) for key in ('x','y','width','height'))
-                    if (match is None or not math.isfinite(confidence) or not .70 <= confidence <= 1
-                            or not all(math.isfinite(v) for v in values)):
-                        continue
-                    dm = int(match[1])
-                    if not 1 <= dm <= 250:
-                        continue
-                    rbx, rby, rbw, rbh = values
-                    # 兼容真实局部 2x 坐标与单测 Mock 直接返回的原图绝对坐标
-                    in_abs_roi = (x <= rbx < rbx + rbw <= x + w and y <= rby < rby + rbh <= y + h)
-                    in_local_up = (0 <= rbx < rbx + rbw <= uw + 1.5 and 0 <= rby < rby + rbh <= uh + 1.5)
-                    if in_local_up and not in_abs_roi:
-                        bx, by, bw, bh = x + rbx / up, y + rby / up, rbw / up, rbh / up
-                    else:
-                        bx, by, bw, bh = rbx, rby, rbw, rbh
-                    if (not 6*scale <= bh <= 42*scale or not 0 < bw <= 112*scale
-                            or not y - 2*scale <= by < by+bh <= y + h + 2*scale
-                            or not x - 2*scale <= bx < bx+bw <= x + w + 2*scale
-                            or abs(bx+bw/2-cx) > 46*scale):
-                        continue
-                    crop_bgr = None
-                    try:
-                        cy_mid = cy + 22.0 * scale
-                        rx0 = max(0, int(round(cx - 80.0 * scale)))
-                        ry0 = max(0, int(round(cy_mid - 60.0 * scale)))
-                        rx1 = min(width, int(round(cx + 80.0 * scale)))
-                        ry1 = min(height, int(round(cy_mid + 60.0 * scale)))
-                        raw_c = frame[ry0:ry1, rx0:rx1, :3]
-                        if raw_c.size > 0:
-                            crop_bgr = cv2.resize(raw_c, (160, 120), interpolation=cv2.INTER_AREA) if raw_c.shape[:2] != (120, 160) else raw_c.copy()
-                    except Exception:
+                # 依次尝试：1) 原图 2x 放大；2) 仅在前者无结果时，提取高白字反色为白底黑字+16px白边（专治 9m 等短距/花背景漏检）
+                def _parse_ocr_boxes(raw_boxes, pad_px: float = 0.0):
+                    parsed = []
+                    for box in raw_boxes or ():
+                        text = str(getattr(box, 'name', '')).strip()
+                        match = _DISTANCE.fullmatch(text)
+                        confidence = float(getattr(box, 'confidence', 0.))
+                        values = tuple(float(getattr(box, key, 0.)) for key in ('x','y','width','height'))
+                        if (match is None or not math.isfinite(confidence) or not .70 <= confidence <= 1
+                                or not all(math.isfinite(v) for v in values)):
+                            continue
+                        dm = int(match[1])
+                        if not 1 <= dm <= 250:
+                            continue
+                        rbx, rby, rbw, rbh = values
+                        # 兼容真实局部 2x 坐标与单测 Mock 直接返回的原图绝对坐标
+                        in_abs_roi = (pad_px == 0.0 and x <= rbx < rbx + rbw <= x + w and y <= rby < rby + rbh <= y + h)
+                        in_local_up = (0 <= rbx < rbx + rbw <= uw + 2 * pad_px + 1.5 and 0 <= rby < rby + rbh <= uh + 2 * pad_px + 1.5)
+                        if in_local_up and not in_abs_roi:
+                            bx = x + (rbx - pad_px) / up
+                            by = y + (rby - pad_px) / up
+                            bw, bh = rbw / up, rbh / up
+                        else:
+                            bx, by, bw, bh = rbx, rby, rbw, rbh
+                        if (not 6*scale <= bh <= 42*scale or not 0 < bw <= 112*scale
+                                or not y - 2*scale <= by < by+bh <= y + h + 2*scale
+                                or not x - 2*scale <= bx < bx+bw <= x + w + 2*scale
+                                or abs(bx+bw/2-cx) > 46*scale):
+                            continue
                         crop_bgr = None
-                    pass_labels.append(WorldRangeReading(kind, center, (bx, by, bw, bh), text, dm, confidence, crop_bgr=crop_bgr))
+                        try:
+                            cy_mid = cy + 22.0 * scale
+                            rx0 = max(0, int(round(cx - 80.0 * scale)))
+                            ry0 = max(0, int(round(cy_mid - 60.0 * scale)))
+                            rx1 = min(width, int(round(cx + 80.0 * scale)))
+                            ry1 = min(height, int(round(cy_mid + 60.0 * scale)))
+                            raw_c = frame[ry0:ry1, rx0:rx1, :3]
+                            if raw_c.size > 0:
+                                crop_bgr = cv2.resize(raw_c, (160, 120), interpolation=cv2.INTER_AREA) if raw_c.shape[:2] != (120, 160) else raw_c.copy()
+                        except Exception:
+                            crop_bgr = None
+                        parsed.append(WorldRangeReading(kind, center, (bx, by, bw, bh), text, dm, confidence, crop_bgr=crop_bgr))
+                    return parsed
+
+                ocr_calls += 1
+                pass_labels = _parse_ocr_boxes(ocr(frame=up_img, box=None, threshold=.70, log=False), pad_px=0.0)
+                if not pass_labels and ocr_calls < max_ocr_calls and clock.perf_counter()-started <= budget_seconds:
+                    hsv_u = cv2.cvtColor(up_img, cv2.COLOR_BGR2HSV)
+                    wmask = ((hsv_u[:, :, 2] >= 195) & (hsv_u[:, :, 1] <= 75)).astype(np.uint8) * 255
+                    if int(np.count_nonzero(wmask)) >= 18:
+                        pad = 16
+                        bw_img = cv2.cvtColor(255 - wmask, cv2.COLOR_GRAY2BGR)
+                        bw_pad = cv2.copyMakeBorder(bw_img, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+                        ocr_calls += 1
+                        pass_labels = _parse_ocr_boxes(ocr(frame=bw_pad, box=None, threshold=.70, log=False), pad_px=float(pad))
                 if len(pass_labels) == 1:
                     labels = pass_labels
                     break

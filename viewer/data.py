@@ -577,6 +577,35 @@ def coordinate_view(record, units, *, egg=False, geometry=None, cycle=None, span
                 'reason': fixed['binding'].get('reason', 'two_unique_near_center_frames'),
                 'method': 'fixed_site_catalog'},
         }
+    if not chosen:
+        raw_binding = mapping(record.get('fixed_site_binding'))
+        j_status = raw_binding.get('status')
+        j_pos = xy(raw_binding.get('catalog_position'))
+        if j_status in ('associated', 'region_merged') and j_pos is not None:
+            is_rm = (j_status == 'region_merged') or bool(raw_binding.get('region_merged'))
+            chosen = {
+                'position': [round(float(j_pos[0]), 1), round(float(j_pos[1]), 1)],
+                'uncertainty_units': None,
+                'position_source': 'region_merged_evidence' if is_rm else 'joint_2d_3d_catalog',
+                'coordinate_status': 'region_merged_evidence' if is_rm else 'joint_2d_3d_associated',
+                'position_timestamp': record.get('capture_timestamp') or record.get('last_seen') or record.get('first_seen'),
+                'fixed_site_id': raw_binding.get('site_id') or record.get('fixed_site_id'),
+                'fixed_site_label': 'egg' if egg else 'special',
+                'region_merged': is_rm,
+                'region_site_count': int(raw_binding.get('region_site_count') or record.get('region_site_count') or (2 if is_rm else 0)),
+                'position_provenance': {
+                    'source_field': 'fixed_site_binding',
+                    'measurement': False,
+                    'human_confirmed': False,
+                    'method': raw_binding.get('reason') or ('joint_region_merged' if is_rm else 'joint_2d_3d_confirmed'),
+                    'note': '多帧 2D 射线 + 3D 浮标球面距联合打分确认。',
+                },
+                'position_gate': {
+                    'eligible': True,
+                    'reason': raw_binding.get('reason') or 'joint_2d_3d_confirmed',
+                    'method': 'joint_2d_3d_catalog',
+                },
+            }
     if not chosen and egg:
         raw_binding = mapping(record.get('fixed_site_binding'))
         proj = mapping(raw_binding.get('projection'))
@@ -1116,15 +1145,23 @@ def group_sightings(sightings, *, persistent=False, spawn_sites=None):
                 score, hit_cnt, landing_hits, spread, mean_err, top_site, hit_members = scored_sites[0]
                 sx, sy = float(top_site['position'][0]), float(top_site['position'][1])
                 runner_up = 0.0
-                for sc2, _, _, _, _, site2, _ in scored_sites[1:]:
-                    if math.hypot(float(site2['position'][0]) - sx, float(site2['position'][1]) - sy) > 25.0 * upm:
-                        runner_up = sc2
-                        break
-                matched_members = [pool[idx_m] for idx_m in sorted(hit_members)]
-                matched_rays = [r for idx_m, r in all_rays if idx_m in hit_members]
-                matched_landings = [lp for idx_m, lp in all_landings if idx_m in hit_members]
+                close_competitors = []
+                for sc2, _, _, _, _, site2, hm2 in scored_sites[1:]:
+                    d_pair = math.hypot(float(site2['position'][0]) - sx, float(site2['position'][1]) - sy)
+                    if d_pair <= 38.0 * upm:
+                        if sc2 >= 0.62 * score:
+                            close_competitors.append((sc2, site2, hm2))
+                    else:
+                        if runner_up == 0.0:
+                            runner_up = sc2
+                merged_hit_members = set(hit_members)
+                for _, _, hm2 in close_competitors:
+                    merged_hit_members |= hm2
+                matched_members = [pool[idx_m] for idx_m in sorted(merged_hit_members)]
+                matched_rays = [r for idx_m, r in all_rays if idx_m in merged_hit_members]
+                matched_landings = [lp for idx_m, lp in all_landings if idx_m in merged_hit_members]
                 geo_pos, geo_err = _solve_ray_landing_center(matched_rays, matched_landings, upm)
-                pool = [m for idx_m, m in enumerate(pool) if idx_m not in hit_members]
+                pool = [m for idx_m, m in enumerate(pool) if idx_m not in merged_hit_members]
                 high_consensus = (
                     (hit_cnt >= 4 and spread >= 25.0 and mean_err <= 8.0
                      and (runner_up <= 0.0 or score >= 2.2 * runner_up))
@@ -1133,11 +1170,18 @@ def group_sightings(sightings, *, persistent=False, spawn_sites=None):
                 )
                 # 若纯几何交汇极紧致但距目录点 >20m，说明真实目标在表外，直接采信纯几何交点不硬吸附错点
                 use_geo = (
-                    geo_pos is not None and geo_err is not None and geo_err <= 7.0
+                    not close_competitors
+                    and geo_pos is not None and geo_err is not None and geo_err <= 7.0
                     and ((hit_cnt >= 4 and spread >= 25.0) or landing_hits >= 2)
                     and math.hypot(geo_pos[0] - sx, geo_pos[1] - sy) > 20.0 * upm
                 )
-                final_pos = geo_pos if use_geo else [round(sx, 1), round(sy, 1)]
+                if close_competitors:
+                    w_tot = score + sum(sc2 for sc2, _, _ in close_competitors)
+                    cx = (sx * score + sum(float(s2['position'][0]) * sc2 for sc2, s2, _ in close_competitors)) / max(w_tot, 1e-6)
+                    cy = (sy * score + sum(float(s2['position'][1]) * sc2 for sc2, s2, _ in close_competitors)) / max(w_tot, 1e-6)
+                    final_pos = [round(cx, 1), round(cy, 1)]
+                else:
+                    final_pos = geo_pos if use_geo else [round(sx, 1), round(sy, 1)]
                 vote_meta = {
                     'position': final_pos,
                     'site_id': None if use_geo else top_site.get('site_id'),
@@ -1150,7 +1194,11 @@ def group_sightings(sightings, *, persistent=False, spawn_sites=None):
                     'geometric_center': geo_pos,
                     'geometric_err_m': round(geo_err, 1) if geo_err is not None else None,
                     'confirmed': high_consensus or use_geo,
-                    'source_mode': 'multi_ray_geometric_fit' if use_geo else 'multi_ray_spawn_vote',
+                    'source_mode': ('region_merged_evidence' if close_competitors
+                                    else 'multi_ray_geometric_fit' if use_geo
+                                    else 'multi_ray_spawn_vote'),
+                    'region_merged': bool(close_competitors),
+                    'region_site_count': (1 + len(close_competitors)) if close_competitors else 0,
                 }
                 voted_groups.append((matched_members, vote_meta))
             remaining_unplaced.extend(pool)
@@ -1229,8 +1277,30 @@ def group_sightings(sightings, *, persistent=False, spawn_sites=None):
                 group['suspected'] = True
                 if not group.get('suspected_reason'):
                     group['suspected_reason'] = 'transient_unpersisted_flash'
+        # 保留实时多帧 2D+3D 联合打分器写入的 region_merged 区域合并标记
+        rm_counts = [
+            int(mapping(m.get('raw_record')).get('region_site_count') or m.get('region_site_count') or 0)
+            for m in members
+            if mapping(m.get('raw_record')).get('region_merged') or m.get('region_merged')
+        ]
+        if rm_counts:
+            group['region_merged'] = True
+            group['region_site_count'] = max(2, max(rm_counts))
+            if group.get('position') is not None:
+                group['position_allowed'] = True
+                group['bearing_only'] = False
+                group['discovery_state'] = 'located'
+                group['group_kind'] = 'anchor'
+                group['suspected'] = False
+                group['suspected_reason'] = None
+                if group.get('position_source') != 'user_confirmed_sidecar':
+                    group['position_source'] = 'region_merged_evidence'
+                    group['coordinate_status'] = 'region_merged_evidence'
         if vote_meta is not None:
             group['multi_ray_vote'] = vote_meta
+            if vote_meta.get('region_merged'):
+                group['region_merged'] = True
+                group['region_site_count'] = max(2, int(vote_meta.get('region_site_count') or 2))
             if vote_meta['confirmed']:
                 group['position'] = vote_meta['position']
                 group['position_allowed'] = True
@@ -1246,7 +1316,8 @@ def group_sightings(sightings, *, persistent=False, spawn_sites=None):
                 group['estimated_position_source'] = src_mode
             else:
                 group['estimated_position'] = vote_meta['position']
-                group['estimated_position_source'] = 'multi_ray_spawn_vote_suspected'
+                group['estimated_position_source'] = ('region_merged_suspected' if vote_meta.get('region_merged')
+                                                      else 'multi_ray_spawn_vote_suspected')
                 group['suspected'] = True
                 group['suspected_reason'] = 'ray_vote_low_consensus'
         out.append(group)
@@ -2365,7 +2436,7 @@ class ViewerData:
             default_units = self.units_per_meter() or 3.2768
             snapshot = self._live_discoveries(mid)
             hidden_eggs = self.dismissals.dismissed('eggs')
-            vanished_p = self.root / 'special_kibo_outputs' / 'vanished_eggs.json'
+            vanished_p = self.root / 'special_kibo_outputs' / 'egg_vanished.json'
             try:
                 vst = vanished_p.stat()
                 vanished_sig = (vst.st_mtime_ns, vst.st_size)
@@ -2873,7 +2944,7 @@ class ViewerData:
         default_units = self.units_per_meter() or 3.2768
         snapshot = self._live_discoveries(mid)
         hidden_eggs = self.dismissals.dismissed('eggs')
-        vanished_p = self.root / 'special_kibo_outputs' / 'vanished_eggs.json'
+        vanished_p = self.root / 'special_kibo_outputs' / 'egg_vanished.json'
         try:
             vst = vanished_p.stat()
             vanished_sig = (vst.st_mtime_ns, vst.st_size)
@@ -3002,18 +3073,47 @@ class ViewerData:
         return res
 
     def logs(self):
-        path = self.root / 'logs/kibo.log'
-        if not path.exists():
-            return {'text': '', 'note': '日志不存在'}
+        logs_dir = self.root / 'logs'
+        path = None
+        if logs_dir.is_dir():
+            desktop_logs = sorted(logs_dir.glob('desktop-*.log'), key=lambda p: p.stat().st_mtime, reverse=True)
+            if desktop_logs:
+                path = desktop_logs[0]
+        if path is None:
+            fallback = logs_dir / 'kibo.log'
+            if fallback.exists():
+                path = fallback
+        diag = {'error_count': 0, 'warn_count': 0, 'alerts': [], 'counters': {}, 'summary_text': ''}
+        try:
+            from src.diagnostics.health_bus import get_health_bus
+            diag = get_health_bus().snapshot()
+        except Exception:
+            pass
+        if path is None or not path.exists():
+            return {'text': '', 'note': '日志目录暂无运行日志', 'log_file': None, 'diagnostics': diag, 'error_lines': []}
         with path.open('rb') as handle:
             handle.seek(0, 2)
             size = handle.tell()
-            handle.seek(max(0, size - 65536))
-            text = handle.read(65536).decode('utf-8', errors='replace')
+            handle.seek(max(0, size - 98304))
+            text = handle.read(98304).decode('utf-8', errors='replace')
         lines = text.splitlines()
-        if size > 65536:
+        if size > 98304:
             lines = lines[1:]
-        return {'text': '\n'.join(lines[-250:]), 'truncated': size > 65536}
+        tail = lines[-300:]
+        err_kw = ('[ERROR]', '[WARN]', '[DIAG]', '安全停止', '降级为原地', '原地接回', 'Exception', 'Traceback', '失败', '超时', '撞墙', '饱食度偏低')
+        err_lines = [l for l in tail if any(w in l for w in err_kw) and 'Notification:' not in l][-80:]
+        summary_parts = [diag.get('summary_text') or '=== APAP 健康诊断摘要 ===']
+        if err_lines:
+            summary_parts.append(f'--- 最新日志异常/警告 ({path.name}, 最近 {min(len(err_lines), 20)} 条) ---')
+            summary_parts.extend(err_lines[-20:])
+        diag['summary_text'] = '\n'.join(summary_parts)
+        return {
+            'text': '\n'.join(tail),
+            'truncated': size > 98304,
+            'log_file': path.name,
+            'error_lines': err_lines,
+            'diagnostics': diag,
+        }
 
     # ── 写操作（原网页 reviewer 的 POST 端点，现在直接以方法暴露） ──
 

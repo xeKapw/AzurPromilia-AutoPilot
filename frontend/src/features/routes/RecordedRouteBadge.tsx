@@ -1,8 +1,8 @@
 import { Badge } from '@/components/ui/badge'
-import { isFarmRoute, isGatherRoute, isRecordedRoute, routeKind, routeKindLabel, shortRouteId } from '@/lib/route-departure'
+import { isFarmRoute, isGatherRoute, isRecordedRoute, isShinyFarmRoute, routeKind, routeKindLabel, shortRouteId } from '@/lib/route-departure'
 import type { Route } from '@/lib/types'
 
-export { isFarmRoute, isGatherRoute, isRecordedRoute, shortRouteId }
+export { isFarmRoute, isGatherRoute, isRecordedRoute, isShinyFarmRoute, shortRouteId }
 
 const kindStyle: Record<ReturnType<typeof routeKind>, { tone: 'neutral' | 'warning'; className: string }> = {
   waypoint: { tone: 'neutral', className: 'border border-border/70 bg-muted/60 text-muted-foreground' },
@@ -35,27 +35,30 @@ export function RecordedRouteBadge({ route }: { route?: Route | null }) {
 
 export function RoutePurposeBadge({ route }: { route?: Route | null }) {
   if (!route) return null
-  const farm = isFarmRoute(route)
-  const gather = !farm && isGatherRoute(route)
+  const shiny = isShinyFarmRoute(route)
+  const farm = !shiny && isFarmRoute(route)
+  const gather = !shiny && !farm && isGatherRoute(route)
   return (
     <Badge
       tone="neutral"
       className={
-        farm
-          ? 'h-4.5 shrink-0 rounded-full border border-orange-500/35 bg-orange-500/12 px-2 text-[10px] font-medium text-orange-700 dark:text-orange-400'
-          : gather
-            ? 'h-4.5 shrink-0 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 text-[10px] font-medium text-emerald-700 dark:text-emerald-400'
-            : 'h-4.5 shrink-0 rounded-full border border-primary/30 bg-primary/10 px-2 text-[10px] font-medium text-primary'
+        shiny
+          ? 'h-4.5 shrink-0 rounded-full border border-amber-500/40 bg-amber-500/15 px-2 text-[10px] font-medium text-amber-700 dark:text-amber-300'
+          : farm
+            ? 'h-4.5 shrink-0 rounded-full border border-orange-500/35 bg-orange-500/12 px-2 text-[10px] font-medium text-orange-700 dark:text-orange-400'
+            : gather
+              ? 'h-4.5 shrink-0 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 text-[10px] font-medium text-emerald-700 dark:text-emerald-400'
+              : 'h-4.5 shrink-0 rounded-full border border-primary/30 bg-primary/10 px-2 text-[10px] font-medium text-primary'
       }
     >
-      {farm ? '刷怪' : gather ? '采集' : '巡航'}
+      {shiny ? '刷闪' : farm ? '刷怪' : gather ? '采集' : '巡航'}
     </Badge>
   )
 }
 
 export function routeLibraryOption(route: Route, draft = false) {
   const name = route.name || route.id
-  const purpose = isFarmRoute(route) ? '刷怪' : isGatherRoute(route) ? '采集' : '巡航'
+  const purpose = isShinyFarmRoute(route) ? '刷闪' : isFarmRoute(route) ? '刷怪' : isGatherRoute(route) ? '采集' : '巡航'
   const kindText = route.macro_track ? '按键宏' : isRecordedRoute(route) ? '录制跟飞' : routeKindLabel[routeKind(route)]
   return {
     value: route.id,

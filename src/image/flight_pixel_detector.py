@@ -1,15 +1,18 @@
-"""Exact client-frame flight indicator; never scales or guesses coordinates."""
+"""Exact client-frame flight indicator based on right-side Space/Ctrl keycap hints."""
 from dataclasses import dataclass
 
 import numpy as np
 
-#: 飞行 HUD 主指示点（翅膀图标）与可选食物 buff 图标的 1080p 客户端坐标。
+#: 保留兼容常量（翅膀 HUD 现仅用于面板速度与饱食度识别，不再作为在空判据）。
 FLIGHT_CENTER_MAIN = (1097, 795)
 FLIGHT_CENTER_BUFF = (1103, 835)
-#: 指示点颜色（绿色满速 RGB #49D19F / 黄色饥饿 80% 速 RGB #FFEBA7）与逐通道容差。
 FLIGHT_RGB = "49D19F"
 FLIGHT_RGB_YELLOW = "FFEBA7"
 FLIGHT_TOLERANCE = 22
+
+#: 1080p 客户端大世界右侧按键提示区：飞行中独占的「提升高度 Space」与「降低高度 Ctrl」（左侧避开陆行 T 键区 x>=1838）。
+FLIGHT_HINT_SPACE_BOX = (1792, 603, 1859, 624)
+FLIGHT_HINT_CTRL_LEFT_BOX = (1810, 640, 1836, 661)
 
 
 @dataclass(frozen=True)
@@ -19,37 +22,39 @@ class FlightPixelResult:
     reason: str
 
 
+def _keycap_pill_present(frame: np.ndarray, box: tuple[int, int, int, int]) -> bool:
+    """校验固定位置是否存在白底黑字按键胶囊（高白底占比 + 深色字形笔画，防止纯白天空间误判）。"""
+    x0, y0, x1, y1 = box
+    patch = frame[y0:y1, x0:x1]
+    c0 = patch[:, :, 0].astype(np.int16)
+    c1 = patch[:, :, 1].astype(np.int16)
+    c2 = patch[:, :, 2].astype(np.int16)
+    mx = np.maximum(np.maximum(c0, c1), c2)
+    mn = np.minimum(np.minimum(c0, c1), c2)
+    white_frac = float(((mn >= 200) & ((mx - mn) <= 30)).mean())
+    dark_frac = float((mx <= 155).mean())
+    return (0.45 <= white_frac <= 0.88) and (0.08 <= dark_frac <= 0.40)
+
+
 def detect_flight_pixels(frame, centers=(FLIGHT_CENTER_MAIN, FLIGHT_CENTER_BUFF), *,
                          tolerance=FLIGHT_TOLERANCE, channel_order="BGR"):
-    """Each center independently needs any matching pixel in its 5x5 area.
+    """通过右侧按键提示「提升高度 Space」与「降低高度 Ctrl」白底按键胶囊判定是否处于飞行中。
 
-    Wing indicator at (1097, 795) is the primary flight HUD indicator; supports
-    both normal green (#49D19F, 100% speed) and hungry yellow (#FFEBA7, 80% speed).
-    The optional food buff at (1103, 835) is tracked for diagnostics.
+    陆行坐骑与步行状态下仅有 T/G/U/Z，该两处无按键胶囊；同时不受饱食度绿/黄/红变色影响。
     """
     if (not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[2] != 3
-            or channel_order not in ("RGB", "BGR") or not 0 <= tolerance <= 255
-            or len(centers) != 2):
+            or channel_order not in ("RGB", "BGR") or not 0 <= tolerance <= 255):
         return FlightPixelResult("unavailable", (), "invalid frame or detector settings")
     h, w = frame.shape[:2]
-    for x, y in centers:
-        if (not isinstance(x, (int, np.integer)) or not isinstance(y, (int, np.integer))
-                or not (2 <= x < w-2 and 2 <= y < h-2)):
-            return FlightPixelResult("unavailable", (),
-                f"full 5x5 region at {(x, y)} outside {w}x{h}; absolute client coordinates required")
-    target_green = np.array((73, 209, 159) if channel_order == "RGB" else (159, 209, 73), dtype=np.int16)
-    target_yellow = np.array((255, 235, 167) if channel_order == "RGB" else (167, 235, 255), dtype=np.int16)
-    green_hits = tuple(bool(np.any(np.all(np.abs(
-        frame[y-2:y+3, x-2:x+3].astype(np.int16)-target_green) <= tolerance, axis=2)))
-        for x, y in centers)
-    yellow_hits = tuple(bool(np.any(np.all(np.abs(
-        frame[y-2:y+3, x-2:x+3].astype(np.int16)-target_yellow) <= tolerance, axis=2)))
-        for x, y in centers)
-    matches = tuple(g or y for g, y in zip(green_hits, yellow_hits))
-    # Wing indicator matches[0] is the definitive flight status indicator
-    is_airborne = matches[0]
+    if h != 1080 or w != 1920:
+        return FlightPixelResult("unavailable", (),
+            f"expected 1920x1080 client frame, got {w}x{h}")
+    space_ok = _keycap_pill_present(frame, FLIGHT_HINT_SPACE_BOX)
+    ctrl_ok = _keycap_pill_present(frame, FLIGHT_HINT_CTRL_LEFT_BOX)
+    matches = (space_ok, ctrl_ok)
+    is_airborne = space_ok and ctrl_ok
     if is_airborne:
-        reason = "检测到翅膀飞行标识（黄色饱食度偏低）" if (yellow_hits[0] and not green_hits[0]) else "检测到翅膀飞行标识"
+        reason = "检测到右侧飞行按键提示（Space/Ctrl）"
     else:
-        reason = "wing flight indicator absent"
+        reason = "right-side Space/Ctrl flight hint absent"
     return FlightPixelResult("airborne" if is_airborne else "ground", matches, reason)

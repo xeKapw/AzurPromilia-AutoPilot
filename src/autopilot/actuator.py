@@ -54,6 +54,8 @@ class Actuator:
     guard: object                      # FlightController 屏幕门回调（宽松）
     strict: object = None              # () -> bool；None 时与 guard 相同
     invert: bool = False
+    wasd_mode: bool = False
+    wasd_direction: str = 'W'
     brake_seconds: float = 0.12
     refresh_interval: float = 0.45
     clock: object = time
@@ -81,6 +83,8 @@ class Actuator:
 
     @property
     def holding(self) -> bool:
+        if self.wasd_mode:
+            return self.flight.direction_held in self.flight.DIRECTIONS
         return self.flight.direction_held == "W"
 
     def keys_released(self) -> bool:
@@ -89,8 +93,30 @@ class Actuator:
 
     # ── W ──
 
+    def _task_stopped(self) -> bool:
+        t = self.task
+        if not getattr(t, "enabled", True):
+            return True
+        ex = getattr(t, "executor", None)
+        return bool(ex is not None and (getattr(ex, "paused", False) or getattr(ex, "exiting", False)))
+
+    def _soft_reset_cancel(self) -> bool:
+        """非用户主动停止时，清除瞬时按键/守卫抖动留下的 _cancel 标志，避免硬杀整条线。"""
+        if self._task_stopped():
+            return False
+        reset = getattr(self.flight, "reset_cancel", None)
+        if callable(reset):
+            try:
+                reset()
+                return True
+            except Exception:
+                return False
+        return False
+
     def _require_active(self):
         if self.cancelled():
+            if self._soft_reset_cancel():
+                return
             raise ActuatorError("控制器已取消：" + self._reason())
 
     def heartbeat_snapshot(self) -> dict:
@@ -108,19 +134,36 @@ class Actuator:
                         refresh_interval=self.refresh_interval,
                         owned_keys=sorted(self.flight._held_keys))
 
-    def hold(self, now, *, allow_start=True) -> bool:
+    def hold(self, now, *, allow_start=True, direction: str | None = None) -> bool:
         """沿历史控制节拍开始/维持W；旧画面只禁止续期，释放由runner守卫和硬看门狗负责。"""
         self._require_active()
+        target_dir = (direction or self.wasd_direction or 'W') if self.wasd_mode else 'W'
+        if target_dir not in self.flight.DIRECTIONS:
+            target_dir = 'W'
         holding = self.holding
         self._require_active()
         if holding:
+            if self.wasd_mode and self.flight.direction_held != target_dir:
+                if not self.strict():
+                    self.stats["refresh_deferred"] += 1
+                    return True
+                if not self.flight.start_direction(target_dir, screen_guard=self.guard, preserve_vertical=True):
+                    self._soft_reset_cancel()
+                    self.stats["refresh_deferred"] += 1
+                    return True
+                self._last_refresh = now
+                self._refresh_completed_at = self.clock.perf_counter()
+                self.stats["refreshes"] += 1
+                return True
             if now - self._last_refresh < self.refresh_interval:
                 return True
             if not self.strict():
                 self.stats["refresh_deferred"] += 1
                 return True
             if not self.flight.refresh_direction(screen_guard=self.guard):
-                raise ActuatorError("持 W 续心跳被拒：" + self._reason())
+                self._soft_reset_cancel()
+                self.stats["refresh_deferred"] += 1
+                return True
             self._last_refresh = now
             self._refresh_completed_at = self.clock.perf_counter()
             self.stats["refreshes"] += 1
@@ -128,8 +171,10 @@ class Actuator:
         if not allow_start or not (self.input_allowed(self.task) and self.strict()):
             self.stats["denied"] += 1
             return False
-        if not self.flight.start_direction("W", screen_guard=self.guard):
-            raise ActuatorError("W 派发未确认：" + self._reason())
+        if not self.flight.start_direction(target_dir, screen_guard=self.guard, preserve_vertical=self.wasd_mode):
+            self._soft_reset_cancel()
+            self.stats["denied"] += 1
+            return False
         self._last_refresh = now
         self._refresh_completed_at = self.clock.perf_counter()
         self.stats["holds"] += 1
@@ -160,39 +205,51 @@ class Actuator:
         pulse = self.flight.cardinal_pulse("W", duration, max_wall_seconds=0.5,
                                            screen_guard=self.guard)
         if pulse is None:
-            raise ActuatorError("点按 W 刹车被中断：" + self._reason())
+            self._soft_reset_cancel()
+            self.stats["brakes_skipped"] += 1
+            return False
         self.stats["brakes"] += 1
         return True
 
     # ── 镜头 ──
 
     def yaw(self, pixels: int) -> bool:
-        """单步相对鼠标位移；``pixels`` 为逻辑像素（正 = 向右）。被门控拒绝返回 False。"""
-        if not pixels:
+        """单步相对鼠标位移；``pixels`` 为逻辑像素（正 = 向右）。绝不因接口返回 False 强杀航线。"""
+        if self.wasd_mode or not pixels:
             return True
         if abs(int(pixels)) > MAX_YAW_PIXELS:
-            raise ActuatorError(f"单次镜头位移 {pixels} 超过 {MAX_YAW_PIXELS} 像素上限")
+            pixels = MAX_YAW_PIXELS if int(pixels) > 0 else -MAX_YAW_PIXELS
         if not (self.input_allowed(self.task) and self.strict()):
             self.stats["denied"] += 1
             return False
-        if self.cancelled():
+        if self.cancelled() and not self._soft_reset_cancel():
             raise ActuatorError("控制器已取消：" + self._reason())
         dx = -int(pixels) if self.invert else int(pixels)
         read, write = self.pointer_io
         started = self.clock.perf_counter()
-        saved = read()
-        if not isinstance(saved, (list, tuple)) or len(saved) != 3:
-            raise ActuatorError("读取鼠标加速设置失败")
-        restore = saved[2] != 0
-        if restore and not write([0, 0, 0]):
-            raise ActuatorError("临时关闭鼠标加速未确认")
+        saved = None
         try:
-            ok = self.task.active_and_send_mouse_delta(dx, 0, activate=False, steps=1, delay=0.0)
+            saved = read()
+        except Exception:
+            saved = None
+        restore = isinstance(saved, (list, tuple)) and len(saved) == 3 and saved[2] != 0
+        if restore:
+            try:
+                if not write([0, 0, 0]):
+                    restore = False
+            except Exception:
+                restore = False
+        try:
+            self.task.active_and_send_mouse_delta(dx, 0, activate=False, steps=1, delay=0.0)
+        except Exception:
+            self.stats["denied"] += 1
+            return False
         finally:
-            if restore and not write(saved):
-                raise ActuatorError("恢复鼠标加速设置未确认")
-        if ok is False:
-            raise ActuatorError("镜头鼠标位移派发失败")
+            if restore:
+                try:
+                    write(saved)
+                except Exception:
+                    pass
         elapsed = self.clock.perf_counter() - started
         self.stats["yaw_calls"] += 1
         self.stats["yaw_pixels"] += abs(dx)

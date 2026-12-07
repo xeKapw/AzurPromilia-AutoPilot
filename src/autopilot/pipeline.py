@@ -260,23 +260,27 @@ class Pipeline:
     def __init__(self, worker_factory=LatestWorker):
         self.slow = worker_factory("slow")
         self.fix = worker_factory("fix")
+        self.discovery = worker_factory("discovery")
         self.report_lock = threading.RLock()
 
     def quiesce(self, timeout=8.0) -> bool:
         deadline = time.monotonic() + max(0.0, float(timeout))
         a = self.slow.quiesce(max(0.0, deadline - time.monotonic()))
         b = self.fix.quiesce(max(0.0, deadline - time.monotonic()))
-        return a and b
+        c = self.discovery.quiesce(max(0.0, deadline - time.monotonic()))
+        return a and b and c
 
     def resume(self):
         self.slow.resume()
         self.fix.resume()
+        self.discovery.resume()
 
     def stop(self, timeout=3.0) -> bool:
         deadline = time.monotonic() + max(0.0, float(timeout))
         a = self.slow.stop(max(0.0, deadline - time.monotonic()))
         b = self.fix.stop(max(0.0, deadline - time.monotonic()))
-        return a and b
+        c = self.discovery.stop(max(0.0, deadline - time.monotonic()))
+        return a and b and c
 
 
 __all__ = ["GuardState", "GuardVerdict", "InlineWorker", "LatestWorker", "Pipeline"]

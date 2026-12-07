@@ -7,7 +7,7 @@ import { Segmented } from '@/components/ui/segmented'
 import { Select } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
-import { captureHotkey } from '@/lib/hotkey'
+import { captureGameKey, captureHotkey, formatGameKeyLabel } from '@/lib/hotkey'
 import { useConfigReset, useConfigSet } from '@/lib/queries'
 import type { ConfigItem } from '@/lib/types'
 import { cn } from '@/lib/utils'
@@ -103,6 +103,8 @@ function ControlValue({
       return <JsonInput item={item} onCommit={save} className={className} />
     case 'hotkey':
       return <HotkeyInput item={item} onCommit={save} className={className} />
+    case 'game_key':
+      return <GameKeyInput item={item} onCommit={save} className={className} />
     default:
       return <TextInput item={item} onCommit={save} className={className} />
   }
@@ -295,13 +297,61 @@ function HotkeyInput({
           }}
         />
         {value && (
-          <Tip content="清除（关闭急停热键）">
+          <Tip content="清除（关闭此快捷键）">
             <Button variant="ghost" size="icon-sm" aria-label="清除热键" onClick={() => onCommit('')}>
               <X />
             </Button>
           </Tip>
         )}
       </div>
+      {error && (
+        <p role="alert" className="mt-1 text-xs text-destructive">
+          {error}
+        </p>
+      )}
+    </div>
+  )
+}
+
+/** 游戏内单键绑定：聚焦后按下任意单键即提交；Esc 取消。 */
+function GameKeyInput({
+  item,
+  onCommit,
+  className,
+}: {
+  item: ConfigItem
+  onCommit: (v: string) => void
+  className?: string
+}) {
+  const [listening, setListening] = useState(false)
+  const [error, setError] = useState('')
+  const value = String(item.value ?? item.default ?? '')
+  return (
+    <div className={cn('w-40', className)}>
+      <Input
+        aria-label={item.label}
+        readOnly
+        className={cn(
+          'cursor-pointer text-center font-mono font-medium',
+          listening && 'ring-2 ring-ring',
+        )}
+        value={listening ? '' : formatGameKeyLabel(value)}
+        placeholder={listening ? '按下按键…（Esc 取消）' : '未设置'}
+        onFocus={() => {
+          setListening(true)
+          setError('')
+        }}
+        onBlur={() => setListening(false)}
+        onKeyDown={(e) => {
+          e.preventDefault()
+          const result = captureGameKey(e)
+          if (result.kind === 'pending') return
+          if (result.kind === 'invalid') return setError(result.reason)
+          setError('')
+          if (result.kind === 'bound' && result.value !== value.toLowerCase()) onCommit(result.value)
+          e.currentTarget.blur()
+        }}
+      />
       {error && (
         <p role="alert" className="mt-1 text-xs text-destructive">
           {error}

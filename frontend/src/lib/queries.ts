@@ -270,8 +270,8 @@ export function useResourceSetupCancel() {
     onSuccess: (data) => qc.setQueryData(['resource-setup'], data) })
 }
 
-export const useLogs = (enabled: boolean) =>
-  useQuery({ queryKey: ['logs'], queryFn: api.logs, enabled, refetchInterval: enabled ? 2_000 : false, retry: false })
+export const useLogs = (enabled: boolean, pollMs?: number) =>
+  useQuery({ queryKey: ['logs'], queryFn: api.logs, enabled, refetchInterval: enabled ? (pollMs ?? 2_000) : false, retry: false })
 export const useWindowState = (enabled = true) => useQuery({
   queryKey: ['desktop-window-state'],
   queryFn: api.windowState,

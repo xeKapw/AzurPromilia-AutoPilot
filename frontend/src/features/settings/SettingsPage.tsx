@@ -22,6 +22,67 @@ import type { ConfigItem } from '@/lib/types'
 import { applicabilityLabels, configApplicability, isAdvancedConfig, visibleConfigCategories } from '@/lib/config-visibility'
 
 /* 只保存用户明确选择的识别方式；模型、导航与启动门控保持独立。 */
+const LOCALIZER_SCHEME_KEY = '小地图定位方案'
+const LOCALIZER_SCHEME_OPTIONS = [
+  { value: 'default', label: '默认(AA)', disabled: false },
+  { value: 'sift_b', label: '方案B(纯SIFT)', disabled: false },
+  { value: 'loftr_c', label: '方案C(LoFTR)', disabled: true },
+  { value: 'direct_d', label: '方案D(直接法)', disabled: false },
+  { value: 'spectral_e', label: '方案E(多通道FFT)', disabled: false },
+  { value: 'phase_f', label: '方案F(相位相关)', disabled: false },
+] as const
+const LOCALIZER_SCHEME_DESC: Record<string, string> = {
+  default: '默认主干：AA 走廊 SIFT 定位 + 稠密兜底。',
+  sift_b: '方案 B：纯 SIFT 环形平移投票（关闭稠密兜底，用于对照基准）。',
+  loftr_c: '方案 C：LoFTR 深度特征匹配（依赖 PyTorch/CUDA 与外部权重，当前不可用）。',
+  direct_d: '方案 D：3 层金字塔高斯-牛顿直接法梯度对齐 + Huber 鲁棒权重（底图特征预缓存，连续亚像素收敛）。',
+  spectral_e: '方案 E：多通道掩膜 FFT 归一化互相关 + CIELAB 色度 + 航向椭圆门控。',
+  phase_f: '方案 F：频域 FFT 相位相关主力（平滑环形余弦窗，~13ms）+ 失配自动 SIFT → 多通道 FFT 双重兜底。',
+}
+
+function LocalizerSchemeControl({ item, locked }: { item: ConfigItem; locked: boolean }) {
+  const health = useHealth()
+  const save = useConfigSet()
+  const configPending = useConfigPending()
+  const mapPending = useMapPending()
+  const inFlight = useRef(false)
+  const [sessionOnly, setSessionOnly] = useState(false)
+  const [saveError, setSaveError] = useState('')
+  const disabled = locked || configPending || mapPending || save.isPending
+  const cur = String(item.value || 'default')
+  const change = async (value: string) => {
+    const opt = LOCALIZER_SCHEME_OPTIONS.find((o) => o.value === value)
+    if (disabled || inFlight.current || value === cur || !opt || opt.disabled) return
+    inFlight.current = true
+    setSessionOnly(false)
+    setSaveError('')
+    try {
+      const result = await save.mutateAsync({ key: LOCALIZER_SCHEME_KEY, value })
+      setSessionOnly(health.data?.readonly === true || result.readonly === true)
+    } catch (error) {
+      setSaveError(`配置保存失败：${error instanceof Error ? error.message : '请重试'}`)
+    } finally {
+      inFlight.current = false
+    }
+  }
+  return (
+    <div data-config-key={item.key} className="space-y-2 border-b border-border/60 py-4">
+      <h3 className="text-sm font-medium">小地图定位方案 <span className="text-xs font-normal text-warning">实验性</span></h3>
+      <Segmented
+        aria-label="小地图定位方案"
+        className="flex-wrap"
+        value={cur}
+        options={LOCALIZER_SCHEME_OPTIONS.map((o) => ({ ...o, disabled: disabled || o.disabled }))}
+        onValueChange={(value) => void change(value)}
+      />
+      <p className="text-xs text-muted-foreground">{LOCALIZER_SCHEME_DESC[cur] ?? LOCALIZER_SCHEME_DESC.default}</p>
+      <p className="text-[11px] text-muted-foreground/80">方案 C（LoFTR）暂不可用已置灰；切换后在下一轮巡航生效。</p>
+      {sessionOnly && <p role="status" className="text-xs text-muted-foreground">只读模式：已确认的配置仅对当前会话生效，未写盘。</p>}
+      {saveError && <p role="alert" className="text-xs text-destructive">{saveError}</p>}
+    </div>
+  )
+}
+
 function PerceptionModeControl({ item, scheme, locked }: { item: ConfigItem; scheme: unknown; locked: boolean }) {
   const health = useHealth()
   const save = useConfigSet()
@@ -146,6 +207,7 @@ export function SettingsPage() {
   const commonItems = current?.items.filter((item) => experimental || !isAdvancedConfig(item.key)) ?? []
   const advancedItems = current?.items.filter((item) => !experimental && isAdvancedConfig(item.key)) ?? []
   const rawItems = schema.data?.categories?.flatMap((category) => category.items) ?? []
+  const localizerScheme = experimental ? rawItems.find((item) => item.key === LOCALIZER_SCHEME_KEY) : undefined
   const perceptionMode = experimental ? rawItems.find((item) => item.key === PERCEPTION_MODE_KEY) : undefined
   const perceptionModel = experimental ? commonItems.find((item) => item.key === PERCEPTION_MODEL_KEY) : undefined
   const patrolScheme = rawItems.find((item) => item.key === PATROL_SCHEME_KEY)?.value
@@ -205,6 +267,30 @@ export function SettingsPage() {
                   小地图持续定位，证据不足时用大地图复核；地图和航线在巡航页选择。
                 </p>
               )}
+              {current.key === 'keybindings' && (() => {
+                const gameItems = commonItems.filter((it) => it.type === 'game_key')
+                const byKey = new Map<string, string[]>()
+                for (const it of gameItems) {
+                  const k = String(it.value ?? '').trim().toLowerCase()
+                  if (!k) continue
+                  const list = byKey.get(k) ?? []
+                  list.push(it.label)
+                  byKey.set(k, list)
+                }
+                const dupes = [...byKey.entries()].filter(([, labels]) => labels.length > 1)
+                return (
+                  <div className="mt-3 space-y-2">
+                    <p className="rounded-lg bg-muted px-3.5 py-2.5 text-xs leading-relaxed text-muted-foreground">
+                      点击输入框后直接按下目标按键即可换绑（按 Esc 取消）。游戏内按键需与游戏设置保持一致，修改后将在下次启动任务时生效。
+                    </p>
+                    {dupes.length > 0 && (
+                      <p role="alert" className="rounded-lg border border-warning/40 bg-warning/10 px-3.5 py-2 text-xs leading-relaxed text-warning">
+                        检测到重复按键：{dupes.map(([k, labels]) => `${k.toUpperCase()}（${labels.join('、')}）`).join('；')}，请确认是否需要调整。
+                      </p>
+                    )}
+                  </div>
+                )
+              })()}
               {experimental && (
                 <>
                   <div className="mt-4 flex items-center justify-between gap-4 border-t border-border/60 py-4">
@@ -236,6 +322,7 @@ export function SettingsPage() {
                 </>
               )}
               <fieldset disabled={locked} className={cn('mt-3', locked && 'opacity-60')}>
+                {localizerScheme && <LocalizerSchemeControl item={localizerScheme} locked={locked} />}
                 {perceptionMode && <PerceptionModeControl item={perceptionMode} scheme={patrolScheme} locked={locked} />}
                 {perceptionModel && <PerceptionModelControl item={perceptionModel} locked={locked} />}
                 {!experimental && current.subgroups && current.subgroups.length > 1 ? (
@@ -256,7 +343,7 @@ export function SettingsPage() {
                     })}
                   </div>
                 ) : (
-                  commonItems.filter((item) => item !== perceptionModel).map((item) => (
+                  commonItems.filter((item) => item !== perceptionModel && item !== localizerScheme).map((item) => (
                     <ConfigRow key={item.key} item={item} />
                   ))
                 )}

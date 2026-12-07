@@ -466,6 +466,20 @@ class Brain:
             self._pending = ("done", "")
             return
         if wp.must_reach:
+            if self.cfg.minimap_endpoint:
+                if st.holding or st.speed > self.cfg.stop_speed_m * self.g.units:
+                    self._stopped_at = None
+                elif self._stopped_at is None:
+                    self._stopped_at = t
+                if self._endpoint_deadline is None:
+                    self._endpoint_deadline = self._phase_at + self.cfg.stopped_wait_s + 1.0
+                proof = self._stationary_proof(t, wp, fixes)
+                if proof is not None and proof[0] == "ok":
+                    self._pass(t, "minimap_endpoint_confirmed", "sift", proof[1])
+                    self._after_pass(t)
+                    return
+                if t < self._endpoint_deadline:
+                    return
             self._request_anchor(t, "must_reach_confirmation")
             return
         if wp.final:

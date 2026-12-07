@@ -34,6 +34,7 @@ from src.perception.selection import (MODE_KEY as PERCEPTION_MODE_KEY, MODEL_KEY
 
 # ── 任务配置分类（与 Qt 版 page_task.py 一致）──────────────
 PANIC_HOTKEY_KEY = '急停热键'
+START_HOTKEY_KEY = '启动热键'
 
 CATEGORIES = [
     ('base', '基础与模式', ['运行模式', '地图', '扫描方式', '校准策略', '截图后端']),
@@ -45,9 +46,14 @@ CATEGORIES = [
                               '冲刺加速', '冲刺时长(秒)', '冲刺冷却(秒)',
                               '速度采样间隔(秒)', '饱食度采样间隔(秒)']),
     ('minimap', '小地图识别', ['小地图可信分数', '小地图警戒分数', '小地图watch融合权重',
-                               '小地图低分连击上限', '小地图图标遮挡掩膜', '盲推额度倍率', '小地图朝向算法']),
+                               '小地图低分连击上限', '小地图图标遮挡掩膜', '盲推额度倍率', '小地图朝向算法', '小地图定位方案']),
     ('test', '测试与诊断', ['巡航测试按键时长(秒)', '失败截图调试', '诊断模式', '超级诊断模式', '识别框叠加显示', '快速扫描刷新', '快速扫描间隔(秒)', '快速扫描角色键']),
-    ('safety', '安全', ['急停热键', POLICY_KEY]),
+    ('keybindings', '按键绑定', [
+        START_HOTKEY_KEY, PANIC_HOTKEY_KEY,
+        '按键_地图', '按键_交互', '按键_上升', '按键_下降', '按键_坐骑',
+        '按键_星鸣技', '按键_星决技', '按键_奇波技能', '按键_冲刺',
+    ]),
+    ('safety', '安全', [POLICY_KEY]),
     ('output', '输出与航线', ['输出坐标清单', '输出标注图', '巡航航线']),
 ]
 
@@ -162,6 +168,8 @@ class Api:
         self._resource_setup = None
         self.resource_install_enabled = False
         self.on_restart = None  # 桌面层注册的重启钩子；仅由用户显式点击“重启软件”触发。
+        if not self.readonly and hasattr(self.runtime, '_start_hotkey_handler'):
+            self.runtime._start_hotkey_handler = lambda: self.command('start')
 
     def ui_preferences(self):
         from skibo.ui_preferences import PreferencesError
@@ -794,17 +802,15 @@ class Api:
         strategy = config.get('校准策略', '大地图+小地图')
         camera = control == '转镜头 + W（实验）'
         wasd = control == '固定镜头 WASD'
-        aa = scheme == SCHEME_AA and camera
+        aa = scheme == SCHEME_AA and (camera or wasd)
         supported = scheme in (SCHEME_DEFAULT, SCHEME_AA) and (camera or wasd)
         combination_reason = ''
         if not supported:
-            combination_reason = '当前导航已停用、预留或控制方式未知，不能新启动。'
-        elif scheme == SCHEME_AA and (not camera or config.get(BACKGROUND_CONFIG_KEY, False) is not False):
-            combination_reason = '推荐导航仅支持前台镜头＋W。'
-        elif strategy not in ('大地图+小地图', '仅小地图'):
-            combination_reason = '当前可启动导航需要混合或小地图定位。'
+            combination_reason = '当前方案已停用、预留或控制方式未知，不允许新启动。'
         elif camera and config.get(BACKGROUND_CONFIG_KEY, False) is True:
-            combination_reason = '后台运行仅支持基准导航的固定镜头 WASD。'
+            combination_reason = '后台运行仅支持固定镜头 WASD（镜头转向需前台）。'
+        elif strategy not in ('大地图+小地图', '仅小地图'):
+            combination_reason = '当前导航与定位组合需要混合或小地图定位。'
         elif perception not in PERCEPTION_MODES:
             combination_reason = '发现识别方式未知。'
         elif scheme == SCHEME_AA and any(config.get(k, False) is not False
@@ -1057,7 +1063,7 @@ class Api:
                         raise ValueError('旧导航已停止支持，请选择推荐导航')
                 elif key == POLICY_KEY:
                     if not isinstance(value, str) or value not in tuple(Policy):
-                        raise ValueError('航线失败处理必须选择三种策略之一')
+                        raise ValueError('航线失败处理必须选择有效的恢复策略')
                 elif key == '巡航航线':
                     mid, _ = self._resolve_task_map(current.get('地图'))
                     self._validate_patrol_routes(mid, value)
@@ -1088,6 +1094,12 @@ class Api:
                 elif key == PANIC_HOTKEY_KEY:
                     # 先注册成功再保存：被占用的组合不会写进配置。
                     patch[key] = self._apply_panic_hotkey(value) or ''
+                elif key == START_HOTKEY_KEY:
+                    patch[key] = self._apply_start_hotkey(value) or ''
+                elif key.startswith('按键_'):
+                    from src.interaction.key_config import GAME_KEY_DEFAULTS, normalize_game_key
+                    if key in GAME_KEY_DEFAULTS:
+                        patch[key] = normalize_game_key(value, GAME_KEY_DEFAULTS[key])
                 if (key in (BACKGROUND_CONFIG_KEY, '巡航控制方式')
                         and patch.get(BACKGROUND_CONFIG_KEY, current.get(BACKGROUND_CONFIG_KEY)) is True
                         and patch.get('巡航控制方式', current.get('巡航控制方式')) != '固定镜头 WASD'):
@@ -1212,6 +1224,15 @@ class Api:
             return apply(spec)
         return parsed[0] if parsed else None
 
+    def _apply_start_hotkey(self, spec):
+        """校验写法；真引擎同时换绑全局开始任务热键。返回规范写法（None = 关闭）。"""
+        from skibo.panic_hotkey import parse_hotkey
+        parsed = parse_hotkey(spec)
+        apply = None if self.readonly else getattr(self.runtime, 'apply_start_hotkey', None)
+        if callable(apply):
+            return apply(spec)
+        return parsed[0] if parsed else None
+
     def config_reset(self, key: str | None = None) -> dict:
         if error := self._config_write_error():
             return {'ok': False, 'error': error}
@@ -1236,6 +1257,8 @@ class Api:
                     self._validate_perception_model(task.default_config.get(PERCEPTION_MODEL_KEY, ''))
                 if key in (None, PANIC_HOTKEY_KEY) and PANIC_HOTKEY_KEY in task.default_config:
                     self._apply_panic_hotkey(task.default_config[PANIC_HOTKEY_KEY])
+                if key in (None, START_HOTKEY_KEY) and START_HOTKEY_KEY in task.default_config:
+                    self._apply_start_hotkey(task.default_config[START_HOTKEY_KEY])
                 if key:
                     self._override.pop(key, None)
                     if not self.readonly:
@@ -1304,13 +1327,65 @@ class Api:
                     areas_file = ot / 'explore_areas.json'
                     if areas_file.is_file():
                         extra['explore_areas'] = json.loads(areas_file.read_text(encoding='utf-8')).get('maps', {}).get(mid, [])
-                    th_file = ot / 'terrain_heightmaps.json'
-                    if th_file.is_file():
-                        th = json.loads(th_file.read_text(encoding='utf-8')).get('maps', {}).get(mid)
-                        if th:
-                            from src.map.terrain import _load_transform
-                            tf = _load_transform(Path(self.root) / 'assets' / 'map', mid)
-                            extra['terrain'] = {**th, **tf}
+                    fine_th = None
+                    try:
+                        from src.map.terrain import load_fine_terrain_heightmap
+                        fine_th = load_fine_terrain_heightmap(Path(self.root), mid)
+                    except Exception:
+                        fine_th = None
+                    if fine_th:
+                        extra['terrain'] = fine_th
+                    else:
+                        th_file = ot / 'terrain_heightmaps.json'
+                        if th_file.is_file():
+                            th = json.loads(th_file.read_text(encoding='utf-8')).get('maps', {}).get(mid)
+                            if th:
+                                from src.map.terrain import _load_transform
+                                tf = _load_transform(Path(self.root), mid)
+                                extra['terrain'] = {**th, **tf}
+                    tp_obs_file = Path(self.root) / 'special_kibo_outputs' / 'tp_observations.json'
+                    if tp_obs_file.is_file():
+                        try:
+                            tp_raw = json.loads(tp_obs_file.read_text(encoding='utf-8'))
+                            teleporters = ((tp_raw.get('maps') or {}).get(mid) or {}).get('teleporters') or {}
+                            landings = []
+                            for rec in teleporters.values():
+                                tp_xy = rec.get('tp_xy')
+                                samples = rec.get('samples') or []
+                                if not (isinstance(tp_xy, list) and len(tp_xy) == 2 and samples):
+                                    continue
+                                pts = [s['actual_player_xy'] for s in samples[-5:]
+                                       if isinstance(s.get('actual_player_xy'), list) and len(s['actual_player_xy']) == 2]
+                                if not pts:
+                                    continue
+                                xs = sorted(float(p[0]) for p in pts)
+                                ys = sorted(float(p[1]) for p in pts)
+                                lx, ly = xs[len(xs) // 2], ys[len(ys) // 2]
+                                h_deg = None
+                                for s in reversed(samples):
+                                    hv = s.get('heading_deg')
+                                    hq = s.get('heading_quality') or {}
+                                    if isinstance(hv, (int, float)) and hq.get('accepted', True):
+                                        h_deg = round(float(hv) % 360.0, 1)
+                                        break
+                                if h_deg is None:
+                                    for s in reversed(samples):
+                                        hv = s.get('heading_deg')
+                                        if isinstance(hv, (int, float)):
+                                            h_deg = round(float(hv) % 360.0, 1)
+                                            break
+                                landings.append({
+                                    'tp_x': float(tp_xy[0]),
+                                    'tp_y': float(tp_xy[1]),
+                                    'landing_x': round(lx, 2),
+                                    'landing_y': round(ly, 2),
+                                    'heading_deg': h_deg,
+                                    'samples': len(samples),
+                                })
+                            if landings:
+                                extra['tp_landings'] = landings
+                        except Exception:
+                            pass
                     return {'ok': True, 'map': {**jsonable(m), **extra, 'revision': str(self.map_revision), 'image_available': bool(m.get('image_path'))}}
             return {'ok': False, 'error': f'no map {mid}'}
         except Exception as exc:
@@ -2063,9 +2138,10 @@ class Api:
             size = f"{res.get('width', 0)}×{res.get('height', 0)}"
             resolution = bool(res.get('resolution_ok'))
             current = res.get('current') or (size if connected else '未知')
-            rows.append({'name': '游戏画面 1920×1080', 'ok': resolution,
-                         'text': size if resolution else (res.get('reason') or
-                             f'当前游戏画面 {current}；请在游戏设置中改为 1920×1080 窗口化或无边框窗口')})
+            size_label = size if res.get('is_native_1080p') else f'{size}（自动适配 1080p）'
+            rows.append({'name': '游戏画面 16:9', 'ok': resolution,
+                         'text': size_label if resolution else (res.get('reason') or
+                             f'当前 {current}，需 16:9 窗口化或伪无边框，如需恢复请在游戏内调整')})
         except Exception as exc:
             rows.append({'name': '门控检查', 'ok': False, 'text': f'{type(exc).__name__}: {exc}'})
         task = getattr(self.runtime, 'task', None)
@@ -2428,6 +2504,13 @@ class Api:
             return {'ok': False, 'error': '当前为浏览器页面，没有原生窗口'}
         try:
             return self.desktop_chrome.command(action)
+        except Exception as exc:
+            return {'ok': False, 'error': str(exc)}
+
+    def toggle_game_borderless(self):
+        from skibo.gates import toggle_game_borderless_fullscreen
+        try:
+            return toggle_game_borderless_fullscreen()
         except Exception as exc:
             return {'ok': False, 'error': str(exc)}
 

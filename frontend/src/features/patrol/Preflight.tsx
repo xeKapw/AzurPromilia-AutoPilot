@@ -1,10 +1,12 @@
-import { CheckCircle2, ChevronDown, CircleAlert, LoaderCircle } from 'lucide-react'
+import { CheckCircle2, ChevronDown, CircleAlert, LoaderCircle, Maximize2 } from 'lucide-react'
+import { useQueryClient } from '@tanstack/react-query'
 import { Collapsible } from 'radix-ui'
 import { useEffect, useRef, useState } from 'react'
 import { Section } from '@/components/shell/Panel'
 import { Button } from '@/components/ui/button'
 import { Segmented } from '@/components/ui/segmented'
 import { Tip } from '@/components/ui/tooltip'
+import { api } from '@/lib/api'
 import { watchPatrolResultScroll } from '@/lib/patrol-result-scroll'
 import { useConfigItem, useConfigPending, useConfigSet, useGates, useHealth, useMapPending } from '@/lib/queries'
 import { cn } from '@/lib/utils'
@@ -50,13 +52,31 @@ function ScrollingHint({ text, className }: { text: string; className?: string }
 export function GateSummary() {
   const gates = useGates()
   const health = useHealth()
+  const queryClient = useQueryClient()
   const demo = health.data?.simulate === true
   const rows = gates.data?.rows ?? []
   const state = summarizeGates(gates.data?.rows, gates.isPending, gates.error)
   const passed = state.status === 'passed'
   const [choice, setChoice] = useState<{ key: string; open: boolean } | null>(null)
+  const [borderlessBusy, setBorderlessBusy] = useState(false)
+  const [borderlessMsg, setBorderlessMsg] = useState('')
   const key = `${state.status}:${state.detail}`
   const expanded = choice?.key === key ? choice.open : !passed && state.status !== 'loading'
+  const gameConnected = rows.some((r) => r.name === '游戏窗口已连接' && r.ok)
+
+  const handleBorderless = async () => {
+    setBorderlessBusy(true)
+    setBorderlessMsg('')
+    try {
+      const res = await api.toggleGameBorderless()
+      setBorderlessMsg(res.ok ? (res.message || '已切换窗口模式') : (res.error || '切换失败'))
+      await queryClient.invalidateQueries({ queryKey: ['gates'] })
+    } catch (err) {
+      setBorderlessMsg(err instanceof Error ? err.message : '切换失败')
+    } finally {
+      setBorderlessBusy(false)
+    }
+  }
 
   return (
     <Collapsible.Root open={expanded} onOpenChange={(open) => setChoice({ key, open })}>
@@ -98,6 +118,24 @@ export function GateSummary() {
             />
           </div>
         ))}
+        {!demo && gameConnected && (
+          <div className="mt-1 flex items-center justify-between gap-2 border-t border-border/50 px-2.5 pt-2 pb-1">
+            <span className="truncate text-[11px] text-muted-foreground">
+              {borderlessMsg || '1080p 屏窗口化被标题栏遮挡时可一键去边框铺满'}
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-6 shrink-0 gap-1 px-2 text-[11px]"
+              disabled={borderlessBusy}
+              onClick={() => void handleBorderless()}
+            >
+              <Maximize2 className="size-3" />
+              {borderlessBusy ? '切换中…' : '伪无边框 / 窗口化'}
+            </Button>
+          </div>
+        )}
       </Collapsible.Content>
     </Collapsible.Root>
   )

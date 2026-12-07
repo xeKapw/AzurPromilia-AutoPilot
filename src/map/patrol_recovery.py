@@ -13,23 +13,45 @@ LEGACY_KEY = '航线失败时自动跳至下一航线'
 
 
 class Policy(StrEnum):
+    REJOIN_THEN_SKIP = 'rejoin_then_skip'
+    REJOIN_RETRY_SKIP = 'rejoin_retry_skip'
+    RETRY_THEN_SKIP = 'retry_then_skip'
     REJOIN = 'rejoin'
     TELEPORT = 'teleport'
     DEFER = 'defer'
 
 
 POLICY_LABELS = {
-    Policy.REJOIN: '尝试从失败点前一段接回',
-    Policy.TELEPORT: '从起点传送重跑失败航线',
-    Policy.DEFER: '先执行后续航线，批次结束后手动处理',
+    Policy.REJOIN_THEN_SKIP: '失败原地接回 → 再失败跳过本线继续下一条（默认）',
+    Policy.REJOIN_RETRY_SKIP: '失败原地接回 → 再失败起点重跑 → 再失败跳过本线',
+    Policy.RETRY_THEN_SKIP: '失败直接起点重跑 → 再失败跳过本线',
+    Policy.REJOIN: '失败原地接回 → 再失败停止巡航',
+    Policy.TELEPORT: '失败起点重跑 → 再失败停止巡航',
+    Policy.DEFER: '失败直接跳过本线继续下一条',
 }
+
+
+def policy_steps(policy: 'Policy') -> tuple[str, ...]:
+    """返回该失败策略对应的有序自动恢复步骤链（rejoin / retry / skip / stop）。"""
+    mapping = {
+        Policy.REJOIN_THEN_SKIP: ('rejoin', 'skip'),
+        Policy.REJOIN_RETRY_SKIP: ('rejoin', 'retry', 'skip'),
+        Policy.RETRY_THEN_SKIP: ('retry', 'skip'),
+        Policy.REJOIN: ('rejoin', 'stop'),
+        Policy.TELEPORT: ('retry', 'stop'),
+        Policy.DEFER: ('skip',),
+    }
+    return mapping.get(policy, ('rejoin', 'skip'))
 
 
 def policy_for(config):
     value = config.get(POLICY_KEY, '')
-    if value == '':  # 旧配置无此字段；只承接显式允许跳过的布尔值。
-        return Policy.DEFER if config.get(LEGACY_KEY) is True else Policy.TELEPORT
-    return Policy(value)
+    if value == '':  # 旧配置无此字段；默认采用「失败原地接回 → 再失败跳过本线」
+        return Policy.DEFER if config.get(LEGACY_KEY) is True else Policy.REJOIN_THEN_SKIP
+    try:
+        return Policy(value)
+    except ValueError:
+        return Policy.REJOIN_THEN_SKIP
 
 
 def _digest(data):

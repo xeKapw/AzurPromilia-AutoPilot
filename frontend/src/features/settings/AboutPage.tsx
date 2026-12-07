@@ -547,13 +547,16 @@ export function AboutPage() {
                   onClick={() => void exportDiag()}
                 >
                   <Download />
-                  {exportingDiag ? '正在打包诊断包…' : '导出诊断包（日志+记录+截图）'}
+                  {exportingDiag ? '正在打包运行日志…' : '导出运行日志包（APAP-logs）'}
                 </Button>
                 <Button size="sm" variant="ghost" aria-expanded={paths} onClick={() => setPaths(!paths)}>
                   <FolderSearch />
                   {paths ? '隐藏本机路径' : '显示本机路径'}
                 </Button>
               </div>
+              <p className="mt-2 text-[11px] text-muted-foreground">
+                运行日志包包含环境信息、启动日志与最近 1 轮记录；如需排查指定历史趟次，请到「历史记录」勾选导出（APAP-patrol）；核实识别证据请到「发现」导出（APAP-evidence）。
+              </p>
               {paths && (
                 <div data-environment-paths className="mt-4 text-xs">
                   <p className="mb-2 text-warning">

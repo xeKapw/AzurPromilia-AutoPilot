@@ -197,7 +197,7 @@ def _key_identity(key):
 
 
 class FlightController:
-    HEARTBEAT_SECONDS = 1.8
+    HEARTBEAT_SECONDS = 3.5
     VERTICAL_POST_SECONDS = 1.5
     MAX_VERTICAL_HOLD_SECONDS = 3.0  # 普通辅助接口，不改变缺省准入墙。
     MAX_ROUTE_VERTICAL_HOLD_SECONDS = 15.0  # 仅限指定准入墙和持续守卫的航点动作。
@@ -247,6 +247,7 @@ class FlightController:
         self._verified_at = time.monotonic()
         self.motion_epoch = 0
         self._direction_mode = False
+        self._allow_any_direction_vertical = False
         self._direction = None
         self._direction_previous = None
         self._direction_started = None
@@ -282,6 +283,10 @@ class FlightController:
         return key if identity not in blocked else None
 
     def _pure_forward_locked(self):
+        if self._allow_any_direction_vertical:
+            return (self._direction_mode and self._direction in self.DIRECTIONS
+                    and self._physical_direction_locked() == self._direction
+                    and (not self._forward_opt_in or self._forward_deadline is not None))
         return (self._direction_mode and self._direction == 'W'
                 and self._physical_direction_locked() == 'W'
                 and (not self._forward_opt_in or self._forward_deadline is not None))
@@ -1266,14 +1271,14 @@ class FlightController:
         with self._lock:
             return not self._hold_running and self._vertical_pause_wall is None and self._verify_locked(refresh=True)
 
-    def start_direction(self, key, *, screen_guard):
+    def start_direction(self, key, *, screen_guard, preserve_vertical: bool = False):
         """Hold one of eight fixed-camera axes; preserve common physical keys."""
         if key not in self.DIRECTIONS:
             raise ValueError("连续移动方向无效")
         with self._lock:
             if self._hold_running:
                 return False
-            if key != 'W':
+            if key != 'W' and not preserve_vertical:
                 if (self._vertical_current is not None
                         and not self._finish_vertical_locked('direction_changed')):
                     return False
@@ -1299,7 +1304,7 @@ class FlightController:
                 self._direction_mode = True
             try:
                 # 守卫等待期间可能另有升降预约；新方向必须先结束它。
-                if (key != 'W' and self._vertical_current is not None
+                if (key != 'W' and not preserve_vertical and self._vertical_current is not None
                         and not self._finish_vertical_locked('direction_changed')):
                     return False
                 # All obsolete/conflicting keys are up before any new key-down.

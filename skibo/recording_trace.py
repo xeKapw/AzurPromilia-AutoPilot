@@ -726,35 +726,60 @@ class Trace:
                         seg_rows[owner]['gather_item'] = matched_item
             rows.extend(seg_rows)
             for aid, a, b, sign, mode in _vertical_parts(actions[seg]):
-                owner = max(0, bisect_right(times, a)-1)
+                owner = max(0, min(len(seg_rows) - 1, bisect_right(times, a) - 1))
+                net_s = sign * (b - a)
                 altitude.append(dict(waypoint_id=leg.ids[leg.keep[owner]], mode=mode,
-                    inputs=[dict(id=aid, start=a, end=b, seconds=sign*(b-a))], net_seconds=sign*(b-a)))
+                    inputs=[dict(id=aid, start=a, end=b, seconds=net_s)], net_seconds=net_s))
+                # 将实测升降时长直接写入航点（可像普通航线一样自由编辑），钳制在合法范围 [-15, 15]
+                prev_alt = float(seg_rows[owner].get('altitude_seconds', 0.0) or 0.0)
+                new_alt = round(max(-15.0, min(15.0, prev_alt + net_s)), 2)
+                if abs(new_alt) >= 0.05:
+                    seg_rows[owner]['altitude_seconds'] = new_alt
+                    seg_rows[owner]['altitude_mode'] = 'smooth' if mode == 'smooth' else 'stop'
             if len(rows) > 2048:
                 raise ValueError('几何或动作需要超过 2048 个航点；请提高平滑强度或分段生成草稿，不会截断录制。')
         has_gather = any(a['kind'] == 'gather' for seg_acts in actions.values() for a in seg_acts)
+        # 自动补齐定位缺口：不再标记 recording_gap_before 拦截保存/起飞，而是按 ~25m 步长线性插值桥接，保证轨迹连续可飞可编辑
         if gaps:
-            for index in gaps:
-                if not has_gather:
-                    rows[index]['recording_gap_before'] = True
-            if not has_gather:
-                issues[f'共 {len(gaps)} 处定位缺口，两端均为实测点；缺口不是实测路线，请在保存前复核。'] = None
+            bridged: list[dict] = []
+            bridge_step = max(40.0, 25.0 * self.units_per_meter)
+            gap_set = set(gaps)
+            for idx_r, row in enumerate(rows):
+                if idx_r in gap_set and bridged:
+                    prev_r = bridged[-1]
+                    dist_g = math.hypot(float(row['x']) - float(prev_r['x']), float(row['y']) - float(prev_r['y']))
+                    if dist_g > bridge_step * 1.25:
+                        n_mid = min(8, int(dist_g // bridge_step))
+                        for k_mid in range(1, n_mid + 1):
+                            frac = k_mid / float(n_mid + 1)
+                            bridged.append(dict(
+                                id=f"b{idx_r}_{k_mid}",
+                                x=round(float(prev_r['x']) + (float(row['x']) - float(prev_r['x'])) * frac, 1),
+                                y=round(float(prev_r['y']) + (float(row['y']) - float(prev_r['y'])) * frac, 1),
+                                ground_arrival=bool(prev_r.get('ground_arrival') and row.get('ground_arrival')),
+                            ))
+                bridged.append(row)
+            rows = bridged
+            gaps = []
+        # 统一输出为「标准可编辑航点 + follow_mode='recorded_path'」：
+        # 1) 不再附加刚性 input_track 锁死编辑和面板速度，保存与巡航跟飞零莫名门限；
+        # 2) 在航线编辑器里可像普通航线一样自由拖点、加点、删点、改高度/飞行陆行模式；
+        # 3) 保留实测升降（altitude_seconds）、空地状态（ground_arrival）、采集点（gather_seconds/gather_item）与出发点（departure_ref）。
+        ever_airborne = any(ph == 'airborne' for phs in self.phases.values() for _, ph in phs)
+        for row in rows:
+            row.pop('track_t', None)
+            row.pop('recording_gap_before', None)
+            if not ever_airborne:
+                row['ground_arrival'] = True
         if has_gather or skip_input_track:
-            # 含 F/替代键采集动作或按键宏导出：保留 follow_mode='recorded_path'，跳过严格输入轨校验，
-            # 清理中间密集锯齿抖动点，且若全程未观测到确认飞行（airborne），统一标为陆行。
-            ever_airborne = any(ph == 'airborne' for phs in self.phases.values() for _, ph in phs)
-            for row in rows:
-                row.pop('track_t', None)
-                row.pop('recording_gap_before', None)
-                if not ever_airborne:
-                    row['ground_arrival'] = True
             rows = _clean_gather_waypoints(rows)
-            route = dict(id=self.route_id, follow_mode='recorded_path',
-                         name=f'{self.route_id} · 录制采集' if has_gather else self.route_id, waypoints=rows)
-            issues = {}
-        else:
-            route = dict(id=self.route_id, follow_mode='recorded_path', name=self.route_id, waypoints=rows)
-            route['input_track'] = track
-            issues.update(dict.fromkeys(route['input_track']['issues']))
+        route = dict(
+            id=self.route_id,
+            follow_mode='recorded_path',
+            name=f'{self.route_id} · 录制采集' if has_gather else f'{self.route_id} · 录制跟飞',
+            waypoints=rows,
+        )
+        issues = {}
         # 独立目录标记不参与录制原轨。沿用运行投影的距离/边界筛选，不把源起点吸附到图标。
         from src.map.patrol_routes import DepartureRef, plan_authored_departure
         from src.map.daily_patrol import map_identity
@@ -780,16 +805,15 @@ class Trace:
                 if candidate.resolve(route_world) is not None:
                     ref = candidate
                     break
-        if ref is not None:
+        # 直接以实际 TP 落点（首采样点 rows[0]）作为航线起点，不再在前面额外插入 TP 图标点击坐标点
+        # （避免地图上从 TP 图标多画一段线并在图标处触发一次多余起飞；巡航时会自动按最近 TP/Boss 传送到实际落点）。
+        if target is not None and rows and not rows[0].get('name'):
             from src.map.patrol_drafts import landmark_tp_names, _tp_label
             tp_names = landmark_tp_names(route_world)
             label = _tp_label(target, tp_names)
-            marker = dict(id='departure', x=ref.x, y=ref.y, must_reach=False,
-                          name=('TP · ' + label) if ref.kind == 'teleport' else ('Boss · ' + label),
-                          departure_ref=ref.to_dict())
-            rows.insert(0, marker)
-            gaps = [index+1 for index in gaps]
-        elif sites:
+            if label:
+                rows[0]['name'] = f"落点 · {label}"
+        elif sites and target is None:
             issues['附近没有通过当前地图边界与目录身份校验的 TP / Boss 出发点；保留实测起点。'] = None
         clean = validate_route(route).to_dict()
         try:

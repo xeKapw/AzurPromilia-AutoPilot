@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "dgSpecHash": "VY9VpO1U6hk=",
+  "success": true,
+  "projectFilePath": "D:\\Code\\Project-SPECIALkibo\\APAP-Release-exe-release-i1jegz56\\out\\gemini-recorded-follow-v86-2\\ready\\code\\native\\ApapCaptureHost\\ApapCaptureHost.csproj",
+  "expectedPackageFiles": [
+    "D:\\DevData\\.nuget\\packages\\microsoft.net.illink.tasks\\8.0.34\\microsoft.net.illink.tasks.8.0.34.nupkg.sha512",
+    "D:\\DevData\\.nuget\\packages\\microsoft.windows.sdk.net.ref\\10.0.19041.56\\microsoft.windows.sdk.net.ref.10.0.19041.56.nupkg.sha512"
+  ],
+  "logs": []
+}

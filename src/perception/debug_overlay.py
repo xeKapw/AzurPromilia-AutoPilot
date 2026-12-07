@@ -125,6 +125,8 @@ _SW_SHOWNOACTIVATE = 4
 _SW_HIDE = 0
 _HWND_TOPMOST = -1
 _SWP_NOACTIVATE = 0x0010
+_SWP_NOMOVE = 0x0002
+_SWP_NOSIZE = 0x0001
 _SWP_SHOWWINDOW = 0x0040
 _WM_DESTROY = 0x0002
 _WM_PAINT = 0x000F
@@ -148,6 +150,7 @@ COLOR_RED = 0x002A2AFF      # 特殊奇波（红框）
 COLOR_ORANGE = 0x000098FF   # 疑似特殊奇波（橙框）
 COLOR_YELLOW = 0x0000D6FF   # 奇波蛋（黄框）
 COLOR_CYAN = 0x00FFE500     # 3D 浮标（青框）
+COLOR_GREEN = 0x0050E060    # 就绪/正常状态（绿框）
 
 
 @dataclass(frozen=True)
@@ -161,28 +164,84 @@ class OverlayBox:
     color_bgr: int = COLOR_RED
 
 
+def _find_game_hwnd() -> int | None:
+    """当调用方（如常驻扫描）未显式传入 hwnd 时，自动查找运行中的游戏主窗口。"""
+    if sys.platform != "win32" or _user32 is None or _kernel32 is None:
+        return None
+    import os as _os
+    target_exes = {"azurpromilia.exe", "azurpromiliajp.exe"}
+    title_hints = ("蓝色星原", "azurpromilia", "azur promilia", "アズールプロミリア")
+    found = [0, 0]  # [hwnd, area]
+    EnumProc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+    def _cb(h_val, _lp):
+        if not _user32.IsWindowVisible(h_val) or _user32.IsIconic(h_val):
+            return True
+        rc = wintypes.RECT()
+        if not _user32.GetClientRect(h_val, ctypes.byref(rc)):
+            return True
+        cw, ch = int(rc.right - rc.left), int(rc.bottom - rc.top)
+        if cw < 640 or ch < 360:
+            return True
+        matched = False
+        pid = wintypes.DWORD(0)
+        _user32.GetWindowThreadProcessId(h_val, ctypes.byref(pid))
+        if pid.value:
+            hp = _kernel32.OpenProcess(0x1000, False, pid.value)
+            if hp:
+                try:
+                    buf = ctypes.create_unicode_buffer(512)
+                    sz = wintypes.DWORD(len(buf))
+                    if _kernel32.QueryFullProcessImageNameW(hp, 0, buf, ctypes.byref(sz)):
+                        if _os.path.basename(buf.value).lower() in target_exes:
+                            matched = True
+                finally:
+                    _kernel32.CloseHandle(hp)
+        if not matched:
+            tlen = _user32.GetWindowTextLengthW(h_val)
+            if tlen > 0:
+                tbuf = ctypes.create_unicode_buffer(tlen + 1)
+                _user32.GetWindowTextW(h_val, tbuf, tlen + 1)
+                tl = tbuf.value.lower()
+                if any(k in tl for k in title_hints) and "apap" not in tl and "assistant" not in tl:
+                    matched = True
+        if matched and cw * ch > found[1]:
+            found[0], found[1] = int(h_val), cw * ch
+        return True
+
+    try:
+        _user32.EnumWindows(EnumProc(_cb), 0)
+    except Exception:
+        return None
+    return found[0] or None
+
+
 def _get_client_screen_rect(hwnd: int | None) -> tuple[int, int, int, int] | None:
-    if sys.platform != "win32" or not hwnd or _user32 is None:
+    if sys.platform != "win32" or _user32 is None:
         return None
-    if not _user32.IsWindow(hwnd) or _user32.IsIconic(hwnd):
+    if not hwnd or not _user32.IsWindow(hwnd):
+        hwnd = _find_game_hwnd()
+    if not hwnd or not _user32.IsWindow(hwnd) or _user32.IsIconic(hwnd):
         return None
-    rect = wintypes.RECT()
-    if not _user32.GetClientRect(hwnd, ctypes.byref(rect)):
-        return None
-    w = int(rect.right - rect.left)
-    h = int(rect.bottom - rect.top)
-    if w <= 0 or h <= 0:
-        return None
-    pt = wintypes.POINT(0, 0)
-    if not _user32.ClientToScreen(hwnd, ctypes.byref(pt)):
-        return None
-    return (int(pt.x), int(pt.y), w, h)
+    from src.interaction.mouse import physical_dpi_context
+    with physical_dpi_context():
+        rect = wintypes.RECT()
+        if not _user32.GetClientRect(hwnd, ctypes.byref(rect)):
+            return None
+        w = int(rect.right - rect.left)
+        h = int(rect.bottom - rect.top)
+        if w <= 0 or h <= 0:
+            return None
+        pt = wintypes.POINT(0, 0)
+        if not _user32.ClientToScreen(hwnd, ctypes.byref(pt)):
+            return None
+        return (int(pt.x), int(pt.y), w, h)
 
 
 class DebugOverlayManager:
     """单例调试叠加层控制器；默认关闭，开启后在独立线程维护透明窗口。"""
 
-    def __init__(self, *, ttl_s: float = 1.6):
+    def __init__(self, *, ttl_s: float = 3.0):
         self._lock = threading.Lock()
         self._enabled = False
         self._ttl_s = float(ttl_s)
@@ -231,7 +290,14 @@ class DebugOverlayManager:
                 self._target_hwnd = int(hwnd)
             if frame_size and frame_size[0] > 0 and frame_size[1] > 0:
                 self._frame_size = (int(frame_size[0]), int(frame_size[1]))
-            self._layers[str(layer)] = (now, tuple(boxes))
+            layer_key = str(layer)
+            box_tuple = tuple(boxes)
+            # 闪烁小地图图标与间歇 3D 浮标 OCR：空帧不立即清屏，保留最近非空框防闪烁（最长 1.2s）
+            if not box_tuple and layer_key in ("minimap", "world_buoy", "farm_minimap"):
+                prev = self._layers.get(layer_key)
+                if prev is not None and prev[1] and (now - prev[0]) < 1.2:
+                    return
+            self._layers[layer_key] = (now, box_tuple)
             self._dirty = True
 
     def _snapshot(self) -> tuple[bool, int | None, tuple[int, int], list[OverlayBox]]:
@@ -377,6 +443,7 @@ class DebugOverlayManager:
         # 强制排除在系统截屏之外，确保不会污染识别帧与训练图
         self._capture_excluded = bool(_user32.SetWindowDisplayAffinity(hwnd, _WDA_EXCLUDEFROMCAPTURE))
         visible = False
+        topmost_tick = 0
         msg = wintypes.MSG()
         _user32.SetTimer(hwnd, 1, 100, None)
         try:
@@ -403,6 +470,7 @@ class DebugOverlayManager:
                     continue
                 current_boxes = boxes
                 current_fsize = fsize
+                topmost_tick += 1
                 if rect != current_rect or not visible:
                     current_rect = rect
                     _user32.MoveWindow(hwnd, rect[0], rect[1], rect[2], rect[3], True)
@@ -412,6 +480,14 @@ class DebugOverlayManager:
                     )
                     _user32.ShowWindow(hwnd, _SW_SHOWNOACTIVATE)
                     visible = True
+                    topmost_tick = 0
+                elif topmost_tick >= 10:
+                    # 防止无边框全屏 DX12 游戏在点击/切窗后把叠加层压到游戏下方
+                    _user32.SetWindowPos(
+                        hwnd, wintypes.HWND(_HWND_TOPMOST), 0, 0, 0, 0,
+                        _SWP_NOACTIVATE | _SWP_NOMOVE | _SWP_NOSIZE,
+                    )
+                    topmost_tick = 0
                 _user32.InvalidateRect(hwnd, None, True)
                 _user32.UpdateWindow(hwnd)
                 time.sleep(0.08)

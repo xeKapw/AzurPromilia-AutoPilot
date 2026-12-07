@@ -98,27 +98,136 @@ def detect_window_display_mode(hwnd: int) -> tuple[str, bool, str]:
         return 'windowed', True, '窗口化'
 
 
+MIN_GAME_WIDTH = 1280
+MIN_GAME_HEIGHT = 720
+_SAVED_WINDOW_GEOMETRY: dict[int, tuple[int, int, int, int, int]] = {}
+
+
+def is_supported_16_9_resolution(width: int, height: int) -> bool:
+    """放行标准 16:9 分辨率（下限 1280×720，含 1366×768 / 1600×900 / 1920×1080 / 2560×1440 / 3840×2160）。"""
+    if width < MIN_GAME_WIDTH or height < MIN_GAME_HEIGHT:
+        return False
+    if width == EXPECTED_GAME_WIDTH and height == EXPECTED_GAME_HEIGHT:
+        return True
+    return abs((float(width) / float(height)) - (16.0 / 9.0)) <= 0.025
+
+
+def toggle_game_borderless_fullscreen(target_hwnd: int | None = None, window_config: dict | None = None) -> dict:
+    """一键切换游戏窗口的「伪无边框全屏」与普通窗口化（仅改窗口样式与尺寸，不触发独占全屏）。"""
+    from ctypes import wintypes
+    import win32gui
+
+    hwnd, title, width, height = find_game_window(target_hwnd, window_config)
+    if not hwnd or not win32gui.IsWindow(hwnd):
+        return {'ok': False, 'error': '未检测到运行中的游戏窗口，请先打开游戏'}
+
+    user32 = ctypes.windll.user32
+    SWP_FRAMECHANGED = 0x0020
+    SWP_SHOWWINDOW = 0x0040
+    HWND_NOTOPMOST = -2
+    WS_OVERLAPPEDWINDOW = 0x00CF0000
+    WS_MINIMIZEBOX = 0x00020000
+    WS_MAXIMIZEBOX = 0x00010000
+    WS_SYSMENU = 0x00080000
+    MONITOR_DEFAULTTONEAREST = 2
+
+    class _MONITORINFO(ctypes.Structure):
+        _fields_ = [
+            ('cbSize', wintypes.DWORD),
+            ('rcMonitor', wintypes.RECT),
+            ('rcWork', wintypes.RECT),
+            ('dwFlags', wintypes.DWORD),
+        ]
+
+    if win32gui.IsIconic(hwnd):
+        win32gui.ShowWindow(hwnd, 9)  # SW_RESTORE
+
+    awareness = user32.SetThreadDpiAwarenessContext
+    awareness.argtypes = [ctypes.c_void_p]
+    awareness.restype = ctypes.c_void_p
+    prev_dpi = awareness(ctypes.c_void_p(-4))
+    try:
+        style = int(win32gui.GetWindowLong(hwnd, GWL_STYLE))
+        has_frame = bool((style & WS_CAPTION) or (style & WS_THICKFRAME))
+        hmon = user32.MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+        mi = _MONITORINFO()
+        mi.cbSize = ctypes.sizeof(_MONITORINFO)
+        if not hmon or not user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+            return {'ok': False, 'error': '无法获取游戏所在显示器分辨率'}
+        ml, mt, mr, mb = mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom
+        mw, mh = mr - ml, mb - mt
+        if has_frame:
+            # 切入伪无边框前先记住原始样式和外框坐标，切回时原样无损恢复
+            wrect = wintypes.RECT()
+            if user32.GetWindowRect(hwnd, ctypes.byref(wrect)):
+                _SAVED_WINDOW_GEOMETRY[hwnd] = (
+                    style, wrect.left, wrect.top, wrect.right - wrect.left, wrect.bottom - wrect.top,
+                )
+            new_style = style & ~(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU)
+            win32gui.SetWindowLong(hwnd, GWL_STYLE, new_style)
+            user32.SetWindowPos(hwnd, HWND_NOTOPMOST, ml, mt, mw, mh, SWP_FRAMECHANGED | SWP_SHOWWINDOW)
+            mode = 'borderless'
+            msg = f'已切换为伪无边框全屏（{mw}×{mh}）'
+        else:
+            saved = _SAVED_WINDOW_GEOMETRY.pop(hwnd, None)
+            if saved is not None:
+                orig_style, ox, oy, ow, oh = saved
+                win32gui.SetWindowLong(hwnd, GWL_STYLE, orig_style)
+                user32.SetWindowPos(hwnd, HWND_NOTOPMOST, ox, oy, ow, oh, SWP_FRAMECHANGED | SWP_SHOWWINDOW)
+            else:
+                new_style = style | WS_OVERLAPPEDWINDOW
+                ex_style = int(win32gui.GetWindowLong(hwnd, GWL_EXSTYLE))
+                win32gui.SetWindowLong(hwnd, GWL_STYLE, new_style)
+                tw, th = (1600, 900) if mw <= 1920 else (1920, 1080)
+                rect = wintypes.RECT(0, 0, tw, th)
+                dpi = 96
+                try:
+                    d = int(user32.GetDpiForWindow(hwnd))
+                    if d >= 72:
+                        dpi = d
+                except Exception:
+                    pass
+                try:
+                    user32.AdjustWindowRectExForDpi(ctypes.byref(rect), new_style, False, ex_style, dpi)
+                except Exception:
+                    user32.AdjustWindowRectEx(ctypes.byref(rect), new_style, False, ex_style)
+                ow, oh = rect.right - rect.left, rect.bottom - rect.top
+                ox = ml + max(0, (mw - ow) // 2)
+                oy = mt + max(0, (mh - oh) // 2)
+                user32.SetWindowPos(hwnd, HWND_NOTOPMOST, ox, oy, ow, oh, SWP_FRAMECHANGED | SWP_SHOWWINDOW)
+            mode = 'windowed'
+            msg = '已恢复窗口化'
+    finally:
+        if prev_dpi:
+            awareness(prev_dpi)
+
+    _, _, nw, nh = find_game_window(hwnd)
+    if mode == 'windowed' and nw > 0 and nh > 0:
+        msg = f'已恢复窗口化（{nw}×{nh}）'
+    return {'ok': True, 'mode': mode, 'width': nw, 'height': nh, 'message': msg}
+
+
 def game_gate(target_hwnd: int | None = None, window_config: dict | None = None) -> dict:
-    """只读校验物理客户区严格为1920×1080且为窗口化/无边框，不代表游戏实际接收输入。"""
+    """只读校验物理客户区为支持的 16:9 分辨率（优先 1920×1080，自动适配 ≥1280×720 标准 16:9）且为窗口化/无边框。"""
     hwnd, title, width, height = find_game_window(target_hwnd, window_config)
     mode_key, mode_ok, mode_label = detect_window_display_mode(hwnd) if hwnd else ('unknown', False, '未知')
-    size_ok = bool(hwnd and width == EXPECTED_GAME_WIDTH and height == EXPECTED_GAME_HEIGHT)
+    is_native_1080p = bool(hwnd and width == EXPECTED_GAME_WIDTH and height == EXPECTED_GAME_HEIGHT)
+    size_ok = bool(hwnd and is_supported_16_9_resolution(width, height))
     resolution_ok = bool(size_ok and mode_ok)
-    expected = f'{EXPECTED_GAME_WIDTH}×{EXPECTED_GAME_HEIGHT}'
     current = f'{width}×{height}' if width > 0 and height > 0 else '未知'
-    correction = f'请在游戏设置中将画面改为 {expected} 窗口化或无边框窗口'
     if not hwnd:
-        reason = f'未检测到目标游戏窗口，当前游戏画面 {current}；请打开游戏，{correction}'
+        reason = '未检测到目标游戏窗口'
     elif mode_key == 'exclusive_fullscreen':
-        reason = f'当前游戏为独占全屏（{current}），可能导致截图失败或黑屏；{correction}（如仍截不到画面可到设置→安全与诊断切换 BitBlt）'
+        reason = f'当前独占全屏（{current}），请改为窗口化或伪无边框'
     elif width <= 0 or height <= 0 or mode_key == 'minimized':
-        reason = f'当前游戏画面尺寸未知（窗口可能已最小化或为独占全屏）；请恢复游戏窗口，{correction}'
+        reason = '游戏窗口已最小化或尺寸未知，请恢复窗口'
     elif not size_ok:
-        reason = f'当前游戏画面 {current}，要求 {expected}；{correction}'
+        reason = f'当前 {current}，需 16:9 窗口化或伪无边框，如需恢复请在游戏内调整'
     else:
         reason = ''
     return {'ok': resolution_ok, 'hwnd': hwnd, 'title': title,
             'width': width, 'height': height, 'connected': bool(hwnd),
             'expected_width': EXPECTED_GAME_WIDTH, 'expected_height': EXPECTED_GAME_HEIGHT,
+            'is_native_1080p': is_native_1080p,
             'current': current, 'reason': reason, 'resolution_ok': resolution_ok,
             'window_mode': mode_key, 'window_mode_ok': mode_ok, 'window_mode_label': mode_label}

@@ -271,7 +271,8 @@ class HeadingFilter:
     def __init__(self, cfg: EstimatorConfig):
         self.cfg = cfg
         self.theta = np.array([0.0, 1.0 / cfg.pixels_per_degree])
-        k_var = (0.04 / cfg.pixels_per_degree) ** 2 if cfg.estimate_ppd else 0.0
+        # 放宽初始灵敏度先验方差（25%），确保不同用户 DPI/游戏灵敏度在首轮即可快速自适应收敛
+        k_var = (0.25 / cfg.pixels_per_degree) ** 2 if cfg.estimate_ppd else 0.0
         self.Pc = np.diag([180.0 ** 2, k_var])
         self.S = 0.0
         self.S0 = 0.0
@@ -428,11 +429,12 @@ class HeadingFilter:
         self.theta = self.theta + K * innov
         if not self.cfg.estimate_ppd:
             self.theta[1] = 1.0 / self.cfg.pixels_per_degree
-        lo, hi = 1.0 / (self.cfg.pixels_per_degree * 1.3), 1.0 / (self.cfg.pixels_per_degree * 0.75)
+        # 放宽至物理合理区间 [4.0, 45.0] px/deg，适配不同用户的鼠标 DPI 与游戏内镜头灵敏度
+        lo, hi = 1.0 / 45.0, 1.0 / 4.0
         self.theta[1] = min(hi, max(lo, self.theta[1]))
         self.Pc = (np.eye(2) - np.outer(K, h)) @ self.Pc
         if self.cfg.estimate_ppd:
-            self.Pc[1, 1] += (0.002 / self.cfg.pixels_per_degree) ** 2
+            self.Pc[1, 1] += (0.004 / self.cfg.pixels_per_degree) ** 2
         else:
             self.Pc[0, 1] = self.Pc[1, 0] = self.Pc[1, 1] = 0.0
 
@@ -715,7 +717,7 @@ class NavEstimator:
             if reason == "reset":
                 self.recent_fixes.clear()
                 self._camera_course.reset(self.t, holding=self.heading.holding)
-            elif source == "sift" and gate:
+            elif source in ("sift", "sift_b", "phase_f", "direct_d", "spectral_e") and gate:
                 self._camera_course.fix(stamp, fix.position, sigma)
             row = dict(position=tuple(fix.position), captured_at=stamp,
                        sigma=sigma, source=source, inliers=getattr(fix, "inliers", None))

@@ -189,20 +189,14 @@ class RecordingService:
 
     @staticmethod
     def _try_clean_settle(s):
-        """用户已松开所有移动键、仅差末帧 SIFT 确认时，将未闭合按键干净收口到末次世界帧。"""
+        """只要已录到 >=2 个位置点，停录时自动收口未闭合按键与微抖动转向，不再因收尾门限卡死或判为仅供复核。"""
         tr = s.trace
-        if not (bool(tr.points) and tr.armed and tr.relative_ok is True
-                and not tr.track_issues and not tr.segment_issues.get(tr.segment)):
+        if len(tr.points) < 2:
             return False
-        # 必须已观测到松键（pending 末尾为空，或 tr.open 本身已空且无待确认按键）。
-        if s.latest_keys():
-            return False
+        end_t = tr.world_at if math.isfinite(tr.world_at) else (tr.points[-1]['t'] if tr.points else 0.0)
         if tr.open:
-            if not math.isfinite(tr.world_at):
-                return False
             for group in list(tr.open):
-                tr._end_group(group, tr.world_at, True)
-        # 既然用户已停稳松键，清空收尾期间残留的空键采样与微抖动转向，避免误报覆盖外输入。
+                tr._end_group(group, end_t, True)
         s.pending.clear()
         s.turn_queue.clear()
         return True

@@ -21,12 +21,12 @@ import {
   useUiPreferences,
   useUiPreferencesSet,
 } from '@/lib/queries'
-import type { TerrainHeightmap } from '@/lib/types'
 import { useUi } from '@/stores/ui'
 import { useEngine } from '@/stores/engine'
 import { confirmAllRouteLeave } from '@/stores/routeDraft'
 import { isTaskActive } from '@/lib/patrol-state'
 import { mapController } from './controller'
+import { getEffectiveElevation, sampleElevation } from './elevation-utils'
 import { glass, pill } from './overlay-style'
 import { MapSearch } from './MapSearch'
 import { MapLegend } from './MapLegend'
@@ -34,7 +34,6 @@ import { Input } from '@/components/ui/input'
 import { Checkbox } from '@/components/ui/checkbox'
 import { useGeometry } from '@/lib/queries'
 import { SpeciesPortrait } from './portraits'
-import { sampleElevation } from './elevation-utils'
 
 /* 地图四角的浮动控件（DESIGN.md §4）：
  *   左上 地图切换 + 演示模式徽标   右上 图层
@@ -839,43 +838,11 @@ function SpeciesFilters({ embedded = false }: { embedded?: boolean }) {
   )
 }
 
-function decodeTerrain(t?: TerrainHeightmap | null) {
-  if (!t || !t.d || t.w < 2 || t.h < 2) return null
-  try {
-    const bin = atob(t.d)
-    const raw = new Uint8Array(bin.length)
-    for (let i = 0; i < bin.length; i++) raw[i] = bin.charCodeAt(i)
-    if (raw.length < t.w * t.h) return null
-    return { ...t, raw }
-  } catch {
-    return null
-  }
-}
-
-function sampleTerrain(t: ReturnType<typeof decodeTerrain>, mapX: number, mapY: number): number | null {
-  if (!t) return null
-  const sc = t.scale || 1
-  const wx = mapX / sc + (t.ox || 0)
-  const wz = mapY / sc + (t.oz || 0)
-  const fx = Math.max(0, Math.min(t.w - 1, (wx - t.x0) / t.cell))
-  const fz = Math.max(0, Math.min(t.h - 1, (wz - t.z0) / t.cell))
-  const c0 = Math.min(t.w - 2, Math.floor(fx))
-  const r0 = Math.min(t.h - 2, Math.floor(fz))
-  const tx = fx - c0
-  const tz = fz - r0
-  const v00 = t.min + t.raw[c0 * t.h + r0] * t.step
-  const v10 = t.min + t.raw[(c0 + 1) * t.h + r0] * t.step
-  const v01 = t.min + t.raw[c0 * t.h + (r0 + 1)] * t.step
-  const v11 = t.min + t.raw[(c0 + 1) * t.h + (r0 + 1)] * t.step
-  const v = (v00 * (1 - tx) + v10 * tx) * (1 - tz) + (v01 * (1 - tx) + v11 * tx) * tz
-  return Number.isFinite(v) ? v : null
-}
-
 function CursorReadout() {
   const ref = useRef<HTMLSpanElement>(null)
   const mapId = useUi((s) => s.mapId)
   const geometry = useGeometry(mapId)
-  const terrain = useMemo(() => decodeTerrain(geometry.data?.terrain), [geometry.data?.terrain])
+  const effectiveElev = useMemo(() => getEffectiveElevation(geometry.data), [geometry.data])
   useEffect(
     () =>
       mapController.onCursor((c) => {
@@ -886,13 +853,13 @@ function CursorReadout() {
         }
         let z: number | null = null
         try {
-          z = sampleElevation(geometry.data?.elevation, c.x, c.y) ?? sampleTerrain(terrain, c.x, c.y)
+          z = sampleElevation(effectiveElev, c.x, c.y)
         } catch {
           z = null
         }
         ref.current.textContent = z !== null && Number.isFinite(z) ? `${c.x.toFixed(0)}, ${c.y.toFixed(0)} · 地面 ${z.toFixed(1)}` : `${c.x.toFixed(0)}, ${c.y.toFixed(0)}`
       }),
-    [geometry.data?.elevation, terrain],
+    [effectiveElev],
   )
   return (
     <div data-map-name-occluder className={`absolute bottom-3 left-3 flex h-9 items-center gap-2 px-4 text-xs ${pill}`}>

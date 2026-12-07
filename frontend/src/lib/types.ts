@@ -205,6 +205,7 @@ export interface TerrainHeightmap {
   h: number
   min: number
   step: number
+  u16?: boolean
   d: string
   scale: number
   ox: number
@@ -217,6 +218,15 @@ export interface ExploreArea {
   exp?: number
   center: [number, number]
   poly: [number, number][]
+}
+
+export interface TpLanding {
+  tp_x: number
+  tp_y: number
+  landing_x: number
+  landing_y: number
+  heading_deg?: number | null
+  samples?: number
 }
 
 export interface MapGeometry {
@@ -236,6 +246,7 @@ export interface MapGeometry {
   elevation?: ElevationField | null
   terrain?: TerrainHeightmap | null
   explore_areas?: ExploreArea[]
+  tp_landings?: TpLanding[]
   units_per_meter: number
 }
 
@@ -356,11 +367,45 @@ export interface Waypoint extends WorldPoint {
   farm_mode?: 'orbit' | 'spot'
   farm_actions?: string[]
   farm_target?: string
+  farm_fence_radius_m?: number
+  farm_idle_leave_s?: number
   point_id?: string
   reached?: boolean
   status?: 'reached' | 'skipped' | 'target' | 'unreached'
   skip_reason?: string
   kind?: string
+}
+
+export interface FarmProfile {
+  purpose: 'shiny' | 'farm'
+  loop_mode: 'once' | 'rounds' | 'minutes' | 'infinite'
+  loop_value: number
+  roam_shape: 'zone' | 'loop'
+  fence_radius_m: number
+  actions: string[]
+  target_name: string
+  refresh_interval_s: number
+  refresh_keys: string[]
+  suspected_action: 'pause' | 'notify_continue'
+  auto_ult_switch?: boolean
+  low_hp_switch?: boolean
+  auto_f_break?: boolean
+  ranged_pull_char?: number
+  ranged_pull_next_char?: number
+  smart_mash?: boolean
+  smart_mash_chars?: number[]
+  smart_mash_main_char?: number
+  smart_mash_main_s?: number
+  smart_mash_sub_s?: number
+  smart_mash_combo_char?: number
+  smart_mash_combo?: string[]
+  smart_mash_r_after_s?: number
+  smart_mash_e_after_s?: number
+  step_interval_ms?: number
+  lmb_hold_s?: number
+  rotation_name?: string
+  char_roles?: Record<string, string>
+  skill_cooldowns?: Record<string, Record<string, number>>
 }
 
 export interface Route {
@@ -372,6 +417,7 @@ export interface Route {
   input_track?: InputTrack
   follow_mode?: 'recorded_path'
   macro_track?: Record<string, unknown>
+  farm_profile?: FarmProfile | null
   id: string
   name: string
   fingerprint?: string
@@ -665,7 +711,7 @@ export interface LayerDef {
   swatch: 'solid' | 'rainbow'
 }
 
-export type ConfigType = 'drop_down' | 'multi_selection' | 'bool' | 'int' | 'float' | 'str' | 'json' | 'hotkey'
+export type ConfigType = 'drop_down' | 'multi_selection' | 'bool' | 'int' | 'float' | 'str' | 'json' | 'hotkey' | 'game_key'
 
 export interface ResourceSetupStatus {
   readonly: boolean

@@ -47,9 +47,10 @@ export function WaypointActions({ route, point, change }: {
   const pointId = point.id
   const departure = route.waypoints[0]?.id === pointId
   const displayed = upgradeRouteActions(route).waypoints.find(p => p.id === pointId)?.actions ?? []
+  const isWorkstation = Boolean(route.farm_profile)
   const gathering = !point.departure_ref && (point.gather_seconds ?? 0) > 0
-  const farming = !point.departure_ref && (point.farm_seconds ?? 0) > 0
-  const canFarm = !point.departure_ref && Boolean(point.ground_arrival)
+  const farming = !isWorkstation && !point.departure_ref && (point.farm_seconds ?? 0) > 0
+  const canFarm = !isWorkstation && !point.departure_ref && Boolean(point.ground_arrival)
   const combatActions = point.farm_actions?.length ? point.farm_actions : DEFAULT_COMBAT_ACTIONS
   const [kind, setKind] = useState<AddKind>('ascend')
   const edit = (fn: (actions: WaypointAction[]) => void) => draft.editActions(pointId, fn)
@@ -63,11 +64,11 @@ export function WaypointActions({ route, point, change }: {
     { value: 'mount', label: actionNames.mount },
     ...(!point.departure_ref ? [
       { value: 'gather' as const, label: gathering ? '采集（已添加）' : '采集（按 F）', disabled: gathering },
-      {
+      ...(!isWorkstation ? [{
         value: 'combat' as const,
         label: farming ? '战斗刷怪（已添加）' : (canFarm ? '战斗刷怪（可循环）' : '战斗刷怪（需开启陆行到达）'),
         disabled: farming || !canFarm,
-      },
+      }] : []),
     ] : []),
   ]
 

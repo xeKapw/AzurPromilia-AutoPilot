@@ -177,6 +177,24 @@ class NativeWgcCapture:
     def closing(self) -> bool:
         return self._closed
 
+    def read_inline_guard(self) -> dict | None:
+        """零拷贝读取 C# 捕获宿主在共享内存头 offset 48 写入的实时守卫位（~10us）。"""
+        shm = self._shm
+        if shm is None or self._closed:
+            return None
+        try:
+            flags = struct.unpack_from('<I', shm, 48)[0]
+            if not (flags & 0x01):
+                return None
+            return {
+                'valid': True,
+                'foreground': bool(flags & 0x02),
+                'airborne': bool(flags & 0x04),
+                'not_loading': bool(flags & 0x08),
+            }
+        except Exception:
+            return None
+
     @property
     def closed_cleanly(self) -> bool:
         return self._closed and (self._proc is None or self._proc.poll() is not None)

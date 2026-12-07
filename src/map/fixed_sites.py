@@ -308,7 +308,246 @@ def _candidate(site):
                 name=site.get('name', ''), kind=site['kind'])
 
 
-def associate_egg_site(record, catalog, *, units_per_meter, source_fresh=False) -> dict:
+def score_catalog_sites_joint(record, sites, *, units_per_meter, ground_z_fn=None,
+                              current_pose=None, current_bearing_deg=None,
+                              error_m=3.0, merge_radius_m=38.0) -> dict:
+    """多帧 2D 方位射线 + 多帧 3D 浮标球面距离联合打分器（奇波蛋与特殊奇波共用）。
+
+    - 2D 射线：汇总 `bearing_track`（兼容 `pose` 与 `player_pose`）及当前帧方位，计算命中率、平均角误差与视差张角。
+    - 3D 球面距：汇总 `world_3d_history`、`world_3d_range`、`ocr_distance_m`，在真实 `(x, y, z)` 空间计算球面距离残差。
+    - 区域合并：当多个高分竞争点彼此物理距离 `<= merge_radius_m` 时，直接输出 `status='region_merged'`
+      与加权质心，接入既有「奇波蛋区域 / 特殊奇波区域」渲染链路，消除相邻点抢权重导致的双图标叠加。
+    """
+    units = float(units_per_meter)
+    row = record if isinstance(record, dict) else {}
+    site_list = [
+        s for s in (sites or ())
+        if isinstance(s, dict) and isinstance(s.get('position'), (list, tuple))
+        and len(s['position']) >= 2 and _vector(s['position'][:2], 2) is not None
+    ]
+    if not site_list or not (_finite(units) and units > 0):
+        return dict(status='unmatched', reason='no_sites', candidates=[], total_candidates=0, evidence={})
+
+    # 1) 收集多帧 2D 方位观测：(px, py, bearing_deg_north_cw)
+    rays_2d = []
+    for entry in (row.get('bearing_track') or ()):
+        if not isinstance(entry, dict):
+            continue
+        ep = _vector(entry.get('pose'), 2) or _vector(entry.get('player_pose'), 2)
+        eb = entry.get('bearing_deg')
+        if ep is not None and _finite(eb):
+            rays_2d.append((float(ep[0]), float(ep[1]), float(eb) % 360.0))
+    if current_pose is not None and current_bearing_deg is not None and _finite(current_bearing_deg):
+        cp = _vector(current_pose, 2)
+        if cp is not None:
+            cb = float(current_bearing_deg) % 360.0
+            if not rays_2d or math.hypot(cp[0] - rays_2d[-1][0], cp[1] - rays_2d[-1][1]) > 0.5 * units or abs((cb - rays_2d[-1][2] + 180.0) % 360.0 - 180.0) > 1.0:
+                rays_2d.append((float(cp[0]), float(cp[1]), cb))
+
+    # 2) 收集多帧 3D 浮标球面距离观测：(px, py, pz_or_None, d_3d_m, d_horiz_m_or_None)
+    obs_3d = []
+    seen_3d_keys = set()
+
+    def _add_3d(h):
+        if not isinstance(h, dict):
+            return
+        hp = _vector(h.get('player_pose'), 2) or _vector(h.get('pose'), 2)
+        d3 = h.get('d_3d_m')
+        dh = h.get('d_horiz_m')
+        if hp is None or not (_finite(d3) and 1.0 <= float(d3) <= 220.0):
+            return
+        pz = float(h['player_z']) if _finite(h.get('player_z')) else None
+        dh_f = float(dh) if (_finite(dh) and 1.0 <= float(dh) <= 220.0) else None
+        key = (round(hp[0], 1), round(hp[1], 1), round(float(d3), 1))
+        if key in seen_3d_keys:
+            return
+        seen_3d_keys.add(key)
+        obs_3d.append((float(hp[0]), float(hp[1]), pz, float(d3), dh_f))
+
+    for h in (row.get('world_3d_history') or ()):
+        _add_3d(h)
+    if isinstance(row.get('world_3d_range'), dict):
+        _add_3d(row['world_3d_range'])
+    if not obs_3d and _finite(row.get('ocr_distance_m')) and 1.0 <= float(row['ocr_distance_m']) <= 220.0:
+        pp = _vector(current_pose, 2) or _vector(row.get('player_pose'), 2)
+        if pp is not None:
+            obs_3d.append((float(pp[0]), float(pp[1]), None, float(row['ocr_distance_m']), None))
+
+    n_2d = len(rays_2d)
+    n_3d = len(obs_3d)
+    if n_2d == 0 and n_3d == 0:
+        return dict(status='unlocated', reason='no_observations', candidates=[], total_candidates=0, evidence={})
+
+    baseline_m = 0.0
+    if n_2d >= 2:
+        pts_2d = [(r[0], r[1]) for r in rays_2d]
+        baseline_m = max(math.hypot(a[0] - b[0], a[1] - b[1]) for a in pts_2d for b in pts_2d) / units
+    elif n_3d >= 2:
+        pts_3d = [(o[0], o[1]) for o in obs_3d]
+        baseline_m = max(math.hypot(a[0] - b[0], a[1] - b[1]) for a in pts_3d for b in pts_3d) / units
+
+    # 3) 对每个目录候选点做 2D + 3D 联合打分
+    scored = []
+    for site in site_list:
+        pos = site['position']
+        sx, sy = float(pos[0]), float(pos[1])
+        sz = float(pos[2]) if len(pos) >= 3 and _finite(pos[2]) else None
+        if sz is None and callable(ground_z_fn):
+            try:
+                gz = ground_z_fn((sx, sy))
+                if _finite(gz):
+                    sz = float(gz)
+            except Exception:
+                sz = None
+
+        hits_2d = 0
+        err_2d_sum = 0.0
+        angs_2d = []
+        if n_2d > 0:
+            for px, py, brg in rays_2d:
+                rm = math.hypot(sx - px, sy - py) / units
+                if rm < 1.0 or rm > 215.0:
+                    err_2d_sum += 90.0
+                    continue
+                true_brg = math.degrees(math.atan2(sx - px, sy - py)) % 360.0
+                diff = abs((true_brg - brg + 180.0) % 360.0 - 180.0)
+                g_deg = max(8.0, min(20.0, math.degrees(math.atan2(12.0 + error_m, max(rm, 1.0)))))
+                if diff <= g_deg:
+                    hits_2d += 1
+                    angs_2d.append(true_brg)
+                err_2d_sum += min(diff, 90.0)
+            mean_err_2d = err_2d_sum / n_2d
+            hit_ratio_2d = hits_2d / n_2d
+            if len(angs_2d) >= 2:
+                angs_2d.sort()
+                gaps = [(angs_2d[(j + 1) % len(angs_2d)] - angs_2d[j]) % 360.0 for j in range(len(angs_2d))]
+                spread_deg = 360.0 - max(gaps)
+            else:
+                spread_deg = 0.0
+        else:
+            mean_err_2d = 0.0
+            hit_ratio_2d = 0.0
+            spread_deg = 0.0
+
+        hits_3d = 0
+        err_3d_sum = 0.0
+        if n_3d > 0:
+            for px, py, pz, d3, dh in obs_3d:
+                d_horiz = math.hypot(sx - px, sy - py) / units
+                if pz is not None and sz is not None:
+                    pred_d3 = math.hypot(d_horiz, sz - pz)
+                    res_m = abs(pred_d3 - d3)
+                elif dh is not None:
+                    res_m = abs(d_horiz - dh)
+                else:
+                    res_m = abs(d_horiz - d3)
+                if res_m <= 18.0:
+                    hits_3d += 1
+                err_3d_sum += min(res_m, 60.0)
+            mean_err_3d = err_3d_sum / n_3d
+            hit_ratio_3d = hits_3d / n_3d
+        else:
+            mean_err_3d = 0.0
+            hit_ratio_3d = 0.0
+
+        # 基本门限：有 2D 观测时不允许背向点仅凭距离混入；无任何命中跳过
+        if hits_2d == 0 and hits_3d == 0:
+            continue
+        if n_2d > 0 and hits_2d == 0 and mean_err_2d > 22.0:
+            continue
+        if n_3d > 0 and hits_3d == 0 and mean_err_3d > 26.0:
+            continue
+
+        w2 = min(n_2d, 12) * 1.0 if n_2d > 0 else 0.0
+        w3 = min(n_3d, 12) * 1.6 if n_3d > 0 else 0.0
+        cost_2d = (mean_err_2d / 8.0) ** 2 if n_2d > 0 else 0.0
+        cost_3d = (mean_err_3d / 8.0) ** 2 if n_3d > 0 else 0.0
+        joint_cost = (w2 * cost_2d + w3 * cost_3d) / max(w2 + w3, 1e-6)
+        joint_score = (hits_2d * (1.0 + min(spread_deg, 90.0) / 45.0) + hits_3d * 2.5) / (1.0 + joint_cost)
+        scored.append(dict(
+            site=site, sx=sx, sy=sy, sz=sz,
+            hits_2d=hits_2d, hit_ratio_2d=hit_ratio_2d, mean_err_2d=mean_err_2d, spread_deg=spread_deg,
+            hits_3d=hits_3d, hit_ratio_3d=hit_ratio_3d, mean_err_3d=mean_err_3d,
+            joint_cost=joint_cost, joint_score=joint_score,
+        ))
+
+    if not scored:
+        return dict(status='unmatched', reason='no_catalog_candidate', candidates=[], total_candidates=0,
+                    evidence=dict(n_2d=n_2d, n_3d=n_3d, baseline_m=round(baseline_m, 1)))
+
+    scored.sort(key=lambda s: (-s['joint_score'], s['joint_cost'], str(s['site'].get('site_id') or '')))
+    top = scored[0]
+    ev = dict(
+        n_2d=n_2d, n_3d=n_3d, baseline_m=round(baseline_m, 1),
+        top_hits_2d=top['hits_2d'], top_hits_3d=top['hits_3d'],
+        top_err_2d_deg=round(top['mean_err_2d'], 2),
+        top_err_3d_m=round(top['mean_err_3d'], 2),
+        top_spread_deg=round(top['spread_deg'], 1),
+        top_score=round(top['joint_score'], 2),
+    )
+    cands = [dict(
+        site_id=s['site'].get('site_id'),
+        source_id=s['site'].get('source_id'),
+        name=s['site'].get('name', ''),
+        kind=s['site'].get('kind', ''),
+        position=[round(s['sx'], 1), round(s['sy'], 1)],
+        hits_2d=s['hits_2d'], hits_3d=s['hits_3d'],
+        mean_err_2d_deg=round(s['mean_err_2d'], 2),
+        mean_err_3d_m=round(s['mean_err_3d'], 2),
+        joint_score=round(s['joint_score'], 2),
+    ) for s in scored[:MAX_CANDIDATES]]
+
+    dual_ok = (top['hits_2d'] >= 1 and top['hits_3d'] >= 1
+               and top['mean_err_2d'] <= 15.0 and top['mean_err_3d'] <= 15.0)
+    ray2d_ok = (top['hits_2d'] >= 3 and top['hit_ratio_2d'] >= 0.65
+                and top['mean_err_2d'] <= 11.0 and (top['spread_deg'] >= 12.0 or baseline_m >= 12.0))
+    sphere3d_ok = (top['hits_3d'] >= 2 and top['hit_ratio_3d'] >= 0.70
+                   and top['mean_err_3d'] <= 10.0 and (n_2d == 0 or top['mean_err_2d'] <= 18.0))
+    top_valid = dual_ok or ray2d_ok or sphere3d_ok
+
+    if not top_valid:
+        return dict(status='bearing_candidates' if len(scored) == 1 else 'ambiguous',
+                    reason='insufficient_joint_evidence',
+                    candidates=cands, total_candidates=len(scored), evidence=ev)
+
+    competitors = [s for s in scored[1:]
+                   if s['joint_score'] >= 0.62 * top['joint_score']
+                   or s['joint_cost'] <= top['joint_cost'] + 0.65]
+    if not competitors:
+        reason = ('joint_2d_3d_confirmed' if dual_ok
+                  else 'multiframe_2d_ray' if ray2d_ok
+                  else 'multiframe_3d_sphere')
+        return dict(
+            status='associated', reason=reason,
+            site_id=top['site'].get('site_id'),
+            catalog_position=[round(top['sx'], 1), round(top['sy'], 1)],
+            candidates=cands, total_candidates=1, evidence=ev,
+        )
+
+    close_comp = [s for s in competitors
+                  if math.hypot(s['sx'] - top['sx'], s['sy'] - top['sy']) / units <= merge_radius_m]
+    far_comp = [s for s in competitors
+                if math.hypot(s['sx'] - top['sx'], s['sy'] - top['sy']) / units > merge_radius_m]
+    if close_comp and not far_comp:
+        cluster = [top] + close_comp
+        w_sum = sum(max(0.1, s['joint_score']) for s in cluster)
+        cx = sum(s['sx'] * max(0.1, s['joint_score']) for s in cluster) / w_sum
+        cy = sum(s['sy'] * max(0.1, s['joint_score']) for s in cluster) / w_sum
+        return dict(
+            status='region_merged', reason='joint_region_merged',
+            region_merged=True,
+            region_site_count=len(cluster),
+            region_site_ids=[s['site'].get('site_id') for s in cluster if s['site'].get('site_id')],
+            site_id=top['site'].get('site_id'),
+            catalog_position=[round(cx, 1), round(cy, 1)],
+            candidates=cands, total_candidates=len(cluster), evidence=ev,
+        )
+
+    return dict(status='ambiguous', reason='multiple_distant_candidates',
+                candidates=cands, total_candidates=len(scored), evidence=ev)
+
+
+def associate_egg_site(record, catalog, *, units_per_meter, source_fresh=False, ground_z_fn=None) -> dict:
     """返回目录关联推测，不修改 record，不生成测量、人工确认或 coordinate_anchor。
 
     ``source_fresh`` 默认 False；只能由调用方核验这条记录的原 capture_timestamp
@@ -372,21 +611,79 @@ def associate_egg_site(record, catalog, *, units_per_meter, source_fresh=False) 
         else:
             _require(math.hypot(*offset) > 0, 'invalid_bearing')
             bearing = math.degrees(math.atan2(offset[0], -offset[1])) % 360.
-            evidence.update(mode='bearing', bearing_deg=bearing, range_prior_m=[40., 195.])
+            # 若已有 3D 浮标实测距离或 2D+3D 投影坐标，直接收窄纵深区间并用距离消歧
+            w3 = row.get('world_3d_range') if isinstance(row.get('world_3d_range'), dict) else None
+            w3_target = _vector(w3.get('target_xy'), 2) if w3 else None
+            w3_dh = w3.get('d_horiz_m') if w3 else None
+            ocr_dm = row.get('ocr_distance_m')
+            d_est = (float(w3_dh) if _finite(w3_dh) and 15. <= float(w3_dh) <= 210.
+                     else float(ocr_dm) if _finite(ocr_dm) and 15. <= float(ocr_dm) <= 210. else None)
+            tri = row.get('triangulated_position') if isinstance(row.get('triangulated_position'), dict) else None
+            tri_pos = _vector(tri.get('position'), 2) if (tri and tri.get('status') == 'fixed') else None
+            r_lo = max(25., d_est - 28.) if d_est is not None else 40.
+            r_hi = min(210., d_est + 28.) if d_est is not None else 195.
+            evidence.update(mode='bearing', bearing_deg=bearing, range_prior_m=[r_lo, r_hi],
+                            ocr_distance_m=d_est, has_world_3d_target=w3_target is not None,
+                            has_triangulated=tri_pos is not None)
             for site in _entries(cat, 'eggs', {'egg'}):
                 dx, dy = (site['position'][i] - projection.player_pose[i] for i in (0, 1))
                 range_m = math.hypot(dx, dy) / units
-                if not 40. <= range_m <= 195.:
+                if not r_lo <= range_m <= r_hi:
                     continue
                 difference = abs((math.degrees(math.atan2(dx, dy)) - bearing + 180.) % 360. - 180.)
                 gate = max(6., math.degrees(math.atan2(10. + error_m, range_m)))
                 if difference <= gate:
-                    hits.append((difference, site, gate))
-            hits.sort(key=lambda hit: (hit[0], hit[1]['site_id']))
-            result['candidates'] = [dict(_candidate(site), bearing_error_deg=difference, gate_deg=gate)
-                                    for difference, site, gate in hits[:MAX_CANDIDATES]]
+                    aux_dist = None
+                    if w3_target is not None:
+                        aux_dist = math.dist(w3_target, site['position']) / units
+                    elif tri_pos is not None:
+                        aux_dist = math.dist(tri_pos, site['position']) / units
+                    elif d_est is not None:
+                        aux_dist = abs(range_m - d_est)
+                    hits.append((difference, site, gate, aux_dist))
+            hits.sort(key=lambda hit: (hit[3] if hit[3] is not None else 9999.0, hit[0], hit[1]['site_id']))
+            # 优先使用多帧 2D 方位 + 多帧 3D 浮标球面距联合打分器（支持近距竞争点自动区域合并）
+            joint = score_catalog_sites_joint(
+                row, [h[1] for h in hits] if hits else list(_entries(cat, 'eggs', {'egg'})),
+                units_per_meter=units, ground_z_fn=ground_z_fn,
+                current_pose=projection.player_pose, current_bearing_deg=bearing,
+                error_m=error_m,
+            )
+            j_status = joint.get('status') if isinstance(joint, dict) else None
+            if j_status in ('associated', 'region_merged') and joint.get('catalog_position'):
+                result.update(
+                    status=j_status,
+                    reason=joint.get('reason') or ('joint_region_merged' if j_status == 'region_merged' else 'joint_2d_3d_confirmed'),
+                    site_id=joint.get('site_id'),
+                    catalog_position=list(joint['catalog_position']),
+                    candidates=joint.get('candidates') or [],
+                    total_candidates=int(joint.get('total_candidates') or 1),
+                )
+                evidence['joint'] = joint.get('evidence') or {}
+                if j_status == 'region_merged':
+                    result['region_merged'] = True
+                    result['region_site_count'] = int(joint.get('region_site_count') or 2)
+                    if joint.get('region_site_ids'):
+                        result['region_site_ids'] = list(joint['region_site_ids'])
+                return result
+            result['candidates'] = [dict(_candidate(site), bearing_error_deg=difference, gate_deg=gate,
+                                         **({'aux_distance_m': round(aux_d, 1)} if aux_d is not None else {}))
+                                    for difference, site, gate, aux_d in hits[:MAX_CANDIDATES]]
             if len(hits) == 1:
-                result.update(status='bearing_candidates', reason='bearing_only')
+                if d_est is not None or w3_target is not None or tri_pos is not None:
+                    result.update(status='associated', reason='bearing_3d_or_tri_unique',
+                                  site_id=hits[0][1]['site_id'],
+                                  catalog_position=list(hits[0][1]['position']))
+                else:
+                    result.update(status='bearing_candidates', reason='bearing_only')
+            elif len(hits) > 1 and (w3_target is not None or tri_pos is not None or d_est is not None):
+                best_d = hits[0][3]
+                second_d = hits[1][3]
+                if best_d is not None and best_d <= 26.0 and (second_d is None or best_d <= 0.6 * second_d):
+                    result.update(status='associated', reason='bearing_3d_disambiguated',
+                                  site_id=hits[0][1]['site_id'],
+                                  catalog_position=list(hits[0][1]['position']))
+                    hits = [hits[0]]
         result['total_candidates'] = len(hits)
         if not hits:
             result.update(status='unmatched', reason='no_catalog_candidate')

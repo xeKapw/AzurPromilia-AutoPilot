@@ -18,7 +18,7 @@ MAX_ZIP_BYTES = 150 * 1024 * 1024       # 单次导出包上限 150 MiB
 MAX_LOG_FILES = 6                        # 最多附带最近 6 份非空日志
 MAX_SINGLE_LOG_BYTES = 2 * 1024 * 1024   # 单份日志最多取末尾 2 MiB
 RUN_ID_RE = re.compile(r'^[A-Za-z0-9._-]{1,96}$')
-EXPORT_NAME_RE = re.compile(r'^APAP-diag-[A-Za-z0-9._-]{1,96}\.zip$')
+EXPORT_NAME_RE = re.compile(r'^APAP-(?:diag|evidence|patrol|logs)-[A-Za-z0-9._-]{1,96}\.zip$')
 
 
 def _app_version_tag() -> str:
@@ -130,7 +130,11 @@ def export_diagnostic_bundle(
     else:
         tag = 'logs'
     ver_tag = _app_version_tag()
-    filename = f'APAP-diag-{ver_tag}-{tag}-{stamp}.zip'
+    has_explicit_runs = bool(run_ids) or bool(run_id)
+    if has_explicit_runs:
+        filename = f'APAP-patrol-{ver_tag}-{tag}-{stamp}.zip'
+    else:
+        filename = f'APAP-logs-{ver_tag}-{stamp}.zip'
     zip_path = exports_dir / filename
 
     included: list[dict] = []
@@ -275,7 +279,7 @@ def export_discovery_evidence_bundle(
     safe_map = re.sub(r'[^A-Za-z0-9._-]+', '_', str(map_id or 'map'))[:24] or 'map'
     stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
     ver_tag = _app_version_tag()
-    filename = f'APAP-diag-{ver_tag}-evidence-{safe_map}-{stamp}.zip'
+    filename = f'APAP-evidence-{ver_tag}-{safe_map}-{stamp}.zip'
     zip_path = export_dir / filename
 
     clean_runs: list[str] = []

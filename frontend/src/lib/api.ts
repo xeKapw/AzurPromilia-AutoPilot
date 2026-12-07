@@ -106,10 +106,52 @@ export const api = {
   resourceSetupStart: (packageIds: string[], source?: string) => post<ResourceSetupStatus>('/api/setup/resources/start', source ? { package_ids: packageIds, source } : { package_ids: packageIds }),
   resourceSetupCancel: () => post<ResourceSetupStatus>('/api/setup/resources/cancel'),
   windowState: () => get<{ ok: boolean; maximized: boolean; error?: string }>('/api/native/window'),
-  windowCommand: (action: 'minimize' | 'maximize' | 'close' | 'drag') =>
+  windowCommand: (
+    action:
+      | 'minimize'
+      | 'maximize'
+      | 'close'
+      | 'drag'
+      | 'resize-n'
+      | 'resize-s'
+      | 'resize-e'
+      | 'resize-w'
+      | 'resize-ne'
+      | 'resize-nw'
+      | 'resize-se'
+      | 'resize-sw',
+  ) =>
     post<{ ok: boolean; maximized: boolean; error?: string }>(`/api/native/window/${action}`),
+  toggleGameBorderless: () =>
+    post<{ ok: boolean; mode?: string; width?: number; height?: number; message?: string; error?: string }>('/api/game/borderless'),
   logs: () =>
-    get<{ ok: boolean; data: { text: string; note?: string; truncated?: boolean } }>('/api/logs').then(
+    get<{
+      ok: boolean
+      data: {
+        text: string
+        note?: string
+        truncated?: boolean
+        log_file?: string | null
+        error_lines?: string[]
+        diagnostics?: {
+          error_count: number
+          warn_count: number
+          alerts: Array<{
+            key: string
+            level: 'error' | 'warn'
+            code: string
+            module: string
+            message: string
+            detail?: string | null
+            exc?: string | null
+            count: number
+            last_ts: number
+          }>
+          counters: Record<string, number>
+          summary_text: string
+        }
+      }
+    }>('/api/logs').then(
       (result) => result.data,
     ),
   openOutput: () => post<{ ok: boolean; readonly?: boolean }>('/api/native/open-output'),

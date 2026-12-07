@@ -1,5 +1,6 @@
 import { hasDialog } from '@/lib/dialogs'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { ScrollText, Square, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Tip } from '@/components/ui/tooltip'
@@ -12,17 +13,37 @@ import { useUi } from '@/stores/ui'
 /** 全局操作与非模态诊断抽屉；不会因为切页或停止任务丢失最近运行快照。 */
 export function RuntimeTools() {
   const [open, setOpen] = useState(false)
+  const [onlyErrors, setOnlyErrors] = useState(false)
+  const [copied, setCopied] = useState(false)
   const [message, setMessage] = useState('')
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const navLeft = (triggerRef.current ? getComputedStyle(triggerRef.current).getPropertyValue('--nav-w').trim() : '') || '220px'
   const { snapshot, lastRun, connected, bootError } = useEngine()
   const simulate = useHealth().data?.simulate
   const mode = runtimePresentation(simulate)
   const active = isTaskActive(snapshot)
   const command = useEngineCommand()
   const mutate = command.mutate
-  const logs = useLogs(open)
+  const logs = useLogs(open || connected, open ? 2_000 : 6_000)
+  const diag = logs.data?.diagnostics
+  const errLines = logs.data?.error_lines ?? []
+  const alertTotal = (diag?.error_count ?? 0) + (diag?.warn_count ?? 0)
+  const hasError = (diag?.error_count ?? 0) > 0 || errLines.some((l) => l.includes('[ERROR]') || l.includes('安全停止'))
+  const badgeCount = alertTotal > 0 ? alertTotal : errLines.length
   const output = useOpenOutput()
   const info = displayRuntimeInfo((active ? snapshot : lastRun)?.info ?? snapshot.info, simulate)
   const stop = useCallback(() => mutate('stop', { onError: () => setOpen(true) }), [mutate])
+  const copySummary = useCallback(async () => {
+    const text = diag?.summary_text || errLines.slice(-25).join('\n') || logs.data?.text?.slice(-3000) || ''
+    if (!text) return
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1800)
+    } catch {
+      setMessage('复制失败，请手动选中下方文本复制。')
+    }
+  }, [diag?.summary_text, errLines, logs.data?.text])
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
       if (event.defaultPrevented || hasDialog()) return
@@ -59,18 +80,36 @@ export function RuntimeTools() {
           </Button>
         </Tip>
       )}
-      <Tip content="运行日志与诊断" side="right">
-        <Button size="icon-sm" variant="ghost" aria-label="运行日志与诊断" onClick={() => setOpen(!open)}>
+      <Tip content={badgeCount > 0 ? `运行日志与诊断（检测到 ${badgeCount} 条异常/警告）` : '运行日志与诊断'} side="right">
+        <Button
+          ref={triggerRef}
+          size="icon-sm"
+          variant="ghost"
+          aria-label="运行日志与诊断"
+          className="relative"
+          onClick={() => setOpen(!open)}
+        >
           <ScrollText />
+          {badgeCount > 0 && (
+            <span
+              className={`absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold text-white ${
+                hasError ? 'bg-destructive' : 'bg-amber-500'
+              }`}
+            >
+              {badgeCount > 99 ? '99+' : badgeCount}
+            </span>
+          )}
         </Button>
       </Tip>
-      {open && (
-        <section
-          role="dialog"
-          aria-modal="false"
-          aria-label="运行日志与诊断"
-          className="fixed right-2 bottom-2 left-[var(--nav-w,72px)] z-[800] max-h-[50vh] overflow-y-auto rounded-2xl border bg-card p-4 shadow-2xl"
-        >
+      {open &&
+        createPortal(
+          <section
+            role="dialog"
+            aria-modal="false"
+            aria-label="运行日志与诊断"
+            style={{ left: navLeft }}
+            className="fixed right-2 bottom-2 z-[2000] max-h-[50vh] overflow-y-auto rounded-2xl border bg-card p-4 shadow-2xl"
+          >
           <header className="flex items-center gap-3">
             <h2 className="flex-1 text-sm font-semibold">运行日志与诊断</h2>
             <span className="text-xs text-muted-foreground">{connected ? snapshot.phase : '状态连接已断开'}</span>
@@ -141,26 +180,114 @@ export function RuntimeTools() {
               </p>
             </div>
             <div className="text-xs">
-              <div className="flex items-center justify-between">
-                <h3 className="font-medium">最新日志（每2秒刷新）</h3>
-                <Button size="sm" variant="ghost" disabled={logs.isFetching} onClick={() => void logs.refetch()}>
-                  刷新日志
-                </Button>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-medium">
+                  运行日志与告警
+                  {logs.data?.log_file && (
+                    <span className="ml-1.5 font-mono text-[10px] text-muted-foreground">{logs.data.log_file}</span>
+                  )}
+                </h3>
+                <div className="flex items-center gap-1">
+                  <Button
+                    size="sm"
+                    variant={onlyErrors ? 'default' : 'outline'}
+                    className="h-6 px-2 text-[11px]"
+                    onClick={() => setOnlyErrors(!onlyErrors)}
+                  >
+                    仅异常/警告 ({errLines.length})
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-6 px-2 text-[11px]"
+                    onClick={() => void copySummary()}
+                  >
+                    {copied ? '已复制摘要' : '一键复制诊断'}
+                  </Button>
+                  <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px]" disabled={logs.isFetching} onClick={() => void logs.refetch()}>
+                    刷新
+                  </Button>
+                </div>
               </div>
+              {diag && (diag.alerts.length > 0 || Object.keys(diag.counters).length > 0) && (
+                <div className="mt-2 rounded-md border bg-background/60 p-2">
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    <span className={diag.error_count > 0 ? 'font-semibold text-destructive' : 'text-muted-foreground'}>
+                      异常 {diag.error_count}
+                    </span>
+                    <span className={diag.warn_count > 0 ? 'font-semibold text-amber-500' : 'text-muted-foreground'}>
+                      警告 {diag.warn_count}
+                    </span>
+                    {Object.entries(diag.counters).slice(0, 6).map(([ck, cv]) => (
+                      <span key={ck} className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px]">
+                        {ck}: {cv}
+                      </span>
+                    ))}
+                  </div>
+                  {diag.alerts.length > 0 && (
+                    <ul className="mt-1.5 max-h-24 space-y-1 overflow-auto text-[11px]">
+                      {diag.alerts.slice(0, 10).map((a) => (
+                        <li
+                          key={a.key}
+                          className={`rounded px-1.5 py-0.5 font-mono ${
+                            a.level === 'error'
+                              ? 'bg-destructive/15 text-destructive'
+                              : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                          }`}
+                        >
+                          [{a.module}:{a.code} ×{a.count}] {a.message}
+                          {a.exc ? ` · ${a.exc}` : ''}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
               {logs.error && (
                 <p role="alert" className="mt-2 text-destructive">
                   读取日志失败：{logs.error.message}
                 </p>
               )}
-              <pre className="mt-2 max-h-64 overflow-auto rounded-md bg-muted p-3 font-mono whitespace-pre-wrap select-text">
-                {logs.data?.text || logs.data?.note || (logs.isPending ? '读取日志…' : '暂无日志')}
-              </pre>
-              {logs.data?.truncated && (
-                <p className="mt-1 text-muted-foreground">仅显示文件尾部，完整记录请查看日志目录。</p>
+              <div className="mt-2 max-h-64 overflow-auto rounded-md bg-muted p-3 font-mono text-[11px] leading-relaxed select-text">
+                {(() => {
+                  const displayLines = onlyErrors
+                    ? errLines
+                    : (logs.data?.text ? logs.data.text.split('\n') : [])
+                  if (!displayLines.length) {
+                    return (
+                      <span className="text-muted-foreground">
+                        {onlyErrors
+                          ? '当前日志尾部暂无异常或警告。'
+                          : (logs.data?.note || (logs.isPending ? '读取日志…' : '暂无日志'))}
+                      </span>
+                    )
+                  }
+                  const lineTone = (line: string) => {
+                    if (/\[ERROR\]|\[DIAG\]\[ERROR\]|Traceback|Exception|RuntimeError|安全停止|失败|拒绝/.test(line)) {
+                      return 'text-red-500 dark:text-red-400 bg-red-500/10 rounded px-1 -mx-1 font-medium'
+                    }
+                    if (/\[WARN\]|\[DIAG\]\[WARN\]|降级|超时|撞墙|饱食度|原地接回|大地图重锚|中止|跳过/.test(line)) {
+                      return 'text-amber-600 dark:text-amber-400 bg-amber-500/10 rounded px-1 -mx-1'
+                    }
+                    if (/转正确认|复核通过|自恢复完成|巡航完成/.test(line)) {
+                      return 'text-emerald-600 dark:text-emerald-400'
+                    }
+                    return 'text-foreground/85'
+                  }
+                  return displayLines.map((line, idx) => (
+                    <div key={idx} className={`whitespace-pre-wrap break-all ${lineTone(line)}`}>
+                      {line || '\u00A0'}
+                    </div>
+                  ))
+                })()}
+              </div>
+              {logs.data?.truncated && !onlyErrors && (
+                <p className="mt-1 text-muted-foreground">仅显示最新尾部 300 行，完整记录请点击左侧打开输出目录。</p>
               )}
             </div>
           </div>
-        </section>
+        </section>,
+        document.body,
       )}
     </>
   )

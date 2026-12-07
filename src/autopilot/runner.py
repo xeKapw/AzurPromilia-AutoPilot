@@ -23,7 +23,7 @@ from src.interaction.flight import game_input_allowed
 from src.map.geometry import Point
 from src.map.patrol_routes import consume_departure
 from src.map.patrol_recovery import FailureCode, RouteExecutionFailure
-from src.map.wasd_navigation import NavigationError
+from src.map.wasd_navigation import NavigationError, SmoothAltitudeInterrupted
 
 from . import (SCHEME_B, SCHEME_C, SCHEME_DEFAULT, SCHEME_LEGACY, SCHEME_CONFIG_KEY,
                SCHEME_LABEL_VERSION, scheme_id, scheme_label, scheme_letter, TWO_STAGE_CONFIG_KEY,
@@ -137,10 +137,10 @@ class AutopilotPatrolRunner:
     BUDGET_INTERVAL = 0.15
     PULSE_WINDOW = 0.35
     GUARD_STALE_RELEASE = 1.55
-    GUARD_STALE_ABORT = 2.0
+    GUARD_STALE_ABORT = 4.5
     STARTUP_GRACE = 4.0
     FRAME_MISS_RELEASE = 0.5
-    FRAME_MISS_ABORT = 2.5
+    FRAME_MISS_ABORT = 3.5
     MAX_REANCHORS = 12
     MAX_ENVELOPE_ANCHORS = 2
     NO_W_SECONDS = 300.0
@@ -176,6 +176,11 @@ class AutopilotPatrolRunner:
         self.scheme_label = scheme_label(self.scheme)
         self.scheme_letter = scheme_letter(self.scheme)
         self.backend = self.SCHEME_BACKENDS[self.scheme]
+        exp_loc = str(task.config.get("小地图定位方案", "default") or "default").strip()
+        if exp_loc in ("sift_b", "direct_d", "spectral_e", "phase_f"):
+            self.backend = exp_loc
+        elif exp_loc == "loftr_c":
+            raise NavigationError("方案 C（LoFTR）当前不可用，请在实验性设置中改选其他定位方案")
         self.initial_counter = self.counter = int(start_counter)
         self.route_cap = min(int(task._patrol_route_pulse_cap), int(task._patrol_run_pulse_cap))
         self.strategy = task._patrol_strategy_config()["strategy"]
@@ -239,14 +244,18 @@ class AutopilotPatrolRunner:
             init_ratio = 1.0
         self._satiety_ratio = init_ratio
         self.speed = self._base_speed * init_ratio
-        ppd = _number(self.settings["pixels_per_degree"], "镜头转向灵敏度(像素/度)", 0.1, 50.0)
+        raw_cfg_ppd = _number(self.settings["pixels_per_degree"], "镜头转向灵敏度(像素/度)", 0.1, 50.0)
+        self._raw_cfg_ppd = raw_cfg_ppd
+        ppd = self._load_learned_ppd(raw_cfg_ppd) if self.estimate_ppd else raw_cfg_ppd
         user_max = int(_number(self.settings.get("max_pixels", 360), "镜头单次转向上限(像素)", 5, 2000))
         self.invert = bool(self.settings.get("invert", False))
+        # 单拍鼠标位移统一限制在 <=200px 线性区，避免各机型大步位移触发游戏非线性视角加速导致急弯过冲
+        linear_max = min(200, user_max)
         config_type = (SettledCourseConfig if self.settled_course_enabled else
                        PredictiveRecoveryConfig if self.recovery_enabled else
                        TwoStageConfig if self.two_stage_enabled else BrainConfig)
-        self.bcfg = config_type(units=U, cruise_speed=speed, align_max_pixels=min(600, user_max),
-                                cruise_max_pixels=min(300, user_max), brake_enabled=self.brake_enabled,
+        self.bcfg = config_type(units=U, cruise_speed=speed, align_max_pixels=linear_max,
+                                cruise_max_pixels=linear_max, brake_enabled=self.brake_enabled,
                                 minimap_endpoint=self.minimap_endpoint, arc_enabled=self.arc_enabled)
         if self.settled_course_enabled:
             self.bcfg.pivot_tap_scale = self.pivot_tap_scale
@@ -280,7 +289,7 @@ class AutopilotPatrolRunner:
         if localizer is None:
             try:
                 corridor = CorridorImage.from_matcher(matcher, self._base_image(task, matcher))
-                options = {"icon_mask_enabled": self.icon_mask_enabled} if self.backend == "sift" else {}
+                options = {"icon_mask_enabled": self.icon_mask_enabled} if self.backend in ("sift", "sift_b", "direct_d", "spectral_e", "phase_f") else {}
                 selected = getattr(self, 'experiment_selection', {})
                 if self.backend == 'sift' and selected.get('scale_retry') == 'guarded':
                     options['scale_retry_mode'] = 'guarded'
@@ -438,6 +447,34 @@ class AutopilotPatrolRunner:
             while True:
                 try:
                     return self._loop()
+                except SmoothAltitudeInterrupted as sm_exc:
+                    if (not getattr(task, "enabled", True)
+                            or getattr(task.executor, "paused", False)
+                            or getattr(task.executor, "exit_event", None).is_set()):
+                        raise
+                    reason = getattr(sm_exc, "reason", None) or "smooth_interrupted"
+                    task.log_info(
+                        f"{self.scheme_label} 平滑升降触发异常（{reason}），已自动软降级并继续飞当前航线，不跳 TP",
+                        notify=False,
+                    )
+                    if hasattr(self, "_vertical"):
+                        self._vertical = None
+                    if hasattr(self, "_vertical_queue") and self._vertical_queue:
+                        self._vertical_queue.clear()
+                    if hasattr(self, "_vertical_interrupted"):
+                        self._vertical_interrupted = False
+                    try:
+                        self.flight.release_all()
+                        if hasattr(self.flight, "reset_cancel"):
+                            self.flight.reset_cancel()
+                    except Exception:
+                        pass
+                    now_sm = self.clock.perf_counter()
+                    if self.est is not None:
+                        self.est.on_hold(False, now_sm)
+                    if self.brain is not None:
+                        self.brain.resume(now_sm, "smooth_altitude_soft_continue")
+                    continue
                 except (ActuatorError, NavigationError) as exc:
                     if not self._can_in_place_recover(exc, in_place_recoveries, max_in_place_recoveries):
                         raise
@@ -520,6 +557,11 @@ class AutopilotPatrolRunner:
             vq.clear()
         if hasattr(self.flight, "reset_cancel"):
             self.flight.reset_cancel()
+        # 清空上一轮异常遗留在回执队列里的旧 interruption_reason，避免 _anchor -> _halt -> _drain 立刻再次抛出同一错误导致原地自恢复秒败。
+        try:
+            self._drain(strict=False)
+        except Exception:
+            pass
         self.clock.sleep(0.6)
 
         # 2. 前台、界面与飞行状态体检
@@ -822,7 +864,7 @@ class AutopilotPatrolRunner:
             fix = self.localizer.locate(frame, stamp, prior=prior, search_radius=60. * self.units)
             read_arrow = getattr(self.reader, 'read_robust_frame', self.reader.read_frame)
             arrow = read_arrow(frame)
-            if (fix.accepted and fix.backend == 'sift' and arrow.accepted
+            if (fix.accepted and fix.backend in ('sift', 'sift_b', 'phase_f', 'direct_d', 'spectral_e') and arrow.accepted
                     and self.clock.perf_counter() - stamp <= .6):
                 self._frame_stamp = stamp
                 return fix, arrow
@@ -1079,8 +1121,14 @@ class AutopilotPatrolRunner:
                     release_confirmed=getattr(sample, "release_confirmed", None),
                     interruption_reason=sample.interruption_reason))
         self.task._patrol_run_pulses = self.counter
-        if interrupted is not None and strict:
-            raise NavigationError(f"{self.scheme_label} 输入被中断：" + interrupted)
+        if interrupted is not None:
+            # 去神经质门控：仅在用户主动停止/退出时中断；瞬时回执抖动只记录并重置取消位，由真实画面与位移继续驱动。
+            if self.act is not None and hasattr(self.act, "_soft_reset_cancel") and self.act._soft_reset_cancel():
+                self._event(dict(event="motion_interrupt_soft_ignored", at=self.clock.perf_counter(),
+                                 reason=interrupted))
+                return None
+            if strict:
+                raise NavigationError(f"{self.scheme_label} 输入被中断：" + interrupted)
         return interrupted
 
     def _sync_hold(self, now):
@@ -1089,7 +1137,10 @@ class AutopilotPatrolRunner:
         actual = self.act.holding
         if believed and not actual:
             if self.act.cancelled():
-                raise NavigationError(f"{self.scheme_label} 控制器已取消：" + self.act._reason())
+                if hasattr(self.act, "_soft_reset_cancel") and self.act._soft_reset_cancel():
+                    self._event(dict(event="cancel_soft_recovered", at=now, reason=self.act._reason()))
+                else:
+                    raise NavigationError(f"{self.scheme_label} 控制器已取消：" + self.act._reason())
             self.est.on_hold(False, now)
             self.brain.resume(now, "keys_released_externally")
             self._event(dict(event="keys_released_externally", at=now))
@@ -1351,9 +1402,9 @@ class AutopilotPatrolRunner:
         reason = ""
         if self._endpoint_suspended:
             reason = "suspended"
-        elif self.backend != "sift" or not self.bcfg.minimap_endpoint:
+        elif self.backend not in ("sift", "sift_b", "direct_d", "spectral_e", "phase_f") or not self.bcfg.minimap_endpoint:
             reason = "disabled"
-        elif wp is None or not wp.final or wp.must_reach:
+        elif wp is None or (not wp.final and not wp.must_reach):
             reason = "not_optional_endpoint"
         elif brain.phase != "stopped" or stopped is None:
             reason = "not_stopped"
@@ -1489,6 +1540,20 @@ class AutopilotPatrolRunner:
         if screen == "world":
             task._patrol_last_world_frame = frame
             task._patrol_last_world_stamp = stamp
+            # 奇波/蛋/浮标/OCR/HUD 识别全部异步派发到独立 discovery 线程，绝不阻塞安全守卫刷新！
+            disc = getattr(self.pipeline, "discovery", None)
+            if disc is not None:
+                disc.submit(self._discovery_job, frame, stamp, flight, pose, pose_error, source_context)
+            else:
+                self._discovery_job(frame, stamp, flight, pose, pose_error, source_context)
+        return dict(stamp=stamp, screen=screen, flight=flight, errors=errors,
+                    judge_s=judged - started, total_s=time.perf_counter() - started)
+
+    def _discovery_job(self, frame, stamp, flight, pose, pose_error, source_context=None):
+        """独立后台识别线程：运行叠加层、奇波/蛋检测、3D 浮标与 HUD 发布，与安全守卫彻底解耦。"""
+        task = self.task
+        errors = []
+        if True:
             try:
                 from src.perception.debug_overlay import get_debug_overlay
                 ov_enabled = bool(getattr(task, 'config', {}).get('识别框叠加显示', False))
@@ -1570,8 +1635,7 @@ class AutopilotPatrolRunner:
                         errors.append(f"hud:{type(exc).__name__}: {exc}")
                 except Exception as exc:  # noqa: BLE001
                     errors.append(f"hud:{type(exc).__name__}: {exc}")
-        return dict(stamp=stamp, screen=screen, flight=flight, errors=errors,
-                    judge_s=judged - started, total_s=time.perf_counter() - started)
+        return dict(stamp=stamp, errors=errors)
 
     def _collect(self):
         self._refresh_endpoint(self.clock.perf_counter())
@@ -1581,6 +1645,12 @@ class AutopilotPatrolRunner:
         slow = self.pipeline.slow.take()
         if slow is not None:
             self._on_slow(slow)
+        disc = getattr(self.pipeline, "discovery", None)
+        if disc is not None:
+            try:
+                disc.take()
+            except Exception:
+                pass
 
     def _on_endpoint_fix(self, result):
         stats = self.auto_report["stats"]
@@ -1684,7 +1754,7 @@ class AutopilotPatrolRunner:
         self._raw_fixes.append((fix.captured_at, tuple(fix.position)))
         # 原生测量的独立发现旁路；不依赖本 tick 的临时值或是否开启影子模块。
         journal = getattr(self.task, '_discoveries', None)
-        if journal is not None and getattr(journal, 'site_binding_enabled', False) and self.backend == 'sift':
+        if journal is not None and getattr(journal, 'site_binding_enabled', False) and self.backend in ('sift', 'sift_b', 'phase_f', 'direct_d', 'spectral_e'):
             try:
                 journal.accept_binding_fix(fix, report_lock=self.pipeline.report_lock)
             except Exception as exc:  # 目录显示失败不能改变原控制返回/融合路径。
@@ -1713,7 +1783,32 @@ class AutopilotPatrolRunner:
 
     # ── 守卫与安全 ──
 
+    def _poll_native_inline_guard(self):
+        """零拷贝读取 C# 捕获宿主共享内存 30us 守卫位；仅在明确正判（前台+非加载+飞行键帽可见）时快速刷新守卫，负判交由完整帧复核避免误杀。"""
+        cap = getattr(self.task, "capture_method", None)
+        wgc = getattr(cap, "_wgc", None) if cap is not None else None
+        if wgc is None or not hasattr(wgc, "read_inline_guard"):
+            return
+        try:
+            g = wgc.read_inline_guard()
+        except Exception:
+            return
+        if not g or not g.get("valid"):
+            return
+        bg_ok = getattr(self.task, "_background_interaction", None) is not None
+        if not ((g.get("foreground") or bg_ok) and g.get("not_loading")):
+            return
+        now_g = self.clock.perf_counter()
+        airborne = bool(g.get("airborne"))
+        if not airborne:
+            sp = getattr(self, "_scan_pulse", None)
+            if sp is not None and sp.in_hud_debounce(now_g):
+                airborne = True
+        if airborne or not self.guard.require_airborne:
+            self.guard.update(now_g, "world", "airborne" if airborne else "ground")
+
     def _guard_check(self, now):
+        self._poll_native_inline_guard()
         verdict = self.guard.verdict()
         # 使用同锁快照的采样时刻；slow worker/act.strict 在 tick 中途看到的新鲜
         # 正判也属于有效证据，不能只用上一次 tick 恰好采到正判的时间计超时。
@@ -1739,16 +1834,43 @@ class AutopilotPatrolRunner:
                 if self._guard_seen or now - self._resumed_at > self._grace:
                     raise NavigationError(f"飞行状态异常：连续 {verdict.negatives} 帧判定 {verdict.flight}（界面={verdict.screen}）")
             return
-        # 首个否定/loading 即松键；连续两帧否定沿用原中止规则，不允许旧正判续持。
-        if verdict.negatives and self.act.holding:
+        # 去神经质门控：仅在真正切出世界界面或连续 3 帧否定才中止，避免单/双帧 HUD 闪烁或切人瞬间误杀。
+        if verdict.negatives >= 2 and self.act.holding:
             self._release(now, "guard_negative")
-        if verdict.negatives >= 2:
+        if verdict.negatives >= 3 or (real_screen_exit and verdict.negatives >= 2):
             if self._guard_seen or now - self._resumed_at > self._grace:
                 raise NavigationError(f"飞行状态异常：连续 {verdict.negatives} 帧判定 {verdict.flight}（界面={verdict.screen}）")
         if self.act.holding and stale > self.GUARD_STALE_RELEASE:
             self._release(now, "guard_stale")
         limit = self.GUARD_STALE_ABORT if self._guard_seen else self._grace
         if stale > limit:
+            # 刹车/急弯停顿等阻塞步骤会导致主循环 1.2~1.8s 未提交新帧，慢线程结论因此过期；
+            # 在强行判异常开大地图前，先用最新一帧做一次 ~5ms 同步快检确认真实画面与飞行状态。
+            try:
+                task = self.task
+                fb_frame = getattr(self, "_control_frame", None)
+                fb_stamp = getattr(self, "_control_frame_stamp", None)
+                now_fb = self.clock.perf_counter()
+                if fb_frame is None or fb_stamp is None or not (0.0 <= now_fb - float(fb_stamp) <= 0.6):
+                    fb_frame = task.next_frame()
+                    if fb_frame is not None:
+                        meta = getattr(task, "metadata_for_frame", lambda _f: None)(fb_frame)
+                        fb_stamp = float(meta.timestamp) if (meta is not None and getattr(meta, "timestamp", None) is not None) else self.clock.perf_counter()
+                if fb_frame is not None and fb_stamp is not None:
+                    fb_screen = task._diagnostic_screen(fb_frame)
+                    fb_flight = self._flight_status(fb_frame)
+                    sp = getattr(self, "_scan_pulse", None)
+                    if fb_screen == "world" and fb_flight == "ground" and sp is not None and sp.in_hud_debounce(fb_stamp):
+                        fb_flight = "airborne"
+                    self.guard.update(fb_stamp, fb_screen, fb_flight)
+                    verdict = self.guard.verdict()
+                    if verdict.last_fresh_at is not None:
+                        self._guard_ok_at = verdict.last_fresh_at
+                        self._guard_seen = True
+                    if verdict.fresh:
+                        return
+            except Exception:
+                pass
             raise NavigationError(f"{self.scheme_label} 守卫结论 {stale:.1f}s 未更新（界面={verdict.screen} "
                                   f"飞行={verdict.flight}）；安全停止")
 
@@ -1926,21 +2048,33 @@ class AutopilotPatrolRunner:
             self._event(dict(event="yaw_dispatched", at=completed, requested_at=now,
                              pixels=cmd.yaw_pixels, cursor=self.brain.cursor))
         holding = self.est.heading.holding
-        retry_brake = (cmd.brake and not holding and self.settled_course_enabled
-                       and self.brain.pending_brake(self.clock.perf_counter()))
-        if cmd.brake and (holding or retry_brake):
+        pending_tap = bool(getattr(self, "_pending_brake_tap", False))
+        if pending_tap and self.brain.phase != "stopping" and not cmd.brake and float(getattr(st, "speed", 0.0) or 0.0) < 0.8:
+            self._pending_brake_tap = False
+            pending_tap = False
+        # 注意：进入 stopping 阶段后 brain._stopping() 不会再把 cmd.brake 置为 True；
+        # 若首拍刹车因 guard 瞬时未刷新返回 tapped=False，必须在后续 stopping tick 刷新 guard 后立即补点按 W，
+        # 否则游戏会保持自动巡航继续直线冲过航点。
+        retry_brake = (not holding and (
+            (pending_tap and (cmd.brake or self.brain.phase == "stopping"))
+            or (cmd.brake and self.settled_course_enabled and self.brain.pending_brake(self.clock.perf_counter()))
+        ))
+        if (cmd.brake and holding) or retry_brake:
             released_at = self.clock.perf_counter()
             tapped = self.act.brake()
             if tapped:
+                self._pending_brake_tap = False
                 self.est.on_brake(released_at, self.brake_seconds + 0.06)
                 if self.settled_course_enabled:
                     self.brain.on_brake_completed(self.clock.perf_counter())
             else:
+                self._pending_brake_tap = True
                 self.est.on_hold(False, released_at)
             self._event(dict(event="brake", at=released_at, completed_at=self.clock.perf_counter(),
                              cursor=self.brain.cursor, tapped=tapped, retried_after_release=retry_brake,
                              timestamp_basis="dispatch_call_bounds"))
         elif cmd.hold:
+            self._pending_brake_tap = False
             if cmd.continue_only:
                 self.act.hold(self.clock.perf_counter(), allow_start=False)
                 return
@@ -1954,6 +2088,8 @@ class AutopilotPatrolRunner:
             self.act.release()
             released = self.clock.perf_counter()
             self.est.on_hold(False, released)
+            if float(getattr(st, "speed", 0.0) or 0.0) >= 1.5:
+                self._pending_brake_tap = True
             self._event(dict(event="W_released", at=released, requested_at=now,
                              cursor=self.brain.cursor, timestamp_basis="dispatch_completed"))
 
@@ -2140,6 +2276,44 @@ class AutopilotPatrolRunner:
         self.task.log_info(f"【自动跳过失败航点】航点 {index + 1:02d}/{len(self.route)} ({name}) "
                            f"无法到达（原因: {text}），自动跳过前往下一航点", notify=True)
         self.auto_report["stats"]["skips"] += 1
+        # 若被跳过的航点本身带未执行的上升动作，在原地补做该上升后再飞下一段，避免吞掉爬升导致后续撞山。
+        alt_done = getattr(self.task, "_patrol_altitude_done", None)
+        act_done = getattr(self.task, "_patrol_action_done", None)
+        pending_ascend = 0.0
+        pending_aids = []
+        if isinstance(entry.get("actions"), list) and entry.get("actions"):
+            for act in entry["actions"]:
+                if isinstance(act, dict) and act.get("kind") == "ascend":
+                    aid = act.get("id")
+                    if act_done is not None and aid and aid in act_done:
+                        continue
+                    sec = float(act.get("seconds") or 0.0)
+                    if sec > 0.0:
+                        pending_ascend += sec
+                        if aid:
+                            pending_aids.append(aid)
+        else:
+            sec = float(entry.get("altitude_seconds") or 0.0)
+            if sec > 0.0 and (alt_done is None or index not in alt_done):
+                pending_ascend = sec
+        if pending_ascend > 0.0:
+            try:
+                self._halt()
+                started = self.clock.perf_counter()
+                world_guard = getattr(self.task, "_patrol_world_guard", None)
+                self.task.log_info(f"航点 {index + 1:02d} 跳过前原地补做未完成的上升 {pending_ascend:.2f}s，避免丢失高度", notify=True)
+                self.flight.hold(self.flight.ascend_key, pending_ascend, screen_guard=world_guard)
+                self.flight.release_all()
+                now_alt = self.clock.perf_counter()
+                self.est.hold_in_place(started, now_alt)
+                if alt_done is not None:
+                    alt_done.add(index)
+                if act_done is not None:
+                    for aid in pending_aids:
+                        act_done.add(aid)
+                self._resume()
+            except Exception as exc:
+                self.task.log_info(f"航点 {index + 1:02d} 跳过前补做上升未完成：{exc}")
         now = self.clock.perf_counter()
         self._event(dict(event="waypoint_skipped", at=now, cursor=index, reason=reason))
         self.brain.on_skip_done(now, self.est.state(now).position)
@@ -2237,7 +2411,7 @@ class AutopilotPatrolRunner:
             fix = self.localizer.locate(frame, stamp)
             self._snapshot_query_mask(stamp)
             self._event(dict(event="relocalize_fix", at=stamp, fix=fix.to_dict()))
-            if fix.accepted and fix.backend == 'sift' and (not fixes or stamp - fixes[-1].captured_at >= 0.2):
+            if fix.accepted and fix.backend in ('sift', 'sift_b', 'phase_f', 'direct_d', 'spectral_e') and (not fixes or stamp - fixes[-1].captured_at >= 0.2):
                 fixes.append(fix)
             self.clock.sleep(0.1)
         if len(fixes) < 2 or math.dist(fixes[0].position, fixes[1].position) > 3.0 * U:
@@ -2288,8 +2462,58 @@ class AutopilotPatrolRunner:
             self._event(dict(event="exit_brake_failed", at=self.clock.perf_counter(),
                              error=f"{type(exc).__name__}: {exc}"))
 
+    def _learned_ppd_path(self):
+        try:
+            root = getattr(self.task, "storage_root", None)
+            if root:
+                p = Path(root)
+                return (p / "learned_ppd.json") if p.name == "special_kibo_outputs" else (p / "special_kibo_outputs" / "learned_ppd.json")
+            out = getattr(self.task, "_first_out", None)
+            if out:
+                return Path(out).parent.parent / "special_kibo_outputs" / "learned_ppd.json"
+            return Path(__file__).resolve().parents[3] / "data" / "special_kibo_outputs" / "learned_ppd.json"
+        except Exception:
+            return None
+
+    def _load_learned_ppd(self, raw_cfg_ppd: float) -> float:
+        """读取本机自适应学习到的镜头灵敏度（像素/度）；复用巡航/刷闪共享底座。"""
+        from .shared_steering import load_effective_ppd
+        return load_effective_ppd(self.task, raw_cfg_ppd)
+
+    def _save_learned_ppd(self):
+        """在有充足实飞观测后持久化本机自适应灵敏度，供后续航线与重启后零配置生效。"""
+        if not getattr(self, "estimate_ppd", False):
+            return
+        est = getattr(self, "est", None)
+        if est is None or getattr(est, "heading", None) is None:
+            return
+        stats = (getattr(self, "auto_report", None) or {}).get("stats") or {}
+        if float(getattr(self, "_held_total", 0.0) or 0.0) < 5.0 or int(stats.get("fixes_fused", 0) or 0) < 15:
+            return
+        try:
+            k = float(est.heading.theta[1])
+            if not (math.isfinite(k) and k > 0):
+                return
+            learned = 1.0 / k
+            if not (4.0 <= learned <= 45.0):
+                return
+            payload = {
+                "ppd": round(learned, 3),
+                "base_config_ppd": round(float(getattr(self, "_raw_cfg_ppd", learned)), 3),
+                "updated_at": time.time(),
+            }
+            self.task._patrol_learned_ppd = payload
+            p = self._learned_ppd_path()
+            if p is not None:
+                import json
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
     def _shutdown(self):
         """松键与收尾；每一步单独兜底，不掩盖 ``run`` 的原始异常。"""
+        self._save_learned_ppd()
         self._endpoint_suspended = True
         self._invalidate_endpoint()
         rep = self.auto_report

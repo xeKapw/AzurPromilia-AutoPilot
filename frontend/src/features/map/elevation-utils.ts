@@ -50,7 +50,7 @@ export function smoothRampDistanceM(signedSeconds: number): number {
 }
 
 export interface DecodedTerrain extends TerrainHeightmap {
-  raw: Uint8Array
+  raw: Uint8Array | Uint16Array
 }
 
 const decodedTerrainCache = new WeakMap<TerrainHeightmap, DecodedTerrain | null>()
@@ -60,8 +60,9 @@ export function decodeTerrainHeightmap(t?: TerrainHeightmap | null): DecodedTerr
   if (decodedTerrainCache.has(t)) return decodedTerrainCache.get(t) ?? null
   try {
     const bin = atob(t.d)
-    const raw = new Uint8Array(bin.length)
-    for (let i = 0; i < bin.length; i++) raw[i] = bin.charCodeAt(i)
+    const bytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+    const raw = t.u16 ? new Uint16Array(bytes.buffer) : bytes
     const out = raw.length >= t.w * t.h ? { ...t, raw } : null
     decodedTerrainCache.set(t, out)
     return out
@@ -90,8 +91,50 @@ export function sampleTerrainHeightmap(t: DecodedTerrain | null | undefined, map
   return Number.isFinite(v) ? v : null
 }
 
+export function getEffectiveElevation(
+  geometry: {
+    id?: string
+    elevation?: ElevationField | null
+    terrain?: TerrainHeightmap | null
+    units_per_meter?: number
+  } | null | undefined,
+): ElevationField | null {
+  /** 全应用唯一高程数据源（SSOT）：2D 地图读数、航线面板地平剖面、自动建议升降与 3D 地形页共用。 */
+  if (!geometry) return null
+  if (geometry.elevation) {
+    return {
+      ...geometry.elevation,
+      terrain: geometry.terrain ?? geometry.elevation.terrain,
+    }
+  }
+  if (geometry.terrain) {
+    const t = geometry.terrain
+    return {
+      schema: 1,
+      map_id: geometry.id || '',
+      climb_speed_mps: 6.21,
+      descent_speed_mps: 6.06,
+      sample_count: 0,
+      cols: 0,
+      rows: 0,
+      bounds: [0, 0, 1, 1],
+      alt_min: t.min,
+      alt_max: t.min + (t.u16 ? 65535 : 255) * t.step,
+      units_per_meter: geometry.units_per_meter || 3.2768,
+      grid: [],
+      terrain: t,
+    }
+  }
+  return null
+}
+
 export function sampleElevation(field: ElevationField | null | undefined, x: number, y: number): number | null {
   if (!field) return null
+  // 新版 4m 16-bit 高精度基础地形（u16）最高优先级，确保地平剖面/自动建议升降/3D 地形一致使用最高精度
+  if (field.terrain?.u16) {
+    const tv = sampleTerrainHeightmap(decodeTerrainHeightmap(field.terrain), x, y)
+    if (tv !== null) return tv
+  }
   const useGridFirst = Boolean(field.fused) || (field.cols >= 200 && field.rows >= 200)
   if (!useGridFirst && field.terrain) {
     const dt = decodeTerrainHeightmap(field.terrain)

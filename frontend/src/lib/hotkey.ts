@@ -44,3 +44,66 @@ export function captureHotkey(e: HotkeyEventLike): HotkeyCapture {
     return { kind: 'invalid', reason: `字母/数字键必须配合 Ctrl、Alt 或 Win，否则会吞掉游戏按键` }
   return { kind: 'bound', value: [...mods, main].join('+') }
 }
+
+const GAME_KEY_CODES: Record<string, string> = {
+  Space: 'space',
+  ControlLeft: 'ctrl',
+  ControlRight: 'ctrl',
+  ShiftLeft: 'shift',
+  ShiftRight: 'shift',
+  AltLeft: 'alt',
+  AltRight: 'alt',
+  Tab: 'tab',
+  CapsLock: 'caps_lock',
+  Backquote: '`',
+  Minus: '-',
+  Equal: '=',
+  BracketLeft: '[',
+  BracketRight: ']',
+  Backslash: '\\',
+  Semicolon: ';',
+  Quote: "'",
+  Comma: ',',
+  Period: '.',
+  Slash: '/',
+  Insert: 'insert',
+  Delete: 'delete',
+  Home: 'home',
+  End: 'end',
+  PageUp: 'page_up',
+  PageDown: 'page_down',
+}
+
+const GAME_KEY_LABELS: Record<string, string> = {
+  space: 'Space',
+  ctrl: 'Ctrl',
+  shift: 'Shift',
+  alt: 'Alt',
+  tab: 'Tab',
+  caps_lock: 'CapsLock',
+  insert: 'Insert',
+  delete: 'Delete',
+  home: 'Home',
+  end: 'End',
+  page_up: 'PageUp',
+  page_down: 'PageDown',
+}
+
+/** 格式化游戏单键显示（如 space -> Space, ctrl -> Ctrl, m -> M）。 */
+export function formatGameKeyLabel(raw: string): string {
+  const k = String(raw ?? '').trim().toLowerCase()
+  if (!k) return ''
+  if (k in GAME_KEY_LABELS) return GAME_KEY_LABELS[k]
+  if (/^f([1-9]|1[0-2])$/.test(k)) return k.toUpperCase()
+  return k.length === 1 ? k.toUpperCase() : k
+}
+
+/** 游戏内单键换绑：捕获任意单个物理键（含 Space/Ctrl/Shift/Alt/Tab/字母/数字/F1-F12）；Esc 取消。 */
+export function captureGameKey(e: HotkeyEventLike): HotkeyCapture {
+  if (e.key === 'Escape' || e.code === 'Escape') return { kind: 'cancel' }
+  if (e.code in GAME_KEY_CODES) return { kind: 'bound', value: GAME_KEY_CODES[e.code] }
+  if (/^Key([A-Z])$/.test(e.code)) return { kind: 'bound', value: e.code.slice(3).toLowerCase() }
+  if (/^Digit(\d)$/.test(e.code)) return { kind: 'bound', value: e.code.slice(5) }
+  if (/^F([1-9]|1[0-2])$/.test(e.code)) return { kind: 'bound', value: e.code.toLowerCase() }
+  return { kind: 'invalid', reason: `不支持“${e.key}”，请按字母、数字、Space、Ctrl、Shift、Alt、Tab 或 F1–F12` }
+}

@@ -260,13 +260,9 @@ export function DiscoveriesPanel() {
   const pendingEntries: EvidenceTarget[] = (eggs.data?.pending ?? [])
     .filter((item) => !item.dismissed && !groupedEggRefs.has(item.ref))
     .map((item) => ({ item: { ...item, suspected_review: true }, kind: 'eggs' as const, excluded: false }))
+  const itemTime = (d: Discovery) => Number(d.last_seen ?? d.first_seen ?? 0)
   const allDisplayed = [...entries, ...pendingEntries, ...extraSuspectedSightings]
-    .sort((a, b) => {
-      const aConfirmed = !isSuspectedDiscovery(a.item) ? 1 : 0
-      const bConfirmed = !isSuspectedDiscovery(b.item) ? 1 : 0
-      if (aConfirmed !== bConfirmed) return bConfirmed - aConfirmed
-      return (b.item.last_seen ?? 0) - (a.item.last_seen ?? 0)
-    })
+    .sort((a, b) => itemTime(b.item) - itemTime(a.item))
   const runTimestamps = new Map<string, number>()
   const noteRun = (rid: unknown, ts: number | null | undefined) => {
     const id = String(rid ?? '').trim()
@@ -288,9 +284,13 @@ export function DiscoveriesPanel() {
     || (scopeFilter.startsWith('run:') && availableRunIds.includes(scopeFilter.slice(4)))
     ? scopeFilter
     : 'all'
-  const matchesDiscoveryScope = (item: Discovery) => {
+  const matchesDiscoveryScope = (item: Discovery, kind: 'sightings' | 'eggs') => {
     if (effectiveScope === 'all') return true
-    if (effectiveScope === 'today') return isFresh(item, refreshCycle)
+    if (effectiveScope === 'today') {
+      // 特殊奇波与奇波蛋统一按北京时间每日 04:00 刷新过期（蛋同时剔除已消失记录）
+      if (kind === 'eggs' && item.vanished) return false
+      return isFresh(item, refreshCycle)
+    }
     if (effectiveScope.startsWith('run:')) {
       const targetRun = effectiveScope.slice(4)
       const primaryRun = String(item.evidence_run_id ?? item.run_id ?? '').trim()
@@ -299,7 +299,7 @@ export function DiscoveriesPanel() {
     }
     return true
   }
-  const displayed = allDisplayed.filter(({ item }) => matchesDiscoveryScope(item))
+  const displayed = allDisplayed.filter(({ item, kind }) => matchesDiscoveryScope(item, kind))
   const excluded = excludedEvidence(sightings.data, eggs.data).filter(({ item }) => item.map_id === mid)
   // 疑似筛选同时涵盖特殊奇波与奇波蛋的疑似/待确认/未知闪烁记录
   const suspectedEntries: EvidenceTarget[] = displayed
@@ -505,9 +505,7 @@ export function DiscoveriesPanel() {
             onClick={() => {
               setExportMode((v) => {
                 const next = !v
-                if (next && !selectedExportKeys.length) {
-                  setSelectedExportKeys(exportableKeys)
-                } else if (!next) {
+                if (!next) {
                   setSelectedExportKeys([])
                 }
                 return next
@@ -636,7 +634,7 @@ export function DiscoveriesPanel() {
             const pos = isLoc ? (item.position as [number, number]) : estimatedPoint(item)
             const isUnknownFlash = item.classification === 'unknown_flashing'
             const possible = kind === 'sightings' && !isUnknownFlash && pos ? nearbyPossibleSpecies(pos, geometry.data?.spawns) : []
-            const expiry = kind === 'sightings' && !isUnknownFlash ? specialKiboExpiry(item.last_seen) : null
+            const expiry = !isUnknownFlash ? specialKiboExpiry(item.last_seen) : null
             const runTag = String(item.evidence_run_id ?? item.run_id ?? '').trim()
             const isChecked = selectedExportKeys.includes(key)
             const isSelected = selected === key
@@ -732,18 +730,7 @@ export function DiscoveriesPanel() {
                       <Copy className="size-3" />
                     </button>
                   )}
-                  {isUnknownFlash ? (
-                    <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">
-                      <ShieldQuestion className="size-3" />
-                      未知闪烁
-                    </span>
-                  ) : isSus ? (
-                    <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning">
-                      <ShieldQuestion className="size-3" />
-                      疑似
-                    </span>
-                  ) : null}
-                  {expiry && !isSus && (
+                  {expiry && (expiry.expired || kind === 'sightings') && (
                     <span
                       className={cn(
                         'shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium tabular-nums',
@@ -755,6 +742,17 @@ export function DiscoveriesPanel() {
                       {expiry.label}
                     </span>
                   )}
+                  {isUnknownFlash ? (
+                    <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">
+                      <ShieldQuestion className="size-3" />
+                      未知闪烁
+                    </span>
+                  ) : isSus ? (
+                    <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning">
+                      <ShieldQuestion className="size-3" />
+                      疑似
+                    </span>
+                  ) : null}
                   {kind === 'eggs' && item.vanished && (
                     <span className="shrink-0 rounded-full bg-destructive/15 px-2 py-0.5 text-[10px] font-medium text-destructive">
                       已消失

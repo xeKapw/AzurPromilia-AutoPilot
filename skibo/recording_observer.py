@@ -193,10 +193,12 @@ class ManualWindowSource:
             if identity[2] not in self.names:
                 return None
             geometry = self.geometry_reader(hwnd)
+            gw, gh = int(getattr(geometry, 'width', 0) or 0), int(getattr(geometry, 'height', 0) or 0)
+            ratio_ok = gw >= 1280 and gh >= 720 and abs((gw / max(1, gh)) - (16.0 / 9.0)) <= 0.035
             if ((geometry.hwnd, geometry.process_id) != (hwnd, pid)
-                    or (geometry.width, geometry.height) != (1920, 1080) or not geometry.valid()):
+                    or not ratio_ok or not geometry.valid()):
                 self.context = None
-                self.stage = '请将游戏客户区设为 1920×1080'
+                self.stage = f'请将游戏客户区设为 16:9 分辨率（当前 {gw}×{gh}）'
                 return None
             if self.bound is None:
                 if self.gui.GetForegroundWindow() != hwnd:
@@ -221,9 +223,16 @@ class ManualWindowSource:
             if self.capture is None:
                 self.capture = self.capture_factory(before, geometry_reader=self.geometry_reader)
             frame, stamp = self.capture.read(timeout=.1)
+            fshape = getattr(frame, 'shape', None)
             if (self.foreground() != window or self.context != before
-                    or getattr(frame, 'shape', None) != (1080, 1920, 3)):
+                    or not fshape or len(fshape) != 3 or fshape[2] != 3):
                 return None, None
+            fh, fw = int(fshape[0]), int(fshape[1])
+            if fh < 720 or fw < 1280 or abs((fw / max(1, fh)) - (16.0 / 9.0)) > 0.035:
+                return None, None
+            if (fh, fw) != (1080, 1920):
+                import cv2
+                frame = cv2.resize(frame, (1920, 1080), interpolation=cv2.INTER_AREA if fw > 1920 else cv2.INTER_LINEAR)
             return frame, stamp
         except GeometryChanged:
             self.close()
@@ -352,12 +361,13 @@ class _TileCache(OrderedDict):
 class VisualObserver:
     """每个会话一个绝对坐标系。先验只约束搜索窗口，从不作为测量返回。"""
     def __init__(self, classify, title, registrar, marker, localizer, arrow, flight, world_hud,
-                 *, manual_search=None, manual_only=False, interact_reader=None):
+                 *, manual_search=None, manual_only=False, interact_reader=None, heading_reader=None):
         self.classify, self.title, self.registrar, self.marker = classify, title, registrar, marker
         self.localizer, self.arrow, self.flight, self.world_hud = localizer, arrow, flight, world_hud
         self.manual_search = manual_search
         self.manual_only = bool(manual_only)
         self.interact_reader = interact_reader
+        self.heading_reader = heading_reader
         self.reset()
 
     def reset(self):
@@ -367,11 +377,44 @@ class VisualObserver:
         self._manual_fail_at = None
         self._manual_fail_count = 0
         self._pending_lock = None
+        self._last_heading = None
+        self._last_heading_at = None
         if self.manual_search is not None:
             self.manual_search.reset()
         reset_geometry = getattr(type(self.localizer), 'reset_geometry', None)
         if callable(reset_geometry):
             reset_geometry(self.localizer)
+
+    def _read_heading(self, frame, stamp, prev_pos, cur_pos) -> float | None:
+        """方案 F 同源方向识别：优先 CharacterHeadingFacade(minimap_arrow)，其次 ArrowReader，最后位移向量/短时续接自动补齐。"""
+        hdg = None
+        if self.heading_reader is not None:
+            try:
+                res = self.heading_reader.read(frame, source='minimap_arrow')
+                if res is not None and getattr(res, 'accepted', False) and getattr(res, 'heading', None) is not None:
+                    hdg = float(res.heading) % 360.0
+            except Exception:
+                hdg = None
+        if hdg is None and self.arrow is not None:
+            try:
+                read_arrow = getattr(self.arrow, 'read_robust_frame', self.arrow.read_frame)
+                arrow = read_arrow(frame)
+                if arrow is not None and getattr(arrow, 'accepted', False) and getattr(arrow, 'heading', None) is not None:
+                    hdg = float(arrow.heading) % 360.0
+            except Exception:
+                hdg = None
+        if hdg is None and prev_pos is not None and cur_pos is not None:
+            dx = float(cur_pos[0]) - float(prev_pos[0])
+            dy = float(cur_pos[1]) - float(prev_pos[1])
+            if math.hypot(dx, dy) >= 4.5:
+                hdg = math.degrees(math.atan2(dy, dx)) % 360.0
+        if hdg is not None:
+            self._last_heading = hdg
+            self._last_heading_at = stamp
+            return hdg
+        if self._last_heading is not None and self._last_heading_at is not None and (stamp - self._last_heading_at) <= 1.5:
+            return self._last_heading
+        return None
 
     def close(self):
         self.reset()
@@ -450,6 +493,13 @@ class VisualObserver:
             search_r = 520.
         else:
             search_r = 260.
+        set_hint = getattr(self.localizer, 'set_motion_hint', None)
+        if callable(set_hint):
+            try:
+                set_hint(heading_deg=self._last_heading)
+            except Exception:
+                pass
+        prev_pos = self.prior
         fix = self.localizer.locate(frame, stamp, prior=self.prior, search_radius=search_r)
         if not fix.accepted or fix.position is None or fix.captured_at != stamp:
             # 超过 7.5 秒小地图仍未复核（例如飞过无纹理区后移出局部半径），自动触发后台全图小地图重搜，绝不要求开大地图。
@@ -464,12 +514,12 @@ class VisualObserver:
             return Observation('小地图局部搜索中（按键宏不受影响）', world_verified=True,
                                flight=self.flight(frame).status, substep='relocalize')
         pos = tuple(map(float, fix.position))
-        # 首次锁定 / 大地图关图后 / 失锁重连：连续两帧位置一致（<=25世界单位）才提交，防止单帧误匹配拉偏一条直线。
-        need_confirm = self._measured_at is None or self._bigmap_closed_at is not None or self._hint_at is not None or stale_sec > 2.5
+        # 仅在大地图刚关闭或长时失锁重连时做 2 帧防跳变复核；方案 F 正常跟踪直接提交，避免开头漏点。
+        need_confirm = self._bigmap_closed_at is not None or self._hint_at is not None or stale_sec > 3.5
         if need_confirm:
             prev = self._pending_lock
             self._pending_lock = (pos, stamp)
-            if prev is None or (stamp - prev[1]) > 1.5 or math.hypot(pos[0] - prev[0][0], pos[1] - prev[0][1]) > 25.0:
+            if prev is None or (stamp - prev[1]) > 1.5 or math.hypot(pos[0] - prev[0][0], pos[1] - prev[0][1]) > 35.0:
                 self.prior = pos
                 return Observation('正在复核小地图稳定位置', world_verified=True,
                                    flight=self.flight(frame).status, substep='relocalize')
@@ -479,15 +529,14 @@ class VisualObserver:
         self._bigmap_closed_at = None
         self._hint_at = None
         self._manual_fail_at = None
-        read_arrow = getattr(self.arrow, 'read_robust_frame', self.arrow.read_frame)
-        arrow = read_arrow(frame)
+        heading = self._read_heading(frame, stamp, prev_pos, pos)
         interact_text = ''
         if self.interact_reader is not None:
             try:
                 interact_text = str(self.interact_reader(frame, force_ocr=force_interact_ocr) or '').strip()
             except Exception:
                 interact_text = ''
-        return Observation(position=self.prior, heading=arrow.heading if arrow.accepted else None,
+        return Observation(position=self.prior, heading=heading,
                            flight=self.flight(frame).status, interact_text=interact_text)
 
     def _observe_manual(self, state, frame, stamp):
@@ -580,9 +629,60 @@ def production_observer(world, units, mask, assets, data_root, checkpoint, *, ma
     registrar = BigMapRegistrar(small)
     del small
     checkpoint()
-    # 固定内存底图；SIFT 只惰性搜索实测点周围的瓦片，不需预存或猜测航线。
-    localizer = RecordingSiftLocalizer(grid, icon_mask_enabled=mask)
-    localizer._tiles = _TileCache()
+    # 接入方案 F（PhaseCorrelateLocalizer：相位相关 + 高斯牛顿 + SIFT）作为录制主定位，失败时回退 SIFT；关闭 icon_mask 防 Boss/亮区误杀。
+    fallback_loc = RecordingSiftLocalizer(grid, icon_mask_enabled=False)
+    fallback_loc._tiles = _TileCache()
+    phase_f_loc = None
+    try:
+        from src.autopilot.experimental_localizers import PhaseCorrelateLocalizer
+        phase_f_loc = PhaseCorrelateLocalizer(grid, icon_mask_enabled=False)
+    except Exception:
+        phase_f_loc = None
+
+    class _PhaseFRecordingLocalizer:
+        def __init__(self, primary, fallback):
+            self._primary = primary
+            self._fallback = fallback
+            self._last_t = 0.0
+
+        def set_motion_hint(self, **kwargs):
+            if self._primary is not None and hasattr(self._primary, 'set_motion_hint'):
+                self._primary.set_motion_hint(**kwargs)
+
+        def reset_geometry(self):
+            if self._primary is not None and hasattr(self._primary, 'reset_geometry'):
+                try:
+                    self._primary.reset_geometry()
+                except Exception:
+                    pass
+            if hasattr(self._fallback, 'reset_geometry'):
+                self._fallback.reset_geometry()
+
+        def locate(self, frame, captured_at, *, prior=None, search_radius=None):
+            if self._primary is not None:
+                try:
+                    sr = min(420.0, float(search_radius)) if search_radius is not None else None
+                    fix = self._primary.locate(frame, captured_at, prior=prior, search_radius=sr)
+                    if getattr(fix, 'accepted', False) and fix.position is not None:
+                        px, py = float(fix.position[0]), float(fix.position[1])
+                        dt = max(0.05, captured_at - self._last_t) if self._last_t > 0.0 else 1.0
+                        if prior is None or math.hypot(px - float(prior[0]), py - float(prior[1])) <= max(140.0, dt * 160.0):
+                            self._last_t = captured_at
+                            return fix
+                except Exception:
+                    pass
+            fix_fb = self._fallback.locate(frame, captured_at, prior=prior, search_radius=search_radius)
+            if getattr(fix_fb, 'accepted', False) and fix_fb.position is not None:
+                self._last_t = captured_at
+            return fix_fb
+
+    localizer = _PhaseFRecordingLocalizer(phase_f_loc, fallback_loc)
+    heading_reader = None
+    try:
+        from src.image.heading_manager import CharacterHeadingFacade
+        heading_reader = CharacterHeadingFacade(data_root, mode='legacy')
+    except Exception:
+        heading_reader = None
     marker = BigMapMarkerDetector(diagnostic_only=False, locate_only=True, min_spatial_margin=.05,
                                   mask_path=assets/'bigmap_arrow_south_mask.png', check_cancelled=checkpoint)
     arrow = ArrowReader(asset_dir=assets)
@@ -677,4 +777,5 @@ def production_observer(world, units, mask, assets, data_root, checkpoint, *, ma
         interact_reader = _read_interact
     return VisualObserver(lambda frame: classifier.classify(frame, ocr.ocr, force=True), title, registrar,
                           marker, localizer, arrow, detect_flight_pixels, world_hud,
-                          manual_search=search, manual_only=manual, interact_reader=interact_reader)
+                          manual_search=search, manual_only=manual, interact_reader=interact_reader,
+                          heading_reader=heading_reader)

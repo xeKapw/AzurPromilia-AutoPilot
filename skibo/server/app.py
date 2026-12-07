@@ -859,6 +859,10 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
     def window_command(action: str):
         return _ok(api.window_command(action))
 
+    @app.post('/api/game/borderless')
+    def toggle_game_borderless():
+        return _ok(api.toggle_game_borderless())
+
     @app.post('/api/native/open-output')
     def open_output():
         return _ok(api.open_output())

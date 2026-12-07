@@ -192,7 +192,7 @@ class RecordedFeedbackRunner(AAPatrolRunner):
         world = self._world_airborne()
         fresh = (world is not None and st.last_fix_at is not None and
                  now - st.last_fix_at <= .8 and self._tick_frame_fresh(now) and
-                 any(f['source'] == 'sift' and f['captured_at'] == st.last_fix_at
+                 any(f.get('source') not in (None, '', 'estimated', 'dead_reckoning') and f['captured_at'] == st.last_fix_at
                      for f in self.est.recent_fixes))
         if fresh:
             owner.evidence_until = min(world.stamp + self.guard.max_age, st.last_fix_at + .8,
@@ -200,7 +200,7 @@ class RecordedFeedbackRunner(AAPatrolRunner):
             owner.valid_until = owner.evidence_until
         self._credit_releases()
         if fresh:
-            native = next(f for f in reversed(self.est.recent_fixes) if f['source'] == 'sift'
+            native = next(f for f in reversed(self.est.recent_fixes) if f.get('source') not in (None, '', 'estimated', 'dead_reckoning')
                           and f['captured_at'] == st.last_fix_at)
             clock.observe(native['position'])
         deficit = clock.deficits(now, endpoint=endpoint)

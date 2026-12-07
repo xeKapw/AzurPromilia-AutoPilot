@@ -19,8 +19,8 @@ class AABrain(Brain):
     ALIGN_BURST_DEGREES = 90.
     STATIONARY_ALIGN_BURST_DEGREES = 180.
     PIVOT_DISTANCE_M = 38.
-    RECONFIRM_MAX_S = 2.5
-    RECOVERY_MAX_S = 9.  # 停键＋唯一一次取证重试的墙钟硬上限，不随resume/phase重置。
+    RECONFIRM_MAX_S = 3.8
+    RECOVERY_MAX_S = 11.  # 停键＋唯一一次取证重试的墙钟硬上限，不随resume/phase重置。
     STOP_DRIFT_M = 6.
 
     def __init__(self, *args, **kwargs):
@@ -173,6 +173,12 @@ class AABrain(Brain):
         self._pivot_done = False
         self._force_brake = bool(self.cfg.brake_enabled and st.holding)
         self.fail_reason = reason
+        try:
+            from src.diagnostics.health_bus import get_health_bus
+            get_health_bus().warn(code or 'align_failed', 'aa_brain',
+                                  f'航点 {self.cursor} 转向/对准中止: {reason}', throttle_s=3.0)
+        except Exception:
+            pass
         self.events.append(dict(event='aa_pivot_recovery_failed', at=t, cursor=self.cursor,
                                 reason=reason, code=code, diagnostics=diagnostics))
         self._set(FAILED, t)
@@ -456,13 +462,13 @@ class AABrain(Brain):
             return None
         since = t - min(st.hold_seconds, 2.2)
         pts = [f for f in fixes
-               if f.get('source') in ('sift', 'dense_ncc', 'spectral_dense') and not f.get('reset')
-               and since <= f['captured_at'] <= t and t - f['captured_at'] <= .7
+               if f.get('source') not in (None, 'estimated', 'dead_reckoning') and not f.get('reset')
+               and since <= f['captured_at'] <= t
                and 0 < f.get('sigma', math.inf) <= 3.5 * self.g.units]
         if len(pts) < 2:
             return None
         first, last = pts[0], pts[-1]
-        if last['captured_at'] - first['captured_at'] < .55:
+        if t - last['captured_at'] > .7 or last['captured_at'] - first['captured_at'] < .55:
             return None
         dx = last['position'][0] - first['position'][0]
         dy = last['position'][1] - first['position'][1]
@@ -480,7 +486,7 @@ class AABrain(Brain):
         if (raw is None and self._post_altitude is not None
                 and self._post_altitude[0] == self.cursor and self._lost(t, st)):
             self._turn_arrows.clear()
-            return  # 仅在定位也丢失时才禁止无箭头起步；定位有效时允许持 W 由 SIFT 位移测向。
+            return  # 仅在定位也丢失时才禁止无箭头起步；定位有效时允许持 W 由位移测向。
         cmd.hold = True
         if not st.holding:
             self._turn_arrows.clear()
@@ -513,14 +519,14 @@ class AABrain(Brain):
         if gap > self.cfg.pivot_exit_gap_deg:
             settled_arrow = (
                 raw is not None
-                and st.hold_seconds >= 1.0
-                and len(recent) >= 4
-                and recent[-1][0] - recent[0][0] >= .35
-                and spread <= 4.0
-                and gap <= 60.0
+                and st.hold_seconds >= 0.8
+                and len(recent) >= 3
+                and recent[-1][0] - recent[0][0] >= .25
+                and spread <= 8.0
+                and gap <= 95.0
             )
             if not settled_arrow:
-                return  # 连续W给既有箭头+SIFT校正器取证；不凭角色稳定就冒充镜头真值。
+                return  # 连续W给既有箭头+定位校正器取证；不凭单帧抖动冒充镜头真值。
             evidence['source'] = 'continuous_raw_arrow_settled'
             evidence['camera_yaw_gap'] = gap
         desired = self._pursuit(st, self._steer_index(), st.speed)
@@ -529,7 +535,9 @@ class AABrain(Brain):
         self._pivot = None
         self._yaw_burst = 0.
         self._turn_arrows.clear()
-        if max(course_gap, abs(angle_diff(desired, st.camera_yaw))) > self.LARGE_TURN_DEG:
+        off_course_gap = (course_gap if evidence.get('source') in ('continuous_raw_arrow_settled', 'sift_displacement')
+                          else max(course_gap, abs(angle_diff(desired, st.camera_yaw))))
+        if off_course_gap > self.LARGE_TURN_DEG:
             # 镜头和角色可能一起朝反方向。保留原纠偏期限，停下后再反向对准。
             self.events.append(dict(event='aa_pivot_off_course', at=t, cursor=self.cursor, **evidence))
             cmd.hold = False

@@ -272,6 +272,12 @@ class BaseTask:
             capture = self.capture
             frame, ts = capture.capture_frame()
             self._check_exit()  # a blocked capture may complete after stop
+            # 16:9 多分辨率统一归回 1920×1080；原生 1920×1080 零拷贝直通（0ms 开销）
+            if isinstance(frame, np.ndarray) and frame.ndim >= 2:
+                fh, fw = frame.shape[:2]
+                if (fh, fw) != (1080, 1920) and fw >= 1280 and fh >= 720 and abs((fw / float(fh)) - (16.0 / 9.0)) <= 0.025:
+                    interp = cv2.INTER_AREA if fw > 1920 else cv2.INTER_LINEAR
+                    frame = cv2.resize(frame, (1920, 1080), interpolation=interp)
             status = getattr(capture, "status", None)
             if callable(status):
                 details = status()

@@ -117,8 +117,9 @@ def activate_recovery_window(checkpoint, *, sleep=time.sleep):
             left, top, right, bottom = win32gui.GetClientRect(hwnd)
         except (OSError, pywintypes.error) as exc:
             raise RecoveryFocusUnavailable('无法读取游戏窗口身份，请重试') from exc
-        if not pid or (right-left, bottom-top) != (1920, 1080):
-            raise RecoveryFocusUnavailable('游戏窗口客户区不是 1920×1080，未切换或传送')
+        from skibo.gates import is_supported_16_9_resolution
+        if not pid or not is_supported_16_9_resolution(right - left, bottom - top):
+            raise RecoveryFocusUnavailable('游戏窗口客户区不是支持的 16:9 分辨率（需 ≥1280×720），未切换或传送')
         return hwnd, pid
 
     checkpoint()
