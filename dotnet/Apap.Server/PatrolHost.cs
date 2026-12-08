@@ -1,0 +1,113 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Apap.Patrol;
+
+namespace Apap.Server;
+
+public static class PatrolHost
+{
+    private const string TokenHeader = "X-Kibo-Token";
+
+    public static WebApplication Build(WebApplicationBuilder builder, RouteCatalog routes, string token, int port)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(token);
+        var expectedToken = SHA256.HashData(Encoding.UTF8.GetBytes(token));
+
+        builder.WebHost.ConfigureKestrel(options =>
+        {
+            // A local desktop service owns its listener rather than loading extra Kestrel endpoints.
+            options.Configure(new ConfigurationBuilder().Build(), reloadOnChange: false);
+            options.Listen(IPAddress.Loopback, port);
+        });
+        // Hosting diagnostics can include WebSocket query strings, including the token.
+        builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
+        builder.Services.ConfigureHttpJsonOptions(options =>
+        {
+            options.SerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower;
+            options.SerializerOptions.AllowDuplicateProperties = false;
+        });
+        builder.Services.AddSingleton(routes);
+        builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddSingleton<PatrolRuntime>();
+
+        var app = builder.Build();
+        app.Use((context, next) =>
+        {
+            if (!IsLocalHost(context.Request.Host.Host))
+                return Error("forbidden host", 403).ExecuteAsync(context);
+
+            var request = context.Request;
+            if (!HttpMethods.IsGet(request.Method) && !HttpMethods.IsHead(request.Method)
+                && !HttpMethods.IsOptions(request.Method)
+                && !TokenMatches(request.Headers[TokenHeader], expectedToken))
+                return Error("missing or invalid token", 401).ExecuteAsync(context);
+
+            return next(context);
+        });
+        app.UseWebSockets();
+
+        app.MapGet("/api/health", (PatrolRuntime runtime) =>
+            Results.Ok(new { ok = true, @readonly = false, simulate = true, clients = runtime.SubscriberCount }));
+        app.MapGet("/api/snapshot", (PatrolRuntime runtime) =>
+            Results.Ok(new { ok = true, snapshot = PatrolApiSnapshot.From(runtime.State) }));
+        app.MapPost("/api/maps/{mapId}/patrol/selection", Select);
+        app.MapPost("/api/maps/{mapId}/patrol/start", Start);
+        app.MapPost("/api/engine/{action}", Command);
+        app.MapGet("/api/ws", (HttpContext context, PatrolRuntime runtime) =>
+            TokenMatches(context.Request.Query["t"], expectedToken)
+                ? PatrolStateStream.SendAsync(context, runtime)
+                : Error("missing or invalid token", 401).ExecuteAsync(context));
+
+        return app;
+    }
+
+    private static IResult Select(string mapId, RouteSelection body, RouteCatalog catalog, PatrolRuntime runtime)
+    {
+        if (body.RouteIds is not [string routeId] || string.IsNullOrWhiteSpace(routeId))
+            return Error("请选择一条普通航线。", 400);
+
+        return catalog.Find(mapId, routeId) is { } route
+            ? CommandResponse(runtime.Select(route)) : Error("该地图没有找到指定航线。", 400);
+    }
+
+    private static IResult Start(string mapId, RouteSelection body, PatrolRuntime runtime)
+    {
+        if (body.RouteIds is not [string routeId] || string.IsNullOrWhiteSpace(routeId))
+            return Error("请选择一条普通航线。", 400);
+
+        return CommandResponse(runtime.Start(mapId, routeId));
+    }
+
+    private static IResult Command(string action, JsonElement? body, PatrolRuntime runtime)
+    {
+        if (body is { } json && (json.ValueKind != JsonValueKind.Object || json.EnumerateObject().Any()))
+            return Error("本阶段只支持普通航线命令。", 400);
+
+        return action switch
+        {
+            "start" => CommandResponse(runtime.Start()),
+            "pause" => CommandResponse(runtime.Pause()),
+            "resume" => CommandResponse(runtime.Resume()),
+            "stop" => CommandResponse(runtime.Stop()),
+            _ => Error("未知的巡航命令。", 400),
+        };
+    }
+
+    private static bool IsLocalHost(string host) => host == "127.0.0.1" || host.Equals("localhost", StringComparison.OrdinalIgnoreCase);
+
+    private static bool TokenMatches(Microsoft.Extensions.Primitives.StringValues values, byte[] expected) =>
+        values.Count == 1 && values[0] is { } provided
+        && CryptographicOperations.FixedTimeEquals(SHA256.HashData(Encoding.UTF8.GetBytes(provided)), expected);
+
+    private static IResult CommandResponse(PatrolCommandResult result) => Results.Json(
+        new { ok = result.Ok, snapshot = PatrolApiSnapshot.From(result.State), error = result.Error },
+        statusCode: result.Ok ? 200 : 400);
+
+    private static IResult Error(string error, int statusCode) => Results.Json(new { ok = false, error }, statusCode: statusCode);
+
+    [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+    private sealed record RouteSelection(string?[]? RouteIds);
+}
