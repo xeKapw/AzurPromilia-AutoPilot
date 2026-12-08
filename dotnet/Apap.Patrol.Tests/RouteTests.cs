@@ -32,7 +32,7 @@ public sealed class RouteTests
 
     [Theory]
     [InlineData("apap.route", "legacy.route")]
-    [InlineData("\"schema_version\": 1", "\"schema_version\": 2")]
+    [InlineData("\"schema_version\": 1", "\"schema_version\": 3")]
     [InlineData("\"id\": \"end\"", "\"id\": \"start\"")]
     [InlineData("\"arrival_radius_m\": 2", "\"arrival_radius_m\": 0")]
     [InlineData("\"arrival_radius_m\": 2", "\"arrival_radius_m\": 1e308")]
