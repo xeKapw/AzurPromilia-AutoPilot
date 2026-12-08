@@ -31,7 +31,7 @@ public sealed class PatrolSession
     public PatrolSnapshot Snapshot => new(_phase, _reachedWaypoints,
         _phase is PatrolPhase.Completed or PatrolPhase.Stopped ? null : _route.Waypoints[_reachedWaypoints].Id);
 
-    public bool Start() => Transition(PatrolPhase.Ready, PatrolPhase.Running);
+    public bool Start() => !_route.RequiresFlightExecution && Transition(PatrolPhase.Ready, PatrolPhase.Running);
 
     public bool Pause() => Transition(PatrolPhase.Running, PatrolPhase.Paused);
 

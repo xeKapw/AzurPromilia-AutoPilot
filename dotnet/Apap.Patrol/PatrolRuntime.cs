@@ -45,9 +45,12 @@ public sealed class PatrolRuntime(TimeProvider clock)
             if ((mapId is not null || routeId is not null) && (_selected.MapId != mapId || _selected.Id != routeId))
                 return Failure("航线选择已改变，请重新选择再启动。");
 
-            _run = new Run(_selected);
-            _run.Session.Start();
-            BeginCapture(_run);
+            var run = new Run(_selected);
+            if (!run.Session.Start())
+                return Failure("该航线包含传送、陆行或航点动作，当前模拟引擎无法执行。");
+
+            _run = run;
+            BeginCapture(run);
             return new PatrolCommandResult(true, Publish());
         }
     }

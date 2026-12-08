@@ -25,7 +25,7 @@ internal sealed record PatrolApiSnapshot(string Phase, bool Running, bool Paused
             {
                 var points = route.Waypoints.Select(point => new PatrolApiPoint(point.X, point.Y)).ToArray();
                 var target = points[state.Patrol.ReachedWaypoints];
-                patrol = new PatrolApiPlan(new PatrolApiActivePlan(runId, route.MapId, route.Id, route.Id, points, null), target);
+                patrol = new PatrolApiPlan(new PatrolApiActivePlan(runId, route.MapId, route.Id, route.Name, points, null), target);
             }
         }
 
