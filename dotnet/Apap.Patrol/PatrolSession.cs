@@ -37,6 +37,9 @@ public sealed class PatrolSession
 
     public bool Resume() => Transition(PatrolPhase.Paused, PatrolPhase.Running);
 
+    // The runtime checks the capture window identity before passing frames to this session.
+    internal void ResetFrameSequence() => _lastFrameSequence = -1;
+
     public bool Stop()
     {
         if (_phase is not (PatrolPhase.Running or PatrolPhase.Paused))
