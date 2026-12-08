@@ -1287,7 +1287,7 @@ export interface ChildSessionStatus {
   game_in_child_session: boolean
   detected_game_path: string
   config: ChildSessionConfig
-  env: ChildSessionEnv | null
+  env: Partial<ChildSessionEnv> | null
   last_error: string
   logs: ChildSessionLogEntry[]
 }

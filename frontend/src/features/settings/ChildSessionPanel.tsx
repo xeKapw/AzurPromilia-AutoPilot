@@ -73,6 +73,7 @@ export function ChildSessionPanel({ locked }: { locked: boolean }) {
   const repair = useChildSessionRepair()
   const disabled = locked || busy || query.isError
   const env = status?.env
+  const diagnostics = env?.diagnostics ?? []
 
   return (
     <section aria-labelledby="settings-child-session" className="space-y-4">
@@ -113,9 +114,9 @@ export function ChildSessionPanel({ locked }: { locked: boolean }) {
             )
           })}
         </ul>
-        {!!env?.diagnostics.length && (
+        {diagnostics.length > 0 && (
           <ul className="list-disc space-y-1 pl-5 text-xs text-warning">
-            {env.diagnostics.map((diagnostic, index) => <li key={index}>{diagnostic}</li>)}
+            {diagnostics.map((diagnostic, index) => <li key={index}>{diagnostic}</li>)}
           </ul>
         )}
         <div className="flex flex-wrap gap-2">
