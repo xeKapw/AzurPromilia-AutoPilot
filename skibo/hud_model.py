@@ -8,6 +8,8 @@ import time
 
 CONFIG_KEY = '游戏内巡航HUD'
 HUD_WIDTH, HUD_HEIGHT, HUD_MARGIN = 280, 140, 12
+# 实时 XYZ 行占用标题与状态行之间的 22px：整体增高、下方内容统一下移，底部留白保持不变。
+HUD_XYZ_HEIGHT, HUD_XYZ_SHIFT = 162, 22
 MINIMAP_RECT = (8, 32, 164, 100)
 GUIDED_MINIMAP_RECT = (8, 32, 164, 72)
 BUTTON_RECT = (228, 8, 44, 20)
@@ -45,6 +47,17 @@ def _point(value) -> Point | None:
     if x is None or y is None or abs(x) > 1e12 or abs(y) > 1e12:
         return None
     return x, y
+
+
+def _patrol_z(patrol) -> float | None:
+    """Z 只取自显式 z 或有三个分量的 xyz；缺失/非有限值一律视为未知。"""
+    z = _number(patrol.get('z'))
+    if z is not None:
+        return z
+    xyz = patrol.get('xyz')
+    if isinstance(xyz, (list, tuple)) and len(xyz) == 3:
+        return _number(xyz[2])
+    return None
 
 
 def _text(value) -> str:
@@ -109,6 +122,9 @@ class HudState:
     total_waypoints: str = MISSING
     points: tuple[Point | None, ...] = ()
     position: Point | None = None
+    # 实时 XYZ 行：show_xyz 由配置开关发布；pos_z 未知时渲染为「Z —」。
+    pos_z: float | None = None
+    show_xyz: bool = False
     cursor: int | None = None
     recording_id: str = ''
     heading: float | None = None
@@ -157,7 +173,7 @@ class HudState:
 
     @property
     def height(self) -> int:
-        return HUD_HEIGHT
+        return HUD_XYZ_HEIGHT if self.show_xyz else HUD_HEIGHT
 
     @property
     def coordinate_text(self):
@@ -165,7 +181,10 @@ class HudState:
 
     @property
     def minimap_rect(self):
-        return GUIDED_MINIMAP_RECT if self.recording_id or self.coordinates_only else MINIMAP_RECT
+        # 小地图与状态行/三行指标同步下移，避免新增 XYZ 行压住地图卡片。
+        left, top, width, height = (GUIDED_MINIMAP_RECT if self.recording_id or self.coordinates_only
+                                    else MINIMAP_RECT)
+        return (left, top + HUD_XYZ_SHIFT, width, height) if self.show_xyz else (left, top, width, height)
 
 
 def _current_pose(value):
@@ -241,6 +260,14 @@ def project_snapshot(snapshot) -> HudState:
                         task_eta=duration_text(recording.get('elapsed')), points=tuple(trace),
                         position=position, heading=heading, guide=_text(guide.get('text')) if guide else '',
                         guide_phase=str(guide.get('phase') or ''), guide_substep=str(guide.get('substep') or ''))
+    position = _point(patrol.get('position'))
+    if position is None:
+        xyz = patrol.get('xyz')
+        if isinstance(xyz, (list, tuple)) and len(xyz) == 3:
+            position = _point(xyz[:2])
+    pos_z = _patrol_z(patrol)
+    # 显式 show_xyz 优先（控制线程按配置发布）；旧快照只带 z/xyz 时按已有高度值显示。
+    show_xyz = patrol.get('show_xyz') is True if 'show_xyz' in patrol else pos_z is not None
     return HudState(
         theme='light' if appearance.get('theme') == 'light' else 'dark',
         palette='neutral' if appearance.get('palette') == 'neutral' else 'sprout',
@@ -254,7 +281,8 @@ def project_snapshot(snapshot) -> HudState:
         done_routes=done_routes,
         passed_waypoints=str(passed_waypoints) if passed_waypoints is not None else MISSING,
         total_waypoints=str(total_waypoints) if total_waypoints is not None else MISSING,
-        points=points, position=_point(patrol.get('position')), cursor=cursor, heading=_number(patrol.get('heading')),
+        points=points, position=position, pos_z=pos_z, show_xyz=show_xyz,
+        cursor=cursor, heading=_number(patrol.get('heading')),
     )
 
 

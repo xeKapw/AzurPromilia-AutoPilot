@@ -254,11 +254,13 @@ class AAPatrolRunner(AutopilotPatrolRunner):
                 w0['actions'] = saved_w0_actions
         self._deferred_takeoff_climb = deferred_w0 or getattr(self.task, '_patrol_deferred_takeoff_climb', None)
         cfg = getattr(self.task, 'config', {}) or {}
-        if bool(cfg.get('3D地形防触底抬升', False)):
+        if bool(cfg.get('3D地形防触底抬升', False)) or bool(cfg.get('追踪距离Z校正', False)):
             self._terrain_alt = TerrainAltitudeLoop(
                 getattr(self.task, 'storage_root', None),
                 getattr(self.task, '_patrol_map_id', None),
                 departure,
+                # 仅旧开关授权巡航自动补升；「追踪距离Z校正」只更新估计与 HUD。
+                boosts_enabled=bool(cfg.get('3D地形防触底抬升', False)),
             )
             # 若 w0 执行了原地起飞爬升（含旧 altitude_seconds 或新版 actions 动作流），将其计入 3D 高度估计器
             if self._deferred_takeoff_climb is not None:
@@ -2865,6 +2867,12 @@ class AAPatrolRunner(AutopilotPatrolRunner):
         task = self.task
         task._special_pose, task._special_pose_error = st.position, st.position_sigma
         task._special_pose_verified = False
+        # HUD 实时 XYZ：与基类一致，在节流返回前发布开关与实时高度；渲染线程不读高度环。
+        cfg = getattr(task, 'config', None) or {}
+        task._hud_xyz = bool(cfg.get('追踪距离Z校正', False))
+        terrain_alt = getattr(self, '_terrain_alt', None)
+        live_z = terrain_alt.live_est_z(now) if terrain_alt is not None else None
+        task._hud_z = float(live_z) if live_z is not None else None
         self.controller.heading = st.camera_yaw
         self._receive_io()
         if not force and self._aa_io_failure:
@@ -3138,6 +3146,9 @@ class AAPatrolRunner(AutopilotPatrolRunner):
             raise NavigationError(f'推荐导航报告写入失败：{self._aa_io_failure}')
 
 
-def follow_aa_route(task, controller, learning, route, origin, error, *, start_counter):
+def follow_aa_route(task, controller, learning, route, origin, error, *, start_counter,
+                    tracked_anchor=None, tracked_anchor_key="", meters_per_unit=None):
     learning.reset()
-    return AAPatrolRunner(task, controller, route, origin, error, start_counter=start_counter).run()
+    return AAPatrolRunner(task, controller, route, origin, error, start_counter=start_counter,
+                          tracked_anchor=tracked_anchor, tracked_anchor_key=tracked_anchor_key,
+                          meters_per_unit=meters_per_unit).run()

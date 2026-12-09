@@ -36,6 +36,15 @@ CRUISE_GUARD_MIN_AGL = 12.0       # 巡航前瞻触发自动补爬升的净空�
 CRUISE_GUARD_RECOVER_AGL = 20.0   # 触发自动补爬升后的目标净空（m）
 TAKEOFF_BASE_AGL = 4.03           # 起飞/落地重新起飞的实测离地基准（m）
 
+# 绝对 Z 观测（如追踪距离反解）准入上限
+ABS_Z_MAX_SIGMA_M = 30.0          # 观测 1σ 上限，超过视为不可信
+ABS_Z_MAX_JUMP_M = 40.0           # 相对当前估计的最大跳变；覆盖 2s 内 8.74 m/s 合法最快变化（约 17.5m）的余量
+
+# 绝对 Z 估计自身的不确定度（1σ，米）：地面重置初值 + 升降死推算累积
+ABS_Z_SIGMA_GROUND_M = 2.0        # 地面重置后的初始 1σ：地形采样 + 起飞基准误差
+ABS_Z_SIGMA_RATE_PER_SEC = 0.15   # 升降死推算每秒累积的 σ，约为 8.74 m/s 的 1.7%
+ABS_Z_SIGMA_UNKNOWN_M = 10.0      # 观测 σ 未知时的保守值
+
 
 def _vertical_params(sign: float, mode: str) -> tuple[float, float]:
     """返回 (稳态垂速 m/s, 起停死区秒数)。"""
@@ -99,16 +108,26 @@ def effective_waypoint_altitude_seconds(entry: dict) -> float:
 class TerrainAltitudeLoop:
     """基于 256×256 融合地形的实时高度软闭环控制器。"""
 
-    def __init__(self, data_root: Path | str | None, map_id: str | None, start_xy: tuple[float, float] | None = None):
+    def __init__(
+        self,
+        data_root: Path | str | None,
+        map_id: str | None,
+        start_xy: tuple[float, float] | None = None,
+        boosts_enabled: bool = True,
+    ):
         self.field = None
         self.enabled = False
+        # 仅控制巡航自动补升派发；绝对 Z 观测/实时估计与 HUD 预览始终可用。
+        self.boosts_enabled = bool(boosts_enabled)
         self.upm = 3.2768
         self.ceiling_z = 9999.0
         self.est_z: float | None = None
+        self.z_sigma: float | None = None  # 绝对 Z 估计的 1σ（米）；None 表示未知
         self._active_vertical: tuple[float, float, str] | None = None  # (sign, started_at, mode)
         self.boosts = 0
         self.trims = 0
         self.resets = 0
+        self.z_corrections = 0
         self.events: list[dict] = []
         self._last_check_at = -1e9
         self._boost_cooldown_until = -1e9
@@ -143,6 +162,7 @@ class TerrainAltitudeLoop:
         if g is None:
             return self.est_z
         self.est_z = min(self.ceiling_z, g + TAKEOFF_BASE_AGL)
+        self.z_sigma = ABS_Z_SIGMA_GROUND_M
         self.resets += 1
         self._record(dict(event=reason, x=round(xy[0], 1), y=round(xy[1], 1),
                           ground_z=round(g, 1), est_z=round(self.est_z, 1)))
@@ -181,6 +201,8 @@ class TerrainAltitudeLoop:
         if self.est_z is None:
             return
         self.est_z = self._clamp_z(self.est_z + vertical_delta_m(signed_held_seconds, 'stop'), xy)
+        if self.z_sigma is not None:
+            self.z_sigma += ABS_Z_SIGMA_RATE_PER_SEC * abs(signed_held_seconds)
 
     def on_smooth_vertical(self, signed_held_seconds: float, xy: tuple[float, float] | None = None):
         self._active_vertical = None
@@ -191,6 +213,76 @@ class TerrainAltitudeLoop:
         if self.est_z is None:
             return
         self.est_z = self._clamp_z(self.est_z + vertical_delta_m(signed_held_seconds, 'smooth'), xy)
+        if self.z_sigma is not None:
+            self.z_sigma += ABS_Z_SIGMA_RATE_PER_SEC * abs(signed_held_seconds)
+
+    def observe_absolute_z(
+        self,
+        z: float,
+        *,
+        xy: tuple[float, float] | None = None,
+        at: float | None = None,
+        sigma: float | None = None,
+        source: str = 'tracked_range',
+        max_sigma: float = ABS_Z_MAX_SIGMA_M,
+        max_jump: float = ABS_Z_MAX_JUMP_M,
+    ) -> bool:
+        """按 σ 逆方差融合一次绝对 Z 观测（如追踪距离反解），采纳返回 True，拒绝返回 False。
+
+        仅允许控制线程调用；本方法不加锁，与 begin_vertical/live_est_z 等方法的
+        线程边界由调用方保证（与高度环其余接口一致）。
+
+        拒绝条件：升降插值进行中（``_active_vertical`` 非空，避免与 end_vertical
+        的整段 delta 双重计数）；z 非有限；sigma 非有限或为负、超过 max_sigma；
+        at 非有限；观测经 _clamp_z 限幅后与 live_est_z(at) 的差超过 max_jump
+        （离群观测，避免一次性把估计拉飞）。sigma 缺省按
+        ``ABS_Z_SIGMA_UNKNOWN_M`` 保守处理。
+
+        采纳时按逆方差加权：w=1/σ²，est=(est*w_e+obs*w_o)/(w_e+w_o)，
+        融合后 σ=sqrt(1/(w_e+w_o))。估计或 σ 未知时直接采纳观测。
+        """
+        if self._active_vertical is not None:
+            return False
+        if not math.isfinite(z):
+            return False
+        if sigma is not None and (not math.isfinite(sigma) or sigma < 0.0 or sigma > max_sigma):
+            return False
+        if at is not None and not math.isfinite(at):
+            return False
+        z_obs = self._clamp_z(float(z), xy)
+        est_live = self.live_est_z(at)
+        if est_live is not None and abs(z_obs - est_live) > max_jump:
+            return False
+        sigma_obs = float(sigma) if sigma is not None else ABS_Z_SIGMA_UNKNOWN_M
+        est_before = self.est_z
+        sigma_before = self.z_sigma
+        if est_before is None or sigma_before is None:
+            self.est_z = z_obs
+            self.z_sigma = sigma_obs
+            weight_obs = 1.0
+        else:
+            # 1e-9 下限仅防御 σ=0 的除零；正常观测远大于该值。
+            w_e = 1.0 / max(float(sigma_before), 1e-9) ** 2
+            w_o = 1.0 / max(sigma_obs, 1e-9) ** 2
+            self.est_z = (est_before * w_e + z_obs * w_o) / (w_e + w_o)
+            self.z_sigma = math.sqrt(1.0 / (w_e + w_o))
+            weight_obs = w_o / (w_e + w_o)
+        self.z_corrections += 1
+        self._record(dict(
+            event='absolute_z',
+            source=source,
+            z=round(z_obs, 1),
+            sigma=round(float(sigma), 2) if sigma is not None else None,
+            at=round(float(at), 2) if at is not None else None,
+            est_before=round(est_before, 2) if est_before is not None else None,
+            z_obs=round(z_obs, 2),
+            sigma_obs=round(sigma_obs, 2),
+            sigma_est_before=round(sigma_before, 2) if sigma_before is not None else None,
+            z_after=round(self.est_z, 2),
+            sigma_after=round(self.z_sigma, 2),
+            weight_obs=round(weight_obs, 3),
+        ))
+        return True
 
     def leg_max_ground(self, a_xy: tuple[float, float], b_xy: tuple[float, float]) -> float | None:
         if not self.enabled:
@@ -280,9 +372,12 @@ class TerrainAltitudeLoop:
     def summary(self) -> dict:
         return dict(
             enabled=self.enabled,
+            boosts_enabled=self.boosts_enabled,
             est_z=round(self.est_z, 1) if self.est_z is not None else None,
+            z_sigma=round(self.z_sigma, 2) if self.z_sigma is not None else None,
             boosts=self.boosts,
             trims=self.trims,
             resets=self.resets,
+            z_corrections=self.z_corrections,
             events=self.events[-20:],
         )
