@@ -15,6 +15,14 @@
     "ko_KR": {"pattern": "사용자 지정 마커|마커 추가|마커 삭제"},
     "es_ES": {"pattern": "(?i)marcador personalizado|añadir marcador|eliminar marcador"}
   },
+  "track_button": {
+    "zh_CN": {"pattern": "^\\s*创\\s*建\\s*并\\s*追\\s*踪\\s*$"},
+    "zh_TW": {"pattern": "^\\s*(?:创\\s*建\\s*并\\s*追\\s*踪|建\\s*立\\s*并\\s*追\\s*踪)\\s*$"}
+  },
+  "delete_marker_button": {
+    "zh_CN": {"pattern": "^\\s*删\\s*除\\s*标\\s*记\\s*$"},
+    "zh_TW": {"pattern": "^\\s*删\\s*除\\s*标\\s*记\\s*$"}
+  },
   "felis_city_option": {
     "zh_CN": {"pattern": "弗利斯城|星脉节点|弗利斯"},
     "zh_TW": {"pattern": "弗利斯城|星脈節點|弗利斯"},

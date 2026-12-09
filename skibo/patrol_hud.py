@@ -21,7 +21,7 @@ import threading
 import time
 
 from skibo.hud_model import (
-    BUTTON_RECT, CONFIG_KEY, HUD_HEIGHT, HUD_WIDTH, MINIMAP_RECT, MISSING,
+    BUTTON_RECT, CONFIG_KEY, HUD_HEIGHT, HUD_WIDTH, HUD_XYZ_SHIFT, MINIMAP_RECT, MISSING,
     HudGeometry, HudState, Rect, contains, hud_enabled, project_minimap,
     project_snapshot, union_rect, heading_chevron,
 )
@@ -703,9 +703,19 @@ class _Win32Window:
                 text(state.coordinate_text, (180, 56, 274, 82), font='body')
                 text('只读观察', (180, 82, 274, 102), color='muted_foreground', font='small')
                 return
+            # show_xyz 时状态行与三行指标统一下移，与 PIL 路径保持同一布局。
+            lift = HUD_XYZ_SHIFT if state.show_xyz else 0
+            if state.show_xyz:
+                # X/Y 用小字 muted 色，Z 用 metric 字号 primary 色，突出高度值。
+                position = state.position
+                xy_text = (f'X {position[0]:.1f}  Y {position[1]:.1f}'
+                           if position is not None else 'X —  Y —')
+                text(xy_text, (8, 32, 144, 53), color='muted_foreground', font='small')
+                text(f'Z {state.pos_z:.1f}' if state.pos_z is not None else 'Z —',
+                     (150, 30, 274, 55), color='primary', font='metric')
             # 状态/错误复用一行；三组小图形+数值避免说明标签撑开右栏。
-            dot(183, 41, 'warning' if state.info else status_color, radius=2)
-            text(state.info or state.status, (190, 33, 272, 50),
+            dot(183, 41 + lift, 'warning' if state.info else status_color, radius=2)
+            text(state.info or state.status, (190, 33 + lift, 272, 50 + lift),
                  color='warning' if state.info else status_color, font='small')
             # 三行指标图标按墨迹对齐：左缘同为 178、右缘同为 190；垂直中心对齐各行文字。
             def flag_icon(center):
@@ -744,15 +754,15 @@ class _Win32Window:
 
             g.SelectObject(dc, self._pens['muted_foreground'])
             g.SelectObject(dc, g.GetStockObject(c.NULL_BRUSH))
-            flag_icon(65.0)
+            flag_icon(65.0 + lift)
             g.SelectObject(dc, g.GetStockObject(c.NULL_BRUSH))
-            text(state.point_metric, (196, 52, 272, 78), font='metric')
-            route_icon(91.0)   # S 形连线与空心圆共用同一支 1px muted 画笔
-            text(state.route_metric, (196, 78, 272, 104), font='metric')
+            text(state.point_metric, (196, 52 + lift, 272, 78 + lift), font='metric')
+            route_icon(91.0 + lift)   # S 形连线与空心圆共用同一支 1px muted 画笔
+            text(state.route_metric, (196, 78 + lift, 272, 104 + lift), font='metric')
             if not state.recording_id:
-                clock_icon(117.0)
+                clock_icon(117.0 + lift)
                 # task_eta 是剩余时间粗估；「剩余约X分钟」较宽，用 small 字号并放宽右界避免省略号。
-                text(state.task_eta, (196, 104, 279, 130), font='small')
+                text(state.task_eta, (196, 104 + lift, 279, 130 + lift), font='small')
         finally:
             g.RestoreDC(dc, saved)
             g.EndPaint(hwnd, paint)

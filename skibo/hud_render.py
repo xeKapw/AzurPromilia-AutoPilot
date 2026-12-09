@@ -4,7 +4,8 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-from skibo.hud_model import HUD_WIDTH, HUD_HEIGHT, BUTTON_RECT, MINIMAP_RECT, project_minimap, heading_chevron
+from skibo.hud_model import (HUD_WIDTH, HUD_XYZ_SHIFT, BUTTON_RECT, MINIMAP_RECT,
+                             project_minimap, heading_chevron)
 
 SCALE = 3
 FONT_SIZES = dict(small=12, body=13, title=14, metric=17)
@@ -39,7 +40,7 @@ def render_hud(state):
         'background', 'foreground', 'card', 'muted_foreground', 'primary', 'warning', 'destructive')}
     colors['border'] = (_token_rgb('border', state.theme, state.palette) if state.theme == 'light'
                         else _blend_rgb((255, 255, 255), colors['background'], .13))
-    image = Image.new('RGBA', (HUD_WIDTH * SCALE, HUD_HEIGHT * SCALE))
+    image = Image.new('RGBA', (HUD_WIDTH * SCALE, state.height * SCALE))
     draw = ImageDraw.Draw(image)
 
     def box(value):
@@ -115,7 +116,7 @@ def render_hud(state):
         ellipse((left, center - 6, left + 12, center + 6))
         line([(left + 6, center - 3), (left + 6, center + 1), (left + 9, center + 2)], width=1.2)
 
-    rounded((.5, .5, HUD_WIDTH - .5, HUD_HEIGHT - .5), 'background', radius=12)
+    rounded((.5, .5, HUD_WIDTH - .5, state.height - .5), 'background', radius=12)
     text(state.route_title, (8, 6, 220, 29), font='title')
     if state.action:
         x, y, w, h = BUTTON_RECT
@@ -158,18 +159,33 @@ def render_hud(state):
         guide_color = 'primary' if state.guide in ('常驻坐标已同步', '常驻扫描中') else 'warning'
         text(state.guide, (8, 109, 274, 133), font='small', color=guide_color)
     if state.coordinates_only:
-        return image.resize((HUD_WIDTH, HUD_HEIGHT), Image.Resampling.LANCZOS)
+        return image.resize((HUD_WIDTH, state.height), Image.Resampling.LANCZOS)
+    # show_xyz 时状态行与三行指标统一下移，给标题下方的实时 XYZ 行让位。
+    lift = HUD_XYZ_SHIFT if state.show_xyz else 0
+    if state.show_xyz:
+        # X/Y 用小字 muted_foreground，Z 用 metric 字号 primary 色，高度值视觉上明显突出。
+        position = state.position
+        xy_text = (f'X {position[0]:.1f}  Y {position[1]:.1f}'
+                   if position is not None else 'X —  Y —')
+        z_text = f'Z {state.pos_z:.1f}' if state.pos_z is not None else 'Z —'
+        small_key = ('small', False)
+        if small_key not in _FONTS:
+            _FONTS[small_key] = _font(FONT_SIZES['small'])
+        # Z 紧跟 X/Y 墨迹留 8px；坐标过长时截断 X/Y，保证 Z 始终完整可见。
+        z_left = min(8 + draw.textlength(xy_text, font=_FONTS[small_key]) / SCALE + 8, 150)
+        text(xy_text, (8, 32, z_left - 6, 53), font='small', color='muted_foreground')
+        text(z_text, (z_left, 32, 274, 53), font='metric', color='primary')
     status = ('warning' if state.info or state.paused or state.stop_only else
               'primary' if state.running else 'muted_foreground')
-    ellipse((181, 39, 185, 43), status, fill=True)
-    text(state.info or state.status, (190, 32, 274, 51), color=status, font='small')
+    ellipse((181, 39 + lift, 185, 43 + lift), status, fill=True)
+    text(state.info or state.status, (190, 32 + lift, 274, 51 + lift), color=status, font='small')
     # 三行图标按墨迹对齐：左缘 178、右缘 190，垂直中心对齐各自行文字墨迹中心。
-    flag_icon(METRIC_ICON_CENTERS[0])
-    text(state.point_metric, (METRIC_TEXT_LEFT, 52, 274, 78), font='metric')
-    route_icon(METRIC_ICON_CENTERS[1])
-    text(state.route_metric, (METRIC_TEXT_LEFT, 78, 274, 104), font='metric')
+    flag_icon(METRIC_ICON_CENTERS[0] + lift)
+    text(state.point_metric, (METRIC_TEXT_LEFT, 52 + lift, 274, 78 + lift), font='metric')
+    route_icon(METRIC_ICON_CENTERS[1] + lift)
+    text(state.route_metric, (METRIC_TEXT_LEFT, 78 + lift, 274, 104 + lift), font='metric')
     if not state.recording_id:
-        clock_icon(METRIC_ICON_CENTERS[2])
+        clock_icon(METRIC_ICON_CENTERS[2] + lift)
         # task_eta 是剩余时间粗估；「剩余约X分钟」较宽，用 small 字号并放宽右界避免省略号。
-        text(state.task_eta, (METRIC_TEXT_LEFT, 104, 279, 130), font='small')
-    return image.resize((HUD_WIDTH, HUD_HEIGHT), Image.Resampling.LANCZOS)
+        text(state.task_eta, (METRIC_TEXT_LEFT, 104 + lift, 279, 130 + lift), font='small')
+    return image.resize((HUD_WIDTH, state.height), Image.Resampling.LANCZOS)
