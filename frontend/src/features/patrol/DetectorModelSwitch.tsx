@@ -1,6 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { Badge } from '@/components/ui/badge'
-import { Segmented } from '@/components/ui/segmented'
+import { Select } from '@/components/ui/select'
 import { useSpecialIconModel, useUiPreferencesSet } from '@/lib/queries'
 import type { SpecialIconModelId } from '@/lib/types'
 
@@ -32,35 +31,16 @@ export function DetectorModelSwitch({ locked }: { locked: boolean }) {
         <span className="text-xs font-medium text-foreground">识别模型</span>
         <span className="text-[11px] text-muted-foreground">{query.isPending ? '读取中…' : ''}</span>
       </div>
-      <Segmented
+      <Select
         aria-label="识别模型"
         className="mt-2"
         value={selected}
         onValueChange={change}
+        disabled={disabled}
         options={[
-          { value: 'existing', label: '现有模型', hint: '12,028 参数 · 46KB', disabled },
-          {
-            value: 'experimental',
-            label: (
-              <span className="inline-flex items-center gap-1.5">
-                新训练模型
-                <Badge tone="warning" className="px-1.5 py-0 text-[10px]">实验型</Badge>
-              </span>
-            ),
-            hint: '21,443,847 参数 · 82MB · 多尺度',
-            disabled,
-          },
-          {
-            value: 'experimental_int8',
-            label: (
-              <span className="inline-flex items-center gap-1.5">
-                INT8 量化版
-                <Badge tone="warning" className="px-1.5 py-0 text-[10px]">实验型</Badge>
-              </span>
-            ),
-            hint: '21,443,847 参数 · 约21MB · 多尺度',
-            disabled,
-          },
+          { value: 'existing', label: '现有模型 · 12,028 参数 · 46KB' },
+          { value: 'experimental', label: '新训练模型 · 实验型 · 21,443,847 参数 · 82MB' },
+          { value: 'experimental_int8', label: 'INT8 量化版 · 实验型 · 约21MB · 推理更快' },
         ]}
       />
       <p className="mt-2 text-[11px] text-muted-foreground">
