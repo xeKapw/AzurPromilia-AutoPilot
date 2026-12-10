@@ -553,6 +553,7 @@ html[data-motion='reduced'] *::after {
   border-radius: 50%;
 }
 /* Native clipping lets clicks outside these elements reach the game. */
+body:has(> #root > .game-map-overlay) { background: transparent; }
 .game-map-overlay { position: fixed; inset: 0; overflow: hidden; }
 .game-map-marker {
   position: absolute; display: grid; width: 32px; height: 32px; place-items: center;
@@ -565,7 +566,7 @@ html[data-motion='reduced'] *::after {
 .game-map-marker:focus-visible { outline: 2px solid currentColor; outline-offset: -4px; z-index: 1; }
 .game-map-filters {
   position: absolute; bottom: 3%; left: 2%; display: flex; gap: 14px; align-items: center;
-  background: #201f24; color: white; padding: 8px 12px; font-size: 13px;
+  color: white; padding: 8px 12px; font-size: 13px; text-shadow: 0 1px 2px #000, 0 0 3px #000;
 }
 .game-map-filters label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
 .game-map-filters input { accent-color: #a78bfa; }

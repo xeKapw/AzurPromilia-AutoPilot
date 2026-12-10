@@ -157,8 +157,8 @@ function MapContents({ mid, projection }: { mid: string; projection: Projection 
       {typeof marker.bearing === 'number' ? <span style={{ transform: 'rotate(' + marker.bearing + 'deg)' }}>↑</span>
         : marker.layer === 'egg' ? <Egg size={20} /> : marker.layer === 'special' ? <Sparkles size={20} /> : <HelpCircle size={20} />}
     </button>)}
-    <fieldset data-game-hit aria-label="游戏地图发现图层" className="game-map-filters">
-      {categories.map(key => <label key={key}><input type="checkbox" checked={filters[key]}
+    <fieldset aria-label="游戏地图发现图层" className="game-map-filters">
+      {categories.map(key => <label key={key} data-game-hit><input type="checkbox" checked={filters[key]}
         onChange={() => toggle(key)} />{layerNames[key]}</label>)}
     </fieldset>
     {active && <DiscoveryCard key={active.key} mid={mid} marker={active} neighbors={neighbors}

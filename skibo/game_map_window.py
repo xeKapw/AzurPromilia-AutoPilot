@@ -58,7 +58,7 @@ def _run_forms(host):
     loader = ctypes.WinDLL(str(Path(interop_dll_path(arch)) / 'WebView2Loader.dll'))
     from System import Uri
     from System.Diagnostics import Process
-    from System.Drawing import Point, Rectangle, Region
+    from System.Drawing import Color, Point, Rectangle, Region
     from System.Drawing.Drawing2D import GraphicsPath
     from System.Windows.Forms import Application, DockStyle, Form, FormBorderStyle, FormStartPosition, Timer
     from Microsoft.Web.WebView2.WinForms import CoreWebView2CreationProperties, WebView2
@@ -72,7 +72,12 @@ def _run_forms(host):
     form.StartPosition = FormStartPosition.Manual
     form.Location = Point(-32000, -32000)
     form.TopMost = True
+    # WebView2's transparent canvas exposes the WinForms background.
+    clear = Color.FromArgb(1, 2, 3)
+    form.BackColor = clear
+    form.TransparencyKey = clear
     view = WebView2()
+    view.DefaultBackgroundColor = Color.Transparent
     props = CoreWebView2CreationProperties()
     session_id = Process.GetCurrentProcess().SessionId
     props.UserDataFolder = str(Path(host.root) / 'desktop-profile' / f'game-map-{session_id}')
