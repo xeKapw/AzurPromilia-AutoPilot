@@ -15,6 +15,7 @@ public sealed class FrameMailboxTests
 
         Assert.Equal(1UL, first.Sequence);
         Assert.Equal(1_000, first.PublishedTicks);
+        Assert.Null(first.SourceQpcTicks);
         Assert.Equal(new byte[] { 1, 2, 3, 4, 5, 6 }, first.Bgr.ToArray());
         Assert.Null(reader.TryRead(1_001, 1_000));
 
@@ -25,6 +26,24 @@ public sealed class FrameMailboxTests
         var second = Assert.IsType<CapturedFrame>(reader.TryRead(1_001, 1_000));
         Assert.Equal(new byte[] { 2, 2, 3, 4, 5, 6 }, second.Bgr.ToArray());
         Assert.Equal(1, first.Bgr.Span[0]);
+    }
+
+    [Fact]
+    public void UsesSourceTimeToRejectLateCaptureEvenWhenPublicationIsFresh()
+    {
+        using var mapping = MemoryMappedFile.CreateNew(null, 76);
+        using var view = mapping.CreateViewAccessor();
+        var reader = new FrameMailbox(view, 1, 2);
+
+        Publish(view, 1, 0);
+        view.Write(56, 4_000_000L);
+        Assert.Null(reader.TryRead(1_001, 1_000));
+        view.Write(56, 9_500_000L);
+        var fresh = Assert.IsType<CapturedFrame>(reader.TryRead(1_001, 1_000));
+        Assert.Equal(950L, fresh.SourceQpcTicks);
+
+        Publish(view, 2, 1);
+        Assert.Null(reader.TryRead(1_002, 1_000));
     }
 
     [Theory]

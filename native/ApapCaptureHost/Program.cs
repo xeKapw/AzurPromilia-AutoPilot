@@ -245,6 +245,7 @@ namespace ApapNativeCapture
                 *(int*)(basePtr + 28) = StatusStarting;
                 *(long*)(basePtr + 32) = qpcFreq;
                 *(ulong*)(basePtr + 40) = 0;
+                *(long*)(basePtr + 56) = 0;
                 Thread.MemoryBarrier();
 
                 int hr = D3D11CreateDevice(
@@ -448,12 +449,15 @@ namespace ApapNativeCapture
                                 }
 
                                 QueryPerformanceCounter(out long qpcNow);
+                                // Announce the pending generation before changing fields read alongside the published sequence.
+                                seq++;
+                                *(ulong*)(basePtr + 40) = seq;
+                                Thread.MemoryBarrier();
                                 *(long*)(basePtr + 8) = qpcNow;
                                 *(int*)(basePtr + 16) = nextSlot;
                                 *(int*)(basePtr + 28) = StatusRunning;
                                 *(uint*)(basePtr + 48) = guardFlags;
-                                seq++;
-                                *(ulong*)(basePtr + 40) = seq;
+                                *(long*)(basePtr + 56) = frame.SystemRelativeTime.Ticks;
                                 Thread.MemoryBarrier();
                                 *(ulong*)(basePtr + 0) = seq;
                                 Thread.MemoryBarrier();

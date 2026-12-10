@@ -16,11 +16,14 @@ public sealed class CaptureException(CaptureStatus status, string message) : IOE
     public CaptureStatus Status { get; } = status;
 }
 
-/// <summary>A BGR frame with the host's QPC publication timestamp.</summary>
-public sealed record CapturedFrame(ulong Sequence, long PublishedTicks, ReadOnlyMemory<byte> Bgr);
+/// <summary>A BGR frame with the host's QPC publication timestamp and, when provided, its WGC source time.</summary>
+public sealed record CapturedFrame(ulong Sequence, long PublishedTicks, ReadOnlyMemory<byte> Bgr)
+{
+    public long? SourceQpcTicks { get; init; }
+}
 
 internal readonly record struct FrameHeader(ulong Sequence, long PublishedTicks, int Slot, int Width, int Height,
-    CaptureStatus Status, long Frequency, ulong PublishedSequence);
+    CaptureStatus Status, long Frequency, ulong PublishedSequence, long SourceTime100ns = 0);
 
 internal interface IFrameMemory
 {
@@ -35,6 +38,7 @@ internal sealed class FrameMailbox(IFrameMemory memory, int width, int height)
     private readonly int _frameBytes = checked(width * height * 3);
     private ulong _lastSequence;
     private long _lastPublishedTicks;
+    private long? _lastSourceTicks;
 
     public FrameMailbox(MemoryMappedViewAccessor view, int width, int height) : this(new MappedFrameMemory(view), width, height) { }
 
@@ -56,6 +60,20 @@ internal sealed class FrameMailbox(IFrameMemory memory, int width, int height)
         if (age is < -0.05 or > 0.5)
             return null;
 
+        long? sourceTicks = null;
+        if (header.SourceTime100ns > 0)
+        {
+            var converted = (Int128)header.SourceTime100ns * frequency / TimeSpan.TicksPerSecond;
+            if (converted <= 0 || converted > header.PublishedTicks || converted <= _lastSourceTicks)
+                return null;
+
+            sourceTicks = (long)converted;
+            if ((now - (double)sourceTicks.Value) / frequency > 0.5)
+                return null;
+        }
+        else if (header.SourceTime100ns < 0 || _lastSourceTicks is not null)
+            return null;
+
         var pixels = GC.AllocateUninitializedArray<byte>(_frameBytes);
         if (memory.CopyPixels(HeaderSize + header.Slot * (long)_frameBytes, pixels) != pixels.Length)
             return null;
@@ -67,13 +85,15 @@ internal sealed class FrameMailbox(IFrameMemory memory, int width, int height)
 
         _lastSequence = header.Sequence;
         _lastPublishedTicks = header.PublishedTicks;
-        return new CapturedFrame(header.Sequence, header.PublishedTicks, pixels);
+        _lastSourceTicks = sourceTicks;
+        return new CapturedFrame(header.Sequence, header.PublishedTicks, pixels) { SourceQpcTicks = sourceTicks };
     }
 
     private sealed class MappedFrameMemory(MemoryMappedViewAccessor view) : IFrameMemory
     {
         public FrameHeader ReadHeader() => new(view.ReadUInt64(0), view.ReadInt64(8), view.ReadInt32(16),
-            view.ReadInt32(20), view.ReadInt32(24), (CaptureStatus)view.ReadInt32(28), view.ReadInt64(32), view.ReadUInt64(40));
+            view.ReadInt32(20), view.ReadInt32(24), (CaptureStatus)view.ReadInt32(28), view.ReadInt64(32),
+            view.ReadUInt64(40), view.ReadInt64(56));
 
         public int CopyPixels(long offset, byte[] target) => view.ReadArray(offset, target, 0, target.Length);
     }
