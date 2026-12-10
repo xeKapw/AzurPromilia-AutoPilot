@@ -66,6 +66,7 @@ class BigMapRegistrar:
         self._bf = cv2.BFMatcher()
         self.last_M: np.ndarray | None = None
         self.last_inliers: int = 0
+        self.last_inlier_span = (0., 0.)
         self.last_residual_world: float | None = None
 
     def locate_player(self, frame: np.ndarray,
@@ -175,6 +176,7 @@ class BigMapRegistrar:
         """解当前大地图画面 → 底图1920 的仿射变换。"""
         self.last_M = None
         self.last_inliers = 0
+        self.last_inlier_span = (0., 0.)
         self.last_residual_world = None
         gray = cv2.cvtColor(bigmap_frame, cv2.COLOR_BGR2GRAY)
         kp_f, desc_f = self._sift.detectAndCompute(gray, None)
@@ -198,6 +200,7 @@ class BigMapRegistrar:
         self.last_residual_world = float(np.max(residuals[mask.ravel().astype(bool)])) * (16384 / 1920 / 2)
         self.last_M = M
         self.last_inliers = inliers
+        self.last_inlier_span = tuple(np.ptp(src.reshape(-1, 2)[mask.ravel().astype(bool)], axis=0))
         return M
 
     # ── 坐标换算 ─────────────────────────────────────────────

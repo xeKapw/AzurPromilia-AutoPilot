@@ -280,7 +280,7 @@ def _route_call(fn, *args, **kwargs):
 
 def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
                static_dir: Path | None = None, allow_resource_install: bool = False,
-               child_worker_stop=None) -> FastAPI:
+               child_worker_stop=None, game_map_overlay_url=None) -> FastAPI:
     root = Path(root)
     api = Api(runtime, root, readonly=readonly)
     api.resource_install_enabled = allow_resource_install
@@ -294,9 +294,16 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
         hub.start(asyncio.get_running_loop())
         if api.runtime is not None and not api.readonly:
             api.patrol_scheduler()
+        overlay = None
+        if game_map_overlay_url and not api.readonly and getattr(runtime, 'simulate', True) is False:
+            from skibo.game_map_overlay import GameMapOverlay
+            overlay = GameMapOverlay(root, game_map_overlay_url)
+            overlay.start()
         try:
             yield
         finally:
+            if overlay:
+                await asyncio.to_thread(overlay.close)
             sched = getattr(api, '_patrol_scheduler_service', None)
             if sched is not None:
                 try:
@@ -893,7 +900,10 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
 
     @app.post('/api/maps/{mid}/discovery-reviews')
     def set_discovery_review(mid: str, body: dict):
-        return _ok(api.set_discovery_review(mid, str(body.get('key', '')), str(body.get('status', ''))))
+        result = api.set_discovery_review(mid, str(body.get('key', '')), str(body.get('status', '')))
+        if result.get('ok'):
+            hub.publish({'type': 'discovery_review_changed', 'map_id': mid})
+        return _ok(result)
 
     @app.get('/api/logs')
     def logs():

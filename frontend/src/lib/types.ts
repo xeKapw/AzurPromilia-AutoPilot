@@ -119,7 +119,8 @@ export interface LastResultResponse {
 }
 
 export type ServerEvent =
-  { type: 'state'; data: Snapshot } | { type: 'boot'; stage: string; error: string } | { type: 'ping' | 'config_changed' }
+  | { type: 'discovery_review_changed'; map_id: string }
+  | { type: 'state'; data: Snapshot } | { type: 'boot'; stage: string; error: string } | { type: 'ping' | 'config_changed' }
 
 export interface MapSummary {
   revision?: string

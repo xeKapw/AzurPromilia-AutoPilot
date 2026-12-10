@@ -1,3 +1,4 @@
+import { discoveryEntries, isSuspectedDiscovery } from './discovery-entries'
 import { confirmAction } from '@/lib/dialogs'
 import { api } from '@/lib/api'
 import { MapReadinessPanel } from '@/components/shell/MapReadinessPanel'
@@ -85,8 +86,11 @@ const estimatedPoint = (item: Discovery): [number, number] | null =>
         ? item.estimated_player_pose
         : null
 
-export function DiscoveriesPanel() {
-  const mid = useUi((s) => s.mapId)
+type FocusedDiscovery = { mapId: string; key: string; close: () => void; visit: (runId: string) => void }
+
+export function DiscoveriesPanel({ focus }: { focus?: FocusedDiscovery } = {}) {
+  const workspaceMap = useUi((s) => s.mapId)
+  const mid = focus?.mapId ?? workspaceMap
   const experimentalUnlocked = useUi((s) => s.experimentalUnlocked)
   const mapContext = useMapReadiness(mid)
   const refreshCycle = useRefreshCycle()
@@ -100,7 +104,8 @@ export function DiscoveriesPanel() {
   const setReview = useSetDiscoveryReview(mid)
   const reviews = reviewsQuery.data?.reviews ?? {}
   const reviewLocked = health.data?.readonly !== false || setReview.isPending
-  const selected = useUi((state) => state.discoverySelection)
+  const workspaceSelection = useUi((state) => state.discoverySelection)
+  const selected = focus?.key ?? workspaceSelection
   const setSelected = useUi((state) => state.selectDiscovery)
   const [message, setMessage] = useState('')
   const [exportMode, setExportMode] = useState(false)
@@ -227,43 +232,7 @@ export function DiscoveriesPanel() {
   }, [mid])
   const locked = busy || health.data?.readonly !== false || dismiss.isPending || confirming
 
-  const isSuspectedDiscovery = (item: Discovery) =>
-    !located(item)
-    || Boolean(item.suspected)
-    || Boolean(item.boss_suspect)
-    || item.classification === 'special_kibo_suspected'
-    || item.classification === 'unknown_flashing'
-
-  const groupedSightingRefs = new Set(
-    (sightings.data?.groups ?? []).flatMap((g) => g.members?.map((m) => m.ref) ?? [g.ref]),
-  )
-  // 补齐未进入 groups 的疑似特殊奇波与纯闪烁未知记录，保证顶部主列表同时涵盖：已确认、疑似、未知闪烁三类
-  const extraSuspectedSightings: EvidenceTarget[] = (sightings.data?.sightings ?? [])
-    .filter((item) => {
-      if (item.map_id !== mid || item.dismissed || groupedSightingRefs.has(item.ref)) return false
-      if (item.classification === 'egg' || item.classification === 'puzzle' || item.classification === 'background') return false
-      return item.suspected === true
-        || item.classification === 'special_kibo_suspected'
-        || item.classification === 'unknown_flashing'
-    })
-    .map((item) => ({
-      item: { ...item, group_kind: 'sensing_batch', member_count: 1, suspected_review: true },
-      kind: 'sightings' as const,
-      excluded: false,
-    }))
-  const entries: EvidenceTarget[] = [
-    ...(sightings.data?.groups ?? []).map((item) => ({ item, kind: 'sightings' as const, excluded: false })),
-    ...(eggs.data?.groups ?? []).map((item) => ({ item, kind: 'eggs' as const, excluded: false })),
-  ].sort((a, b) => (b.item.last_seen ?? 0) - (a.item.last_seen ?? 0))
-  const groupedEggRefs = new Set(
-    (eggs.data?.groups ?? []).flatMap((g) => g.members?.map((m) => m.ref) ?? [g.ref]),
-  )
-  const pendingEntries: EvidenceTarget[] = (eggs.data?.pending ?? [])
-    .filter((item) => !item.dismissed && !groupedEggRefs.has(item.ref))
-    .map((item) => ({ item: { ...item, suspected_review: true }, kind: 'eggs' as const, excluded: false }))
-  const itemTime = (d: Discovery) => Number(d.last_seen ?? d.first_seen ?? 0)
-  const allDisplayed = [...entries, ...pendingEntries, ...extraSuspectedSightings]
-    .sort((a, b) => itemTime(b.item) - itemTime(a.item))
+  const allDisplayed = discoveryEntries(mid, sightings.data, eggs.data)
   const runTimestamps = new Map<string, number>()
   const noteRun = (rid: unknown, ts: number | null | undefined) => {
     const id = String(rid ?? '').trim()
@@ -319,7 +288,7 @@ export function DiscoveriesPanel() {
 
   // 从地图点击特殊奇波/奇波蛋跳到发现页时，自动滚动侧边栏定位到对应记录卡片
   useEffect(() => {
-    if (!selected || !mapContext.ready) return
+    if (focus || !selected || !mapContext.ready) return
     const raf = requestAnimationFrame(() => {
       const el = document.querySelector<HTMLElement>(`[data-discovery-key="${CSS.escape(selected)}"]`)
       if (el) {
@@ -329,7 +298,7 @@ export function DiscoveriesPanel() {
       }
     })
     return () => cancelAnimationFrame(raf)
-  }, [selected, kindFilter, mapContext.ready, displayed.length, suspectedEntries.length])
+  }, [focus, selected, kindFilter, mapContext.ready, displayed.length, suspectedEntries.length])
   const active = [...displayed, ...excluded].find(
     ({ item, kind, excluded: isExcluded }) => discoveryKey(kind, item, isExcluded) === selected,
   )
@@ -383,6 +352,7 @@ export function DiscoveriesPanel() {
   }
 
   const onVisit = async (runId: string) => {
+    if (focus) return focus.visit(runId)
     await useUi.getState().setPage('history')
     if (useUi.getState().page === 'history' && useUi.getState().mapId === mid)
       useUi.getState().setRunId(runId)
@@ -459,7 +429,10 @@ export function DiscoveriesPanel() {
     if (reviewLocked) return
     try {
       await setReview.mutateAsync({ key, status })
-      if (status !== 'active' && selected === key) setSelected(null)
+      if (status !== 'active' && selected === key) {
+        if (focus) focus.close()
+        else setSelected(null)
+      }
       setMessage(status === 'captured' ? '已标记为已捕获并归档。' : status === 'false_positive' ? '已标记为误报并归档。' : '已取消归档，恢复到发现列表。')
     } catch {
       /* 错误由 mutation 提示 */
@@ -487,6 +460,242 @@ export function DiscoveriesPanel() {
       .filter(Boolean),
   ).size
   const allExportSelected = exportableKeys.length > 0 && exportableKeys.every((k) => selectedExportKeys.includes(k))
+  const renderCard = ({ item, kind }: EvidenceTarget) => {
+    const key = `${kind}:${item.group_id ?? item.ref}`
+    const isLoc = located(item)
+    const pos = isLoc ? (item.position as [number, number]) : estimatedPoint(item)
+    const isUnknownFlash = item.classification === 'unknown_flashing'
+    const possible = kind === 'sightings' && !isUnknownFlash && pos ? nearbyPossibleSpecies(pos, geometry.data?.spawns) : []
+    const expiry = !isUnknownFlash ? specialKiboExpiry(item.last_seen) : null
+    const runTag = String(item.evidence_run_id ?? item.run_id ?? '').trim()
+    const isChecked = selectedExportKeys.includes(key)
+    const isSelected = selected === key
+    const isSus = isSuspectedDiscovery(item)
+    const focusPoint = () => {
+      if (focus) return
+      if (exportMode && runTag) {
+        toggleExportKey(key)
+        return
+      }
+      setSelected(isSelected ? null : key)
+      if (pos) mapController.flyTo(pos[0], pos[1])
+    }
+    return (
+      <div
+        key={key}
+        data-discovery-key={key}
+        role="button"
+        tabIndex={0}
+        onClick={focusPoint}
+        onKeyDown={(e) => {
+          if (focus || e.target !== e.currentTarget) return
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault()
+            focusPoint()
+          }
+        }}
+        title={exportMode ? '勾选/取消勾选以批量导出' : '点击定位到地图并展开详情'}
+        className={cn(
+          'flex cursor-pointer flex-col gap-2 rounded-xl border p-2.5 transition-all outline-none focus-visible:ring-[3px] focus-visible:ring-ring',
+          isSus && 'border-dashed',
+          exportMode && isChecked
+            ? 'border-primary/65 bg-primary/[0.08] shadow-xs'
+            : isSelected
+              ? 'border-primary/60 bg-primary/[0.05] shadow-xs'
+              : isSus
+                ? 'border-warning/60 bg-card/55 hover:border-primary/60 hover:bg-muted/35'
+                : kind === 'sightings'
+                  ? 'border-violet-400/75 bg-card/70 hover:border-primary/60 hover:bg-muted/35 dark:border-violet-400/65'
+                  : 'border-warning/65 bg-card/70 hover:border-primary/60 hover:bg-muted/35',
+        )}
+      >
+        {/* 第一行：纯前景发现图标（未知保留虚线圆+问号）+ 可能奇波头像 + 坐标 + 状态徽标 */}
+        <div className="flex items-center gap-2">
+          {exportMode && runTag && (
+            <span onClick={(e) => e.stopPropagation()} className="flex shrink-0 items-center">
+              <Checkbox
+                checked={isChecked}
+                onCheckedChange={() => toggleExportKey(key)}
+                aria-label={`选择导出任务 #${runTag.slice(0, 8)}`}
+              />
+            </span>
+          )}
+          {isUnknownFlash ? (
+            <span
+              aria-label="未知闪烁目标"
+              className="inline-flex size-6 shrink-0 items-center justify-center rounded-full border-2 border-dashed border-amber-500 bg-zinc-900/80 text-xs font-bold text-amber-500 opacity-75"
+            >
+              ?
+            </span>
+          ) : (
+            <SpeciesPortrait
+              icon={kind === 'eggs' ? 'egg' : 'special'}
+              name={kind === 'eggs' ? '奇波蛋' : '特殊奇波'}
+              className={cn('size-6 shrink-0', isSus && 'opacity-55')}
+            />
+          )}
+          {kind === 'sightings' && possible.length > 0 && (
+            <div className="flex shrink-0 items-center -space-x-1" title={`可能刷新：${possible.map((s) => s.name).join(' / ')}`}>
+              {possible.slice(0, 4).map((sp) => (
+                <SpeciesPortrait
+                  key={`${sp.species_id}:${sp.portrait_key}`}
+                  icon={sp.portrait_key}
+                  name={sp.name}
+                  className="size-5 rounded-full bg-muted/80 ring-1 ring-border"
+                />
+              ))}
+            </div>
+          )}
+          <span className="min-w-0 flex-1 font-mono text-xs font-medium text-foreground tabular-nums">
+            {pos ? `${isLoc ? '' : '~'}(${pos[0].toFixed(1)}, ${pos[1].toFixed(1)})` : '未定位'}
+            {Boolean(item.region_merged) && <span className="ml-1 font-sans text-[11px] font-semibold text-orange-500">（区域）</span>}
+          </span>
+          {pos && (
+            <button
+              type="button"
+              title="复制坐标"
+              aria-label="复制坐标"
+              onClick={(e) => {
+                e.stopPropagation()
+                void copy(`${pos[0].toFixed(1)}, ${pos[1].toFixed(1)}`)
+              }}
+              className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            >
+              <Copy className="size-3" />
+            </button>
+          )}
+          {expiry && (expiry.expired || kind === 'sightings') && (
+            <span
+              className={cn(
+                'shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium tabular-nums',
+                expiry.expired
+                  ? 'bg-destructive/15 text-destructive'
+                  : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
+              )}
+            >
+              {expiry.label}
+            </span>
+          )}
+          {isUnknownFlash ? (
+            <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">
+              <ShieldQuestion className="size-3" />
+              未知闪烁
+            </span>
+          ) : isSus ? (
+            <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning">
+              <ShieldQuestion className="size-3" />
+              疑似
+            </span>
+          ) : null}
+          {kind === 'eggs' && item.vanished && (
+            <span className="shrink-0 rounded-full bg-destructive/15 px-2 py-0.5 text-[10px] font-medium text-destructive">
+              已消失
+            </span>
+          )}
+        </div>
+
+        {/* 第二行：截图证据 + 任务编号 + 观测/时间 + 误报/已捕获 */}
+        <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+          {item.evidence_image?.status === 'available' && runTag && (
+            <Button
+              size="sm"
+              variant={previewKey === key ? 'secondary' : 'ghost'}
+              className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+              onMouseEnter={() => setHoverPreviewKey(key)}
+              onMouseLeave={() => setHoverPreviewKey((prev) => (prev === key ? null : prev))}
+              onClick={() => setPreviewKey((prev) => (prev === key ? null : key))}
+            >
+              {previewKey === key ? '收起截图' : '截图证据'}
+            </Button>
+          )}
+          {runTag && (
+            <span
+              title={`任务编号：${runTag} · ${item.observations} 次观测`}
+              className="mr-auto rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground tabular-nums"
+            >
+              #{runTag.slice(0, 8)} · {item.observations}次{stamp(item.last_seen) ? ` · ${stamp(item.last_seen)}` : ''}
+            </span>
+          )}
+          {!runTag && (
+            <span className="mr-auto text-[10px] text-muted-foreground tabular-nums">
+              {item.observations}次观测{stamp(item.last_seen) ? ` · ${stamp(item.last_seen)}` : ''}
+            </span>
+          )}
+          {Boolean(item.suspected_review) && kindFilter === 'suspected' ? (
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-6 border-destructive/40 px-2 text-[11px] text-destructive hover:bg-destructive/10"
+              disabled={locked}
+              onClick={() => void apply(kind, item.members?.map((m) => m.ref) ?? [item.ref], 'dismiss', true)}
+            >
+              删除
+            </Button>
+          ) : (
+            <>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-6 px-2 text-[11px]"
+                disabled={reviewLocked}
+                onClick={() => void handleReview(key, 'false_positive')}
+              >
+                误报
+              </Button>
+              <Button
+                size="sm"
+                variant="default"
+                className="h-6 px-2 text-[11px]"
+                disabled={reviewLocked}
+                onClick={() => void handleReview(key, 'captured')}
+              >
+                已捕获
+              </Button>
+            </>
+          )}
+        </div>
+
+        {/* 展开截图证据 */}
+        {(previewKey === key || hoverPreviewKey === key)
+          && item.evidence_image?.status === 'available'
+          && runTag && (
+          <div className="pt-1" onClick={(e) => e.stopPropagation()}>
+            <EvidenceImage
+              mid={mid}
+              runId={runTag}
+              kind={item.evidence_image_kind ?? (kind === 'eggs' ? 'egg' : 'special')}
+              image={item.evidence_image}
+              overlay={extractOverlayFromRecord(item, kind)}
+              compact
+            />
+          </div>
+        )}
+
+        {/* 点击卡片展开内联详情 */}
+        {isSelected && active && (
+          <div className="mt-1 border-t border-border/50 pt-2" onClick={(e) => e.stopPropagation()}>
+            <DiscoveryEvidence
+              key={`${mid}:${selected}`}
+              target={active}
+              records={evidenceRecords(active.kind === 'eggs' ? eggs.data : sightings.data, active.kind, mid)}
+              runs={[...(viewer.data?.runs ?? []), ...(viewer.data?.archived_runs ?? [])]}
+              onCopy={copy}
+              onHide={() => void act()}
+              pending={locked}
+              onVisit={onVisit}
+            />
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  if (focus) {
+    return <>
+      {active ? renderCard(active) : <p role="status">这条发现已归档或不在当前列表。</p>}
+      {(message || setReview.error) && <p role="status" className="mt-2 text-sm">{setReview.error?.message ?? message}</p>}
+    </>
+  }
   return (
     <Panel
       title="发现"
@@ -606,7 +815,7 @@ export function DiscoveriesPanel() {
         {[
           [
             '特殊奇波',
-            entries.filter((e) => e.kind === 'sightings' && isFresh(e.item, refreshCycle) && located(e.item)).length,
+            (sightings.data?.groups ?? []).filter(item => isFresh(item, refreshCycle) && located(item)).length,
             'text-primary',
           ],
           ['奇波蛋', eggs.data?.located_count ?? 0, 'text-warning'],
@@ -663,233 +872,7 @@ export function DiscoveriesPanel() {
             <p className="mt-1 text-[11px] text-muted-foreground/80">完成巡航扫描后，识别到的特殊奇波与奇波蛋会显示在这里。</p>
           </div>
         ) : (
-          activeCards.map(({ item, kind }) => {
-            const key = `${kind}:${item.group_id ?? item.ref}`
-            const isLoc = located(item)
-            const pos = isLoc ? (item.position as [number, number]) : estimatedPoint(item)
-            const isUnknownFlash = item.classification === 'unknown_flashing'
-            const possible = kind === 'sightings' && !isUnknownFlash && pos ? nearbyPossibleSpecies(pos, geometry.data?.spawns) : []
-            const expiry = !isUnknownFlash ? specialKiboExpiry(item.last_seen) : null
-            const runTag = String(item.evidence_run_id ?? item.run_id ?? '').trim()
-            const isChecked = selectedExportKeys.includes(key)
-            const isSelected = selected === key
-            const isSus = isSuspectedDiscovery(item)
-            const focusPoint = () => {
-              if (exportMode && runTag) {
-                toggleExportKey(key)
-                return
-              }
-              setSelected(isSelected ? null : key)
-              if (pos) mapController.flyTo(pos[0], pos[1])
-            }
-            return (
-              <div
-                key={key}
-                data-discovery-key={key}
-                role="button"
-                tabIndex={0}
-                onClick={focusPoint}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault()
-                    focusPoint()
-                  }
-                }}
-                title={exportMode ? '勾选/取消勾选以批量导出' : '点击定位到地图并展开详情'}
-                className={cn(
-                  'flex cursor-pointer flex-col gap-2 rounded-xl border p-2.5 transition-all outline-none focus-visible:ring-[3px] focus-visible:ring-ring',
-                  isSus && 'border-dashed',
-                  exportMode && isChecked
-                    ? 'border-primary/65 bg-primary/[0.08] shadow-xs'
-                    : isSelected
-                      ? 'border-primary/60 bg-primary/[0.05] shadow-xs'
-                      : isSus
-                        ? 'border-warning/60 bg-card/55 hover:border-primary/60 hover:bg-muted/35'
-                        : kind === 'sightings'
-                          ? 'border-violet-400/75 bg-card/70 hover:border-primary/60 hover:bg-muted/35 dark:border-violet-400/65'
-                          : 'border-warning/65 bg-card/70 hover:border-primary/60 hover:bg-muted/35',
-                )}
-              >
-                {/* 第一行：纯前景发现图标（未知保留虚线圆+问号）+ 可能奇波头像 + 坐标 + 状态徽标 */}
-                <div className="flex items-center gap-2">
-                  {exportMode && runTag && (
-                    <span onClick={(e) => e.stopPropagation()} className="flex shrink-0 items-center">
-                      <Checkbox
-                        checked={isChecked}
-                        onCheckedChange={() => toggleExportKey(key)}
-                        aria-label={`选择导出任务 #${runTag.slice(0, 8)}`}
-                      />
-                    </span>
-                  )}
-                  {isUnknownFlash ? (
-                    <span
-                      aria-label="未知闪烁目标"
-                      className="inline-flex size-6 shrink-0 items-center justify-center rounded-full border-2 border-dashed border-amber-500 bg-zinc-900/80 text-xs font-bold text-amber-500 opacity-75"
-                    >
-                      ?
-                    </span>
-                  ) : (
-                    <SpeciesPortrait
-                      icon={kind === 'eggs' ? 'egg' : 'special'}
-                      name={kind === 'eggs' ? '奇波蛋' : '特殊奇波'}
-                      className={cn('size-6 shrink-0', isSus && 'opacity-55')}
-                    />
-                  )}
-                  {kind === 'sightings' && possible.length > 0 && (
-                    <div className="flex shrink-0 items-center -space-x-1" title={`可能刷新：${possible.map((s) => s.name).join(' / ')}`}>
-                      {possible.slice(0, 4).map((sp) => (
-                        <SpeciesPortrait
-                          key={`${sp.species_id}:${sp.portrait_key}`}
-                          icon={sp.portrait_key}
-                          name={sp.name}
-                          className="size-5 rounded-full bg-muted/80 ring-1 ring-border"
-                        />
-                      ))}
-                    </div>
-                  )}
-                  <span className="min-w-0 flex-1 font-mono text-xs font-medium text-foreground tabular-nums">
-                    {pos ? `${isLoc ? '' : '~'}(${pos[0].toFixed(1)}, ${pos[1].toFixed(1)})` : '未定位'}
-                    {Boolean(item.region_merged) && <span className="ml-1 font-sans text-[11px] font-semibold text-orange-500">（区域）</span>}
-                  </span>
-                  {pos && (
-                    <button
-                      type="button"
-                      title="复制坐标"
-                      aria-label="复制坐标"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        void copy(`${pos[0].toFixed(1)}, ${pos[1].toFixed(1)}`)
-                      }}
-                      className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                    >
-                      <Copy className="size-3" />
-                    </button>
-                  )}
-                  {expiry && (expiry.expired || kind === 'sightings') && (
-                    <span
-                      className={cn(
-                        'shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium tabular-nums',
-                        expiry.expired
-                          ? 'bg-destructive/15 text-destructive'
-                          : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
-                      )}
-                    >
-                      {expiry.label}
-                    </span>
-                  )}
-                  {isUnknownFlash ? (
-                    <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">
-                      <ShieldQuestion className="size-3" />
-                      未知闪烁
-                    </span>
-                  ) : isSus ? (
-                    <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning">
-                      <ShieldQuestion className="size-3" />
-                      疑似
-                    </span>
-                  ) : null}
-                  {kind === 'eggs' && item.vanished && (
-                    <span className="shrink-0 rounded-full bg-destructive/15 px-2 py-0.5 text-[10px] font-medium text-destructive">
-                      已消失
-                    </span>
-                  )}
-                </div>
-
-                {/* 第二行：截图证据 + 任务编号 + 观测/时间 + 误报/已捕获 */}
-                <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-                  {item.evidence_image?.status === 'available' && runTag && (
-                    <Button
-                      size="sm"
-                      variant={previewKey === key ? 'secondary' : 'ghost'}
-                      className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground"
-                      onMouseEnter={() => setHoverPreviewKey(key)}
-                      onMouseLeave={() => setHoverPreviewKey((prev) => (prev === key ? null : prev))}
-                      onClick={() => setPreviewKey((prev) => (prev === key ? null : key))}
-                    >
-                      {previewKey === key ? '收起截图' : '截图证据'}
-                    </Button>
-                  )}
-                  {runTag && (
-                    <span
-                      title={`任务编号：${runTag} · ${item.observations} 次观测`}
-                      className="mr-auto rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground tabular-nums"
-                    >
-                      #{runTag.slice(0, 8)} · {item.observations}次{stamp(item.last_seen) ? ` · ${stamp(item.last_seen)}` : ''}
-                    </span>
-                  )}
-                  {!runTag && (
-                    <span className="mr-auto text-[10px] text-muted-foreground tabular-nums">
-                      {item.observations}次观测{stamp(item.last_seen) ? ` · ${stamp(item.last_seen)}` : ''}
-                    </span>
-                  )}
-                  {Boolean(item.suspected_review) && kindFilter === 'suspected' ? (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="h-6 border-destructive/40 px-2 text-[11px] text-destructive hover:bg-destructive/10"
-                      disabled={locked}
-                      onClick={() => void apply(kind, item.members?.map((m) => m.ref) ?? [item.ref], 'dismiss', true)}
-                    >
-                      删除
-                    </Button>
-                  ) : (
-                    <>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="h-6 px-2 text-[11px]"
-                        disabled={reviewLocked}
-                        onClick={() => void handleReview(key, 'false_positive')}
-                      >
-                        误报
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="default"
-                        className="h-6 px-2 text-[11px]"
-                        disabled={reviewLocked}
-                        onClick={() => void handleReview(key, 'captured')}
-                      >
-                        已捕获
-                      </Button>
-                    </>
-                  )}
-                </div>
-
-                {/* 展开截图证据 */}
-                {(previewKey === key || hoverPreviewKey === key)
-                  && item.evidence_image?.status === 'available'
-                  && runTag && (
-                  <div className="pt-1" onClick={(e) => e.stopPropagation()}>
-                    <EvidenceImage
-                      mid={mid}
-                      runId={runTag}
-                      kind={item.evidence_image_kind ?? (kind === 'eggs' ? 'egg' : 'special')}
-                      image={item.evidence_image}
-                      overlay={extractOverlayFromRecord(item, kind)}
-                      compact
-                    />
-                  </div>
-                )}
-
-                {/* 点击卡片展开内联详情 */}
-                {isSelected && active && (
-                  <div className="mt-1 border-t border-border/50 pt-2" onClick={(e) => e.stopPropagation()}>
-                    <DiscoveryEvidence
-                      key={`${mid}:${selected}`}
-                      target={active}
-                      records={evidenceRecords(active.kind === 'eggs' ? eggs.data : sightings.data, active.kind, mid)}
-                      runs={[...(viewer.data?.runs ?? []), ...(viewer.data?.archived_runs ?? [])]}
-                      onCopy={copy}
-                      onHide={() => void act()}
-                      pending={locked}
-                      onVisit={onVisit}
-                    />
-                  </div>
-                )}
-              </div>
-            )
-          })
+          activeCards.map(renderCard)
         )}
       </div>
 

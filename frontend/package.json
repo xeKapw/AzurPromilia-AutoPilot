@@ -10,6 +10,7 @@
     "typecheck": "tsc -b",
     "preview": "vite preview",
     "test:map": "node scripts/check-map-data.mjs",
+    "test:game-map": "node scripts/check-game-map-markers.mjs",
     "test:track-map:serve": "node scripts/check-track-map.mjs",
     "test:routes": "node scripts/check-route-draft.mjs",
     "test:recording": "node scripts/check-recording.mjs && node scripts/check-recorded-route-labels.mjs && node scripts/check-track-edit.mjs",

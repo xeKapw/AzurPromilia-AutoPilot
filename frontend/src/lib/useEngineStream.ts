@@ -24,6 +24,7 @@ export function useEngineStream() {
         if (disposed || socket !== active) return
         retry = 0
         setConnected(true)
+        void qc.invalidateQueries({ queryKey: ['discovery-reviews'] })
         refreshLiveData(qc)
       }
       active.onmessage = (ev) => {
@@ -43,6 +44,8 @@ export function useEngineStream() {
             realTaskSeen = true
             void refreshConfigSchema(qc)
           }
+        } else if (msg.type === 'discovery_review_changed') {
+          void qc.invalidateQueries({ queryKey: ['discovery-reviews', msg.map_id] })
         } else if (msg.type === 'boot') {
           setBoot(msg.stage, msg.error)
         } else if (msg.type === 'config_changed') {
