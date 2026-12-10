@@ -133,6 +133,11 @@ for (const [kind, hook] of cases) {
 }
 equal(hooks.useGeometry('island').queryKey, ['geometry', 'island', 'rev-a'])
 equal(hooks.useTiles('island').queryKey, ['tiles', 'island', 'rev-a'])
+const tileInterval = (data) => hooks.useTiles('island').refetchInterval({ state: { data } })
+equal(tileInterval({ state: 'ready' }), false)
+equal(tileInterval({ state: 'preparing', refresh_interval_ms: 3000 }), 500)
+equal(tileInterval({ state: 'ready', refresh_interval_ms: 3000 }), 3000)
+equal(tileInterval({ state: 'unavailable', refresh_interval_ms: 3000 }), 3000)
 for (const snapshot of [
   { enabled: false, running: false, paused: false },
   { enabled: true, running: true, paused: false },

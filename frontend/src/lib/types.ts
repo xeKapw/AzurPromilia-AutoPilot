@@ -271,6 +271,7 @@ export interface TilesMeta {
   revision?: string
   display_revision?: string
   fingerprint?: string
+  refresh_interval_ms?: number | null
   state?: 'preparing' | 'ready' | 'failed' | 'cancelled' | 'changed' | 'unavailable'
   error?: string
   ok: boolean

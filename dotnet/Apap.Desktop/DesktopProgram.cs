@@ -1,4 +1,6 @@
 using System.Security.Cryptography;
+using Apap.MapImaging.Windows;
+using Apap.Maps;
 using Apap.Server;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Logging;
@@ -13,16 +15,17 @@ internal static class DesktopProgram
         ApplicationConfiguration.Initialize();
         try
         {
-            if (args.Length > 2)
-                throw new ArgumentException("用法：Apap.Desktop [React 构建目录] [C# 航线目录]");
+            if (args.Length > 3)
+                throw new ArgumentException("用法：Apap.Desktop [React 构建目录] [C# 航线目录] [含 assets/map 的数据目录]");
 
             var bundled = Path.Combine(AppContext.BaseDirectory, "frontend", "dist");
             var frontend = Directory.Exists(bundled) ? bundled : "frontend/dist";
             if (args.Length > 0)
                 frontend = args[0];
             var routes = Path.Combine(AppContext.BaseDirectory, "routes");
-            var catalog = args.Length == 2 ? RouteCatalog.Load(args[1]) : LoadBundledRoutes(routes);
-            return RunWorkbench(frontend, catalog);
+            var catalog = args.Length >= 2 ? RouteCatalog.Load(args[1]) : LoadBundledRoutes(routes);
+            var dataRoot = args.Length == 3 ? args[2] : AppContext.BaseDirectory;
+            return RunWorkbench(frontend, catalog, new MapOverviewCatalog(dataRoot, PngOverview.Render));
         }
         catch (Exception error)
         {
@@ -34,7 +37,7 @@ internal static class DesktopProgram
     private static RouteCatalog LoadBundledRoutes(string directory) =>
         Directory.Exists(directory) ? RouteCatalog.Load(directory) : new RouteCatalog([]);
 
-    private static int RunWorkbench(string frontend, RouteCatalog catalog)
+    private static int RunWorkbench(string frontend, RouteCatalog catalog, MapOverviewCatalog maps)
     {
         const string title = "AzurPromilia-AutoPilot · C# 桌面预览";
         var storage = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -42,7 +45,7 @@ internal static class DesktopProgram
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
         var builder = WebApplication.CreateBuilder();
         builder.Logging.ClearProviders();
-        var host = PatrolHost.Build(builder, catalog, token, port: 0, frontendDirectory: frontend);
+        var host = PatrolHost.Build(builder, catalog, token, port: 0, frontendDirectory: frontend, maps: maps);
         try
         {
             using var startup = new CancellationTokenSource(TimeSpan.FromSeconds(10));

@@ -2410,7 +2410,7 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
   const baseFailed = baseState === 'failed' || (!tiles?.available &&
     (tilesError || tiles?.state === 'failed' || tiles?.state === 'cancelled' || tiles?.state === 'changed'))
   const baseMessage = baseState === 'ready' ? null : tiles?.state === 'unavailable' ? '此地图尚无底图'
-    : baseFailed ? '底图未能加载，可在地图管理中重新扫描' : '正在加载底图…'
+    : baseFailed ? (tiles?.error || '底图未能加载，可在地图管理中重新扫描') : '正在加载底图…'
   return (
     <div className="relative h-full w-full">
       <div ref={el} className="h-full w-full" />

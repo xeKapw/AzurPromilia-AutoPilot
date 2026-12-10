@@ -6,11 +6,13 @@ namespace Apap.Server;
 
 internal static class WorkbenchCatalog
 {
-    public static void MapEndpoints(WebApplication app)
+    public static void MapEndpoints(WebApplication app, MapOverviewCatalog? maps)
     {
         app.MapGet("/api/maps", () => Results.Ok(new { ok = true, maps = MapCatalog.Official.Maps.Select(Summary) }));
         app.MapGet("/api/maps/{mapId}/geometry", Geometry);
-        app.MapGet("/api/maps/{mapId}/tiles", Tiles);
+        app.MapGet("/api/maps/{mapId}/tiles", (string mapId) => Tiles(mapId, maps));
+        app.MapGet("/api/maps/{mapId}/tiles/{z:int}/{x:int}/{y:int}",
+            (string mapId, int z, int x, int y, string? v) => Tile(mapId, z, x, y, v, maps));
         app.MapGet("/api/maps/{mapId}/routes", Routes);
     }
 
@@ -29,14 +31,35 @@ internal static class WorkbenchCatalog
             {
                 map.Id, map.Name, map.UnitsPerMeter,
                 world_size = new[] { map.WidthUnits, map.HeightUnits },
+                // This contract describes the separate image-region API used by 3D terrain.
                 image_available = false,
                 boundary = Array.Empty<double[]>(), holes = Array.Empty<double[][]>(),
                 teleports = Array.Empty<object>(), bosses = Array.Empty<object>(), spawns = Array.Empty<object>(),
             },
         }) : UnknownMap();
 
-    private static IResult Tiles(string mapId) => MapCatalog.Official.Find(mapId) is not null
-        ? Results.Ok(new { ok = true, mid = mapId, available = false, state = "unavailable" }) : UnknownMap();
+    private static IResult Tiles(string mapId, MapOverviewCatalog? maps)
+    {
+        if (MapCatalog.Official.Find(mapId) is not { } map)
+            return UnknownMap();
+
+        var status = maps?.Status(map) ?? new MapOverviewStatus("unavailable");
+        return Results.Ok(new
+        {
+            ok = true, mid = mapId, status.Available, status.State, status.DisplayRevision, status.Error,
+            refresh_interval_ms = maps is not null ? (int?)3000 : null,
+            tile = MapOverviewCatalog.OverviewSize, min_z = 0, max_z = 0, ext = "png",
+            world_size = new[] { map.WidthUnits, map.HeightUnits },
+        });
+    }
+
+    private static IResult Tile(string mapId, int z, int x, int y, string? revision, MapOverviewCatalog? maps)
+    {
+        if (z != 0 || x != 0 || y != 0 || MapCatalog.Official.Find(mapId) is not { } map)
+            return Results.NotFound();
+
+        return maps?.ReadTile(map, revision) is { } bytes ? Results.File(bytes, "image/png") : Results.NotFound();
+    }
 
     private static IResult Routes(string mapId, RouteCatalog catalog) => MapCatalog.Official.Find(mapId) is not null
         ? Results.Ok(new

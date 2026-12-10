@@ -368,8 +368,8 @@ export function useTiles(mid: string) {
     queryKey: ['tiles', mid, revision],
     queryFn: () => readReadyMap(context, () => api.tiles(mid, revision)),
     staleTime: Infinity,
-    // 几何revision不随后台显示层变化；准备时独立轮询，完成后停止。
-    refetchInterval: (query) => query.state.data?.state === 'preparing' ? 500 : false,
+    // 准备时快速查询；C# 本地文件预览还会低频检查已就绪或缺失的来源。
+    refetchInterval: (query) => query.state.data?.state === 'preparing' ? 500 : (query.state.data?.refresh_interval_ms ?? false),
     enabled: context.ready,
   })
 }
