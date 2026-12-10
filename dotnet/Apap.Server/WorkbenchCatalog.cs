@@ -9,6 +9,15 @@ internal static class WorkbenchCatalog
     public static void MapEndpoints(WebApplication app, MapOverviewCatalog? maps)
     {
         app.MapGet("/api/maps", () => Results.Ok(new { ok = true, maps = MapCatalog.Official.Maps.Select(Summary) }));
+        app.MapGet("/api/layers", () => Results.Ok(new
+        {
+            rainbow = Array.Empty<string>(),
+            layers = new[]
+            {
+                new { key = "origin", label = "坐标原点", color = "#64748b", @default = true, swatch = "solid" },
+                new { key = "planned", label = "计划航线", color = "#2563eb", @default = true, swatch = "solid" },
+            },
+        }));
         app.MapGet("/api/maps/{mapId}/geometry", Geometry);
         app.MapGet("/api/maps/{mapId}/tiles", (string mapId) => Tiles(mapId, maps));
         app.MapGet("/api/maps/{mapId}/tiles/{z:int}/{x:int}/{y:int}",

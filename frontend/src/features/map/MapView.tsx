@@ -13,7 +13,6 @@ import {
   useDiscoveryReviews,
   useEggs,
   useGeometry,
-  useHealth,
   useLayerDefs,
   useChildSessionStatus,
   useMaps,
@@ -217,24 +216,17 @@ const COLLECTIBLE_CATEGORY: Record<string, string> = {
   colChallenge: '探索挑战',
 }
 
-export function MapView() {
+export function MapView({ workbenchPreview = false }: { workbenchPreview?: boolean }) {
   const mapId = useUi((s) => s.mapId)
   const preferencesReady = useUi(s => s.preferencesReady)
   const maps = useMaps()
   const tiles = useTiles(mapId)
   const geometry = useGeometry(mapId)
-  const childSession = useChildSessionStatus()
-  const health = useHealth()
+  const childSession = useChildSessionStatus(!workbenchPreview)
   const setMapId = useUi((s) => s.setMapId)
   useEffect(() => {
     if (preferencesReady && maps.isSuccess && maps.data?.length && !maps.data.some((m) => m.id === mapId)) setMapId(maps.data[0].id)
   }, [maps.data, maps.isSuccess, mapId, setMapId, preferencesReady])
-  if (maps.error && health.data?.workbench_preview)
-    return (
-      <div role="status" className="grid h-full place-items-center p-8 text-center text-sm text-muted-foreground">
-        <p>C# 桌面预览已连接。地图服务和实机巡航仍在接入。</p>
-      </div>
-    )
   if (maps.error)
     return (
       <div role="alert" className="grid h-full place-items-center p-8 text-sm">
@@ -283,7 +275,7 @@ export function MapView() {
   // 只在地图/几何变化时重建视口；底图元数据独立就绪，不能挡住几何。
   const { world_size: [width, height] } = geometry.data
   return <LeafletMap key={`${mapId}:${geometry.data.revision ?? ''}:${width}:${height}`}
-    tiles={tiles.data} tilesError={Boolean(tiles.error)} geometry={geometry.data} />
+    tiles={tiles.data} tilesError={Boolean(tiles.error)} geometry={geometry.data} workbenchPreview={workbenchPreview} />
 }
 
 // flyTo 的逐帧动画不受 zoomAnimation 控制；本地图的聚焦/适配统一走即时变换。
@@ -293,7 +285,9 @@ class WorldMap extends L.Map {
   }
 }
 
-function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesError: boolean; geometry: MapGeometry }) {
+function LeafletMap({ tiles, tilesError, geometry, workbenchPreview }: {
+  tiles?: TilesMeta; tilesError: boolean; geometry: MapGeometry; workbenchPreview: boolean
+}) {
   const el = useRef<HTMLDivElement>(null)
   const mapRef = useRef<L.Map | null>(null)
   const coverageRef = useRef<CoverageLayer | null>(null)
@@ -622,10 +616,12 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
   }, [tiles, viewportReady])
 
   const refreshCycle = useRefreshCycle()
-  const onPatrolPage = useUi((s) => s.page === 'patrol')
-  const historic = useUi((s) => s.page === 'history')
-  const editing = useUi(s => s.page === 'routes' && !s.recordingGuide)
-  const recording = useUi(s => s.page === 'routes' && s.recordingGuide)
+  const page = useUi((s) => s.page)
+  const recordingGuide = useUi((s) => s.recordingGuide)
+  const onPatrolPage = workbenchPreview || page === 'patrol'
+  const historic = !workbenchPreview && page === 'history'
+  const editing = !workbenchPreview && page === 'routes' && !recordingGuide
+  const recording = !workbenchPreview && page === 'routes' && recordingGuide
   const derivedEdit = useRecordedEdit(geometry.id)
   const deriveRequest = useRef(derivedEdit.mutateAsync)
   deriveRequest.current = derivedEdit.mutateAsync
@@ -639,7 +635,9 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
   const validation = useRouteDraft((s) => s.validation)
   const mapEditing = useRouteDraft((s) => s.mapEditing)
   const routeSaving = useRouteDraft((s) => s.saving) || derivedEdit.isPending || taskLocked
-  const layers = useUi((s) => s.layers)
+  const savedLayers = useUi((s) => s.layers)
+  const layers = useMemo(() => workbenchPreview ? { ...savedLayers, planned: true, coverage: false } : savedLayers,
+    [workbenchPreview, savedLayers])
   const persistentScan = useUi((s) => s.persistentScan)
   const persistentCoverage = useUi((s) => s.persistentCoverage)
   const initLayers = useUi((s) => s.initLayers)
@@ -661,9 +659,9 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
   const hoverRoute = useUi((s) => s.hoverRoute)
   const patrolFolderFilter = useUi((s) => s.patrolFolderFilter)
   const routeFolderFilter = useUi((s) => s.routeFolderFilter)
-  const viewer = useViewer(geometry.id, historic ? runId : null)
+  const viewer = useViewer(geometry.id, historic ? runId : null, !workbenchPreview)
   const manualObservation = useManualObservation(geometry.id)
-  const observations = useObservations(geometry.id, !historic && !editing && !recording)
+  const observations = useObservations(geometry.id, !workbenchPreview && !historic && !editing && !recording)
   const snapshot = useEngine((s) => s.snapshot)
   const active = isTaskActive(snapshot) || snapshot.phase === '正在停止…'
   const activePlan = activePatrolPlan(snapshot, geometry.id)
@@ -682,10 +680,10 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
   const trajectoryPaths = useMemo(() => trajectoryShape(trajectory), [trajectory])
   // 与航线库共用缓存：保存回执即为新版本，不等待下一轮 viewer 聚合刷新。
   const savedStore = useRoutes(geometry.id).data?.route_store
-  const schema = useConfigSchema()
-  const sightings = useSightings(geometry.id)
-  const eggs = useEggs(geometry.id)
-  const discoveryReviews = useDiscoveryReviews(geometry.id)
+  const schema = useConfigSchema(!workbenchPreview)
+  const sightings = useSightings(geometry.id, !workbenchPreview)
+  const eggs = useEggs(geometry.id, !workbenchPreview)
+  const discoveryReviews = useDiscoveryReviews(geometry.id, !workbenchPreview)
   const trackDisplay = useEngine((s) => s.trackDisplay)
   const runGeneration = useEngine((s) => s.runGeneration)
   const followPlayer = useUi((s) => s.followPlayer)
@@ -724,7 +722,7 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
     [],
   )
   const anyOfficialVisible = officialLayerKeys.some((k) => layers[k] === true) || layers.visitedEggs === true
-  const officialPoints = useOfficialPoints(geometry.id, anyOfficialVisible)
+  const officialPoints = useOfficialPoints(geometry.id, !workbenchPreview && anyOfficialVisible)
   const hiddenCollectibles = useUi((state) => state.hiddenCollectibles[geometry.id])
   const collectibleIcons = useUi((state) => state.collectibleIcons[geometry.id])
   useEffect(() => {
@@ -1098,7 +1096,8 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
           return !r.id.startsWith('qs-')
         })
       : allSaved
-    const displayedRoutes = recording ? [] : historic
+    const displayedRoutes = workbenchPreview ? allSaved.filter(route => route.id === hoverRoute)
+      : recording ? [] : historic
       ? (viewer.data?.planned_routes.map(r => ({ ...r, id: r.route_id })) ?? [])
       : editing ? (draftRoute ? [draftRoute] : [])
         : live ? (activePlan ? [{ id: activePlan.route_id, name: activePlan.name, waypoints: activePlan.waypoints }] : [])
@@ -1118,8 +1117,8 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
               ...rawPaths.slice(1),
             ]
           : rawPaths
-      const planned = historic || editing || live || selected.has(r.id)
-      const hovered = !live && r.id === hoverRoute
+      const planned = workbenchPreview || historic || editing || live || selected.has(r.id)
+      const hovered = !workbenchPreview && !live && r.id === hoverRoute
       const savedMeta = allSaved.find((sr) => sr.id === r.id)
       const isFarmRouteCov = Boolean(
         (savedMeta && savedMeta.farm_profile) || ('farm_profile' in r && (r as { farm_profile?: unknown }).farm_profile),
@@ -1771,6 +1770,7 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
     viewer.data?.estimation_errors,
     active,
     activePlan,
+    workbenchPreview,
     selected,
     quickScanOn,
     hoverRoute,

@@ -36,6 +36,15 @@ public sealed class WorkbenchTests
             Assert.Contains("javascript", module.Content.Headers.ContentType!.MediaType);
             using var missing = await http.GetAsync("/api/unmigrated.json", timeout.Token);
             Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+            Assert.Equal("application/json", missing.Content.Headers.ContentType?.MediaType);
+            var unavailable = JsonNode.Parse(await missing.Content.ReadAsStringAsync(timeout.Token));
+            Assert.False(unavailable!["ok"]!.GetValue<bool>());
+            Assert.NotEmpty(unavailable["error"]!.GetValue<string>());
+
+            using var layers = await http.GetAsync("/api/layers", timeout.Token);
+            layers.EnsureSuccessStatusCode();
+            var layerRows = JsonNode.Parse(await layers.Content.ReadAsStringAsync(timeout.Token))!["layers"]!.AsArray();
+            Assert.Contains(layerRows, row => row?["key"]?.GetValue<string>() == "planned");
 
             using var badHost = new HttpRequestMessage(HttpMethod.Get, "/assets/index-test.js");
             badHost.Headers.Host = "remote.example";

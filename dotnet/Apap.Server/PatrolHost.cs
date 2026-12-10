@@ -68,6 +68,7 @@ public static class PatrolHost
             TokenMatches(context.Request.Query["t"], expectedToken)
                 ? PatrolStateStream.SendAsync(context, runtime)
                 : Error("missing or invalid token", 401).ExecuteAsync(context));
+        app.MapFallback("/api/{**path}", () => Error("该功能尚未接入 C# 桌面预览。", 404));
 
         return app;
     }

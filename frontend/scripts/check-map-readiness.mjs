@@ -67,7 +67,7 @@ globalThis.__mapQueryProbe = {
   calls: [],
 }
 const queryStub =
-  asUrl(`export const useQuery=(options)=>options.queryKey[0]==='maps'?globalThis.__mapQueryProbe.maps:options.queryKey[0]==='config'?globalThis.__mapQueryProbe.config:options;
+  asUrl(`export const useQuery=(options)=>options.queryKey[0]==='maps'?globalThis.__mapQueryProbe.maps:options.queryKey[0]==='config'?{...globalThis.__mapQueryProbe.config,...options}:options;
 export const useIsMutating=()=>0;export const useMutation=(options)=>options;export const useQueryClient=()=>({});`)
 const apiStub = asUrl(
   `export class ApiError extends Error {};
@@ -117,7 +117,7 @@ for (const scenario of [
 ]) {
   globalThis.__mapQueryProbe.maps = scenario
   for (const [, hook] of cases) {
-    const query = hooks[hook]('felis', null)
+    const query = hook === 'useViewer' ? hooks.useViewer('felis', null) : hooks[hook]('felis')
     equal(query.enabled, false)
     throws(() => query.queryFn())
     if (['useViewer', 'useSightings', 'useEggs'].includes(hook)) equal(query.refetchInterval, false)
@@ -126,7 +126,7 @@ for (const scenario of [
 equal(globalThis.__mapQueryProbe.calls, [])
 globalThis.__mapQueryProbe.maps = { data: maps, isPending: false, error: null }
 for (const [kind, hook] of cases) {
-  const query = hooks[hook]('island', null)
+  const query = hook === 'useViewer' ? hooks.useViewer('island', null) : hooks[hook]('island')
   equal(query.enabled, true)
   equal(query.queryKey[0], kind)
   equal((await query.queryFn()).kind, kind)
@@ -149,6 +149,19 @@ for (const snapshot of [
   equal(hooks.useViewer('island', 'old-run').queryKey, ['viewer', 'island', 'old-run', 0])
   equal(hooks.useSightings('island').refetchInterval, snapshot.enabled ? 3500 : 10000)
   equal(hooks.useEggs('island').refetchInterval, snapshot.enabled ? 3500 : 10000)
+}
+for (const query of [
+  hooks.useChildSessionStatus(false),
+  hooks.useConfigSchema(false),
+  hooks.useViewer('island', null, false),
+  hooks.useSightings('island', false),
+  hooks.useEggs('island', false),
+  hooks.useObservations('island', false),
+  hooks.useDiscoveryReviews('island', false),
+  hooks.useOfficialPoints('island', false),
+]) {
+  equal(query.enabled, false)
+  if (query.refetchInterval !== undefined) equal(query.refetchInterval, false)
 }
 const blocked = hooks.useViewer('deleted-map', null)
 throws(() => blocked.queryFn())
