@@ -13,6 +13,7 @@ import {
   useDiscoveryReviews,
   useEggs,
   useGeometry,
+  useHealth,
   useLayerDefs,
   useChildSessionStatus,
   useMaps,
@@ -222,10 +223,18 @@ export function MapView() {
   const maps = useMaps()
   const tiles = useTiles(mapId)
   const geometry = useGeometry(mapId)
+  const childSession = useChildSessionStatus()
+  const health = useHealth()
   const setMapId = useUi((s) => s.setMapId)
   useEffect(() => {
     if (preferencesReady && maps.isSuccess && maps.data?.length && !maps.data.some((m) => m.id === mapId)) setMapId(maps.data[0].id)
   }, [maps.data, maps.isSuccess, mapId, setMapId, preferencesReady])
+  if (maps.error && health.data?.workbench_preview)
+    return (
+      <div role="status" className="grid h-full place-items-center p-8 text-center text-sm text-muted-foreground">
+        <p>C# 桌面预览已连接。地图服务和实机巡航仍在接入。</p>
+      </div>
+    )
   if (maps.error)
     return (
       <div role="alert" className="grid h-full place-items-center p-8 text-sm">
@@ -237,7 +246,6 @@ export function MapView() {
         </div>
       </div>
     )
-  const childSession = useChildSessionStatus()
   const childStandby = childSession.data?.mode === 'child' && !childSession.data?.worker_ready
   if (maps.data?.length === 0 && childStandby)
     return (

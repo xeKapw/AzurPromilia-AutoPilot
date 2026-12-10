@@ -1311,6 +1311,7 @@ export interface HealthStatus {
   simulate: boolean
   clients: number
   native_window?: boolean
+  workbench_preview?: boolean
   recorded_follow_focus_wait_s?: number
   recorded_follow_auto_focus?: boolean
 }

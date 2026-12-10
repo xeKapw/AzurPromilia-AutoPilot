@@ -11,6 +11,6 @@ if (string.IsNullOrWhiteSpace(token) || string.IsNullOrWhiteSpace(routesDirector
 }
 
 var port = builder.Configuration.GetValue("port", 18765);
-var app = PatrolHost.Build(builder, RouteCatalog.Load(routesDirectory), token, port);
+var app = PatrolHost.Build(builder, RouteCatalog.Load(routesDirectory), token, port, builder.Configuration["frontend-dir"]);
 await app.RunAsync();
 return 0;

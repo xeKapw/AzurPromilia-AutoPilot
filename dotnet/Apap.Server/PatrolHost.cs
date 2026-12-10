@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Apap.Patrol;
+using Microsoft.Extensions.FileProviders;
 
 namespace Apap.Server;
 
@@ -11,7 +12,8 @@ public static class PatrolHost
 {
     private const string TokenHeader = "X-Kibo-Token";
 
-    public static WebApplication Build(WebApplicationBuilder builder, RouteCatalog routes, string token, int port)
+    public static WebApplication Build(WebApplicationBuilder builder, RouteCatalog routes, string token, int port,
+        string? frontendDirectory = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(token);
         var expectedToken = SHA256.HashData(Encoding.UTF8.GetBytes(token));
@@ -47,12 +49,16 @@ public static class PatrolHost
 
             return next(context);
         });
+        if (frontendDirectory is not null)
+            ServeWorkbench(app, frontendDirectory);
         app.UseWebSockets();
 
         app.MapGet("/api/health", (PatrolRuntime runtime) =>
-            Results.Ok(new { ok = true, @readonly = false, simulate = true, clients = runtime.SubscriberCount }));
+            Results.Ok(new { ok = true, @readonly = false, simulate = true, clients = runtime.SubscriberCount,
+                workbench_preview = frontendDirectory is not null }));
         app.MapGet("/api/snapshot", (PatrolRuntime runtime) =>
             Results.Ok(new { ok = true, snapshot = PatrolApiSnapshot.From(runtime.State) }));
+        app.MapGet("/api/state", (PatrolRuntime runtime) => Results.Ok(PatrolApiSnapshot.From(runtime.State)));
         app.MapPost("/api/maps/{mapId}/patrol/selection", Select);
         app.MapPost("/api/maps/{mapId}/patrol/start", Start);
         app.MapPost("/api/engine/{action}", Command);
@@ -62,6 +68,32 @@ public static class PatrolHost
                 : Error("missing or invalid token", 401).ExecuteAsync(context));
 
         return app;
+    }
+
+    private static void ServeWorkbench(WebApplication app, string directory)
+    {
+        var root = Path.GetFullPath(directory);
+        if (!File.Exists(Path.Combine(root, "index.html")))
+            throw new FileNotFoundException("React 前端构建目录缺少 index.html。", Path.Combine(root, "index.html"));
+
+        var files = new PhysicalFileProvider(root);
+        app.Lifetime.ApplicationStopped.Register(files.Dispose);
+        app.UseWhen(context => !context.Request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase), branch =>
+        {
+            branch.UseDefaultFiles(new DefaultFilesOptions { FileProvider = files });
+            branch.UseStaticFiles(new StaticFileOptions
+            {
+                FileProvider = files,
+                OnPrepareResponse = context =>
+                {
+                    if (context.File.Name == "index.html")
+                    {
+                        context.Context.Response.Headers.CacheControl = "no-store";
+                        context.Context.Response.Headers["Referrer-Policy"] = "no-referrer";
+                    }
+                },
+            });
+        });
     }
 
     private static IResult Select(string mapId, RouteSelection body, RouteCatalog catalog, PatrolRuntime runtime)
