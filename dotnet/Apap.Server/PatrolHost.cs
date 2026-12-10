@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Apap.Maps;
 using Apap.Patrol;
 using Microsoft.Extensions.FileProviders;
 
@@ -59,6 +60,7 @@ public static class PatrolHost
         app.MapGet("/api/snapshot", (PatrolRuntime runtime) =>
             Results.Ok(new { ok = true, snapshot = PatrolApiSnapshot.From(runtime.State) }));
         app.MapGet("/api/state", (PatrolRuntime runtime) => Results.Ok(PatrolApiSnapshot.From(runtime.State)));
+        WorkbenchCatalog.MapEndpoints(app);
         app.MapPost("/api/maps/{mapId}/patrol/selection", Select);
         app.MapPost("/api/maps/{mapId}/patrol/start", Start);
         app.MapPost("/api/engine/{action}", Command);
@@ -101,8 +103,12 @@ public static class PatrolHost
         if (body.RouteIds is not [string routeId] || string.IsNullOrWhiteSpace(routeId))
             return Error("请选择一条普通航线。", 400);
 
-        return catalog.Find(mapId, routeId) is { } route
-            ? CommandResponse(runtime.Select(route)) : Error("该地图没有找到指定航线。", 400);
+        if (catalog.Find(mapId, routeId) is not { } route)
+            return Error("该地图没有找到指定航线。", 400);
+        if (MapCatalog.Official.Find(mapId) is { } map && Math.Abs(route.UnitsPerMeter - map.UnitsPerMeter) > 0.000001)
+            return Error("航线坐标比例与该地图标定不一致，请从原航线库重新转换。", 400);
+
+        return CommandResponse(runtime.Select(route));
     }
 
     private static IResult Start(string mapId, RouteSelection body, PatrolRuntime runtime)

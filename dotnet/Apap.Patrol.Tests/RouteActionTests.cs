@@ -62,9 +62,9 @@ public sealed class RouteActionTests
     public void ConvertsLegacyActionsAndReportsUnsupportedTasks()
     {
         const string catalog = """
-            {"schema_version":1,"maps":{"valley":{"routes":{
+            {"schema_version":1,"maps":{"sprout_valley":{"routes":{
               "normal":{"id":"normal","name":"旧航线","waypoints":[
-                {"id":"a","x":1,"y":2,"altitude_seconds":-1.25,"departure_ref":{"map_id":"valley","kind":"teleport","x":1,"y":2}},
+                {"id":"a","x":1,"y":2,"altitude_seconds":-1.25,"departure_ref":{"map_id":"sprout_valley","kind":"teleport","x":1,"y":2}},
                 {"id":"b","x":10,"y":4,"altitude_seconds":3.5},
                 {"id":"c","x":20,"y":4,"ground_arrival":true,"landing_seconds":1},
                 {"id":"d","x":30,"y":4,"must_reach":true}]},
@@ -86,6 +86,25 @@ public sealed class RouteActionTests
         Assert.Equal(TravelMode.Ground, route.Waypoints[2].ArrivalMode);
         Assert.Equal(RouteActionKind.Takeoff, Assert.Single(route.Waypoints[2].Actions).Kind);
         Assert.True(route.Waypoints[3].MustReach);
+        Assert.Equal(3.900952, route.UnitsPerMeter);
+        Assert.Equal(12, route.Waypoints[0].ArrivalRadiusMeters);
+        Assert.Equal(26, route.Waypoints[3].ArrivalRadiusMeters * route.UnitsPerMeter, precision: 9);
         Assert.Equal(["shiny", "sprint"], result.Skipped.Select(item => item.RouteId));
+    }
+
+    [Fact]
+    public void UsesFelisCalibrationAndRejectsUnknownMapEntries()
+    {
+        const string catalog = """
+            {"schema_version":1,"maps":{
+              "felis":{"routes":{"known":{"id":"known","waypoints":[{"id":"a","x":1,"y":2}]}}},
+              "unknown":{"routes":{"other":{"id":"other","waypoints":[{"id":"a","x":1,"y":2}]}}}
+            }}
+            """;
+        var result = FactoryRouteMigration.Convert(catalog);
+        Assert.Equal(3.2768, Assert.Single(result.Routes).UnitsPerMeter);
+        var skipped = Assert.Single(result.Skipped);
+        Assert.Equal("unknown", skipped.MapId);
+        Assert.Contains("标定", skipped.Reason);
     }
 }

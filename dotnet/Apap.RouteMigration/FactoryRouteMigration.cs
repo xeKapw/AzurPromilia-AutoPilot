@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Apap.Maps;
 using Apap.Patrol;
 
 namespace Apap.RouteMigration;
@@ -10,7 +11,6 @@ public sealed record MigrationResult(IReadOnlyList<RoutePlan> Routes, IReadOnlyL
 /// <summary>One-time conversion of the release baseline. The engine never loads this format.</summary>
 public static class FactoryRouteMigration
 {
-    private const double UnitsPerMeter = 3.2768;
     private static readonly JsonSerializerOptions Options = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
@@ -33,11 +33,14 @@ public static class FactoryRouteMigration
             if (map?.Routes is null)
                 throw new JsonException($"Map '{mapId}' must contain a route collection.");
 
+            var calibration = MapCatalog.Official.Find(mapId);
             foreach (var (routeId, document) in map.Routes)
             {
                 try
                 {
-                    routes.Add(ConvertRoute(mapId, routeId, document));
+                    if (calibration is null)
+                        throw new JsonException($"地图 '{mapId}' 缺少官方比例标定。");
+                    routes.Add(ConvertRoute(calibration, routeId, document));
                 }
                 catch (Exception error) when (error is ArgumentException or JsonException)
                 {
@@ -49,8 +52,10 @@ public static class FactoryRouteMigration
         return new MigrationResult(routes.AsReadOnly(), skipped.AsReadOnly());
     }
 
-    private static RoutePlan ConvertRoute(string mapId, string routeId, JsonElement document)
+    private static RoutePlan ConvertRoute(MapCalibration calibration, string routeId, JsonElement document)
     {
+        var mapId = calibration.Id;
+        var unitsPerMeter = calibration.UnitsPerMeter;
         var route = document.Deserialize<LegacyRoute>(Options)
             ?? throw new JsonException("Expected a route object.");
         if (route.FarmProfile is not null)
@@ -84,7 +89,7 @@ public static class FactoryRouteMigration
             var point = points[i];
             var next = i + 1 < points.Length ? points[i + 1] : null;
             var actions = route.ActionsVersion == 1 ? ExplicitActions(point) : ProjectLegacyActions(point, next, i, ref airborne);
-            waypoints.Add(new Waypoint(point.Id, point.X, point.Y, point.MustReach ? 26 / UnitsPerMeter : 12)
+            waypoints.Add(new Waypoint(point.Id, point.X, point.Y, point.MustReach ? 26 / unitsPerMeter : 12)
             {
                 Name = point.Name,
                 MustReach = point.MustReach,
@@ -93,7 +98,7 @@ public static class FactoryRouteMigration
             });
         }
 
-        return new RoutePlan(routeId, mapId, UnitsPerMeter, waypoints, route.Name,
+        return new RoutePlan(routeId, mapId, unitsPerMeter, waypoints, route.Name,
             departure is null ? null : new DepartureReference(departure.Kind, departure.X, departure.Y));
     }
 

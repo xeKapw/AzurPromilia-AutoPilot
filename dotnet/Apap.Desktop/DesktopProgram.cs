@@ -20,7 +20,8 @@ internal static class DesktopProgram
             var frontend = Directory.Exists(bundled) ? bundled : "frontend/dist";
             if (args.Length > 0)
                 frontend = args[0];
-            var catalog = args.Length == 2 ? RouteCatalog.Load(args[1]) : new RouteCatalog([]);
+            var routes = Path.Combine(AppContext.BaseDirectory, "routes");
+            var catalog = args.Length == 2 ? RouteCatalog.Load(args[1]) : LoadBundledRoutes(routes);
             return RunWorkbench(frontend, catalog);
         }
         catch (Exception error)
@@ -29,6 +30,9 @@ internal static class DesktopProgram
             return 1;
         }
     }
+
+    private static RouteCatalog LoadBundledRoutes(string directory) =>
+        Directory.Exists(directory) ? RouteCatalog.Load(directory) : new RouteCatalog([]);
 
     private static int RunWorkbench(string frontend, RouteCatalog catalog)
     {

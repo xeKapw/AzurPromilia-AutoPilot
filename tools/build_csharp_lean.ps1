@@ -9,6 +9,8 @@ $out = Join-Path $repo 'out'
 $destination = Join-Path $out $Name
 $zip = "$destination.zip"
 $launcherOutput = Join-Path $out '.build-csharp-lean/launcher/publish'
+# Keep the converter report with the build intermediates, outside the distribution directory.
+$routeOutput = Join-Path $out ('.build-csharp-lean/catalog-' + [guid]::NewGuid().ToString('N'))
 
 if ((Test-Path -LiteralPath $destination) -or (Test-Path -LiteralPath $zip)) {
     throw "输出已存在：$destination。请用 -Name 为本次构建指定新目录。"
@@ -25,6 +27,9 @@ try {
     dotnet build dotnet/Apap.Launcher -c Release --artifacts-path out/.build-csharp-lean/launcher/obj --output $launcherOutput
     if ($LASTEXITCODE -ne 0) { throw '运行时启动器构建失败。' }
 
+    dotnet run --project dotnet/Apap.RouteMigration -c Release -- special_kibo_outputs/patrol_routes_baseline.json $routeOutput
+    if ($LASTEXITCODE -ne 0) { throw '内置普通航线转换失败。' }
+
     dotnet publish dotnet/Apap.Desktop -c Release -r win-x64 --self-contained false --artifacts-path out/.build-csharp-lean/desktop --output $destination
     if ($LASTEXITCODE -ne 0) { throw 'C# 桌面精简版发布失败。' }
 
@@ -33,6 +38,7 @@ try {
     if (Test-Path -LiteralPath $launcherConfig) {
         Copy-Item -LiteralPath $launcherConfig -Destination $destination
     }
+    Copy-Item -LiteralPath (Join-Path $routeOutput 'routes') -Destination $destination -Recurse
     Compress-Archive -LiteralPath $destination -DestinationPath $zip
     Write-Output "精简包：$zip"
 }

@@ -5,6 +5,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../Apap.Maps/Apap.Maps.csproj" />
     <ProjectReference Include="../Apap.Patrol/Apap.Patrol.csproj" />
   </ItemGroup>
 </Project>

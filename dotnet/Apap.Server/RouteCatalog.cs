@@ -18,6 +18,10 @@ public sealed class RouteCatalog
 
     public RoutePlan? Find(string mapId, string routeId) => _routes.GetValueOrDefault((mapId, routeId));
 
+    public IEnumerable<RoutePlan> List(string mapId) => _routes.Values
+        .Where(route => string.Equals(route.MapId, mapId, StringComparison.Ordinal))
+        .OrderBy(route => route.Id, StringComparer.Ordinal);
+
     public static RouteCatalog Load(string directory) => new(Directory.EnumerateFiles(directory, "*.json").Select(Read));
 
     private static RoutePlan Read(string path)
