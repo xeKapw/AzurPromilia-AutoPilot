@@ -1,5 +1,6 @@
 import type {
   HealthStatus,
+  LocalizationProbeStatus,
   ChildSessionConfig,
   ChildSessionStatus,
   SpecialKiboAlarmSettings,
@@ -103,6 +104,10 @@ const get = <T>(path: string) => request<T>(path)
 const post = <T>(path: string, body?: unknown) => request<T>(path, { method: 'POST', body: JSON.stringify(body ?? {}) })
 
 export const api = {
+  localizationProbe: (signal?: AbortSignal) => request<LocalizationProbeStatus>('/api/localization-probe/status', { signal }),
+  startLocalizationProbe: (mapId: string, routeId: string, cameraUp: boolean) =>
+    post<LocalizationProbeStatus>(`/api/maps/${encodeURIComponent(mapId)}/localization-probe/start`, { route_id: routeId, camera_up: cameraUp }),
+  stopLocalizationProbe: () => post<LocalizationProbeStatus>('/api/localization-probe/stop'),
   childSessionStatus: () => get<ChildSessionStatus>('/api/child-session/status'),
   childSessionSetMode: (body: Pick<ChildSessionConfig, 'mode'>) => post<ChildSessionStatus>('/api/child-session/mode', body),
   childSessionSaveConfig: (body: Partial<ChildSessionConfig>) => post<ChildSessionStatus>('/api/child-session/config', body),

@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Apap.Input/Apap.Input.csproj" />
+    <ProjectReference Include="../Apap.Navigation/Apap.Navigation.csproj" />
+    <ProjectReference Include="../Apap.Patrol/Apap.Patrol.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,35 @@
+<Solution>
+  <Folder Name="/Runtime/">
+    <Project Path="Apap.Altitude/Apap.Altitude.csproj" />
+    <Project Path="Apap.Capture/Apap.Capture.csproj" />
+    <Project Path="Apap.Flight/Apap.Flight.csproj" />
+    <Project Path="Apap.Input/Apap.Input.csproj" />
+    <Project Path="Apap.Localization/Apap.Localization.csproj" />
+    <Project Path="Apap.Navigation/Apap.Navigation.csproj" />
+    <Project Path="Apap.Patrol/Apap.Patrol.csproj" />
+  </Folder>
+  <Folder Name="/Workbench/">
+    <Project Path="Apap.Desktop/Apap.Desktop.csproj" />
+    <Project Path="Apap.Launcher/Apap.Launcher.csproj" />
+    <Project Path="Apap.MapImaging.Windows/Apap.MapImaging.Windows.csproj" />
+    <Project Path="Apap.Maps/Apap.Maps.csproj" />
+    <Project Path="Apap.Server/Apap.Server.csproj" />
+  </Folder>
+  <Folder Name="/Tools/">
+    <Project Path="Apap.Capture.Probe/Apap.Capture.Probe.csproj" />
+    <Project Path="Apap.Localization.Probe/Apap.Localization.Probe.csproj" />
+    <Project Path="Apap.RouteMigration/Apap.RouteMigration.csproj" />
+  </Folder>
+  <Folder Name="/Tests/">
+    <Project Path="Apap.Altitude.Tests/Apap.Altitude.Tests.csproj" />
+    <Project Path="Apap.Capture.Tests/Apap.Capture.Tests.csproj" />
+    <Project Path="Apap.Flight.Tests/Apap.Flight.Tests.csproj" />
+    <Project Path="Apap.Input.Tests/Apap.Input.Tests.csproj" />
+    <Project Path="Apap.Launcher.Tests/Apap.Launcher.Tests.csproj" />
+    <Project Path="Apap.Localization.Tests/Apap.Localization.Tests.csproj" />
+    <Project Path="Apap.MapImaging.Windows.Tests/Apap.MapImaging.Windows.Tests.csproj" />
+    <Project Path="Apap.Navigation.Tests/Apap.Navigation.Tests.csproj" />
+    <Project Path="Apap.Patrol.Tests/Apap.Patrol.Tests.csproj" />
+    <Project Path="Apap.Server.Tests/Apap.Server.Tests.csproj" />
+  </Folder>
+</Solution>

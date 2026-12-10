@@ -18,6 +18,31 @@ const throws = (fn) => {
   checks++
 }
 const maps = [{ id: 'island', name: '合成地图', revision: 'rev-a' }]
+
+const overlay = await readFile(new URL('../src/features/map/MapOverlay.tsx', import.meta.url), 'utf8')
+const ast = ts.createSourceFile('MapOverlay.tsx', overlay, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+const mapSwitcher = ast.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === 'MapSwitcher')
+const selectDeclaration = mapSwitcher?.body?.statements.find((node) =>
+  ts.isVariableStatement(node) && node.declarationList.declarations.some((item) => item.name.getText(ast) === 'select'))
+assert.ok(selectDeclaration, '地图切换处理函数应可验证')
+const switchProbe = ts.transpileModule(`${selectDeclaration.getText(ast)}\nexport { select }`, {
+  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+}).outputText
+const { select: selectMap } = await import(asUrl(`
+  const calls = globalThis.__mapSwitchCalls = [];
+  const active = false, health = {data: {workbench_preview: true}};
+  const useEngine = {getState: () => ({snapshot: {}})};
+  const ui = {mapId: 'sprout_valley', setMapId: async id => {ui.mapId = id; calls.push(['switch', id]);}};
+  const useUi = {getState: () => ui, setState: patch => calls.push(['state', patch])};
+  const maps = {data: [{id: 'felis', name: '弗利斯城邦'}]};
+  const confirmAllRouteLeave = async () => true;
+  const write = {mutateAsync: async body => calls.push(['config', body])};
+  const preferences = {mutateAsync: async body => calls.push(['preferences', body])};
+  ${switchProbe}
+`))
+await selectMap('felis')
+equal(globalThis.__mapSwitchCalls, [['switch', 'felis'], ['state', { mapTouched: true }]])
+
 equal(mapReadiness('felis', undefined, true, null).status, 'loading')
 equal(mapReadiness('felis', [], false, null).status, 'empty')
 equal(mapReadiness('felis', maps, false, null).status, 'unavailable')
@@ -42,19 +67,27 @@ globalThis.__mapQueryProbe = {
   calls: [],
 }
 const queryStub =
-  asUrl(`export const useQuery=(options)=>options.queryKey[0]==='maps'?globalThis.__mapQueryProbe.maps:options.queryKey[0]==='config'?globalThis.__mapQueryProbe.config:options;
+  asUrl(`export const useQuery=(options)=>options.queryKey[0]==='maps'?globalThis.__mapQueryProbe.maps:options.queryKey[0]==='config'?{...globalThis.__mapQueryProbe.config,...options}:options;
 export const useIsMutating=()=>0;export const useMutation=(options)=>options;export const useQueryClient=()=>({});`)
 const apiStub = asUrl(
-  `export const api=new Proxy({}, {get:(_,key)=>(...args)=>{globalThis.__mapQueryProbe.calls.push([key,...args]);if(globalThis.__mapQueryProbe.fail===key)return Promise.reject(new Error('合成后端读取失败'));return Promise.resolve({kind:key,args})}})`,
+  `export class ApiError extends Error {};
+   export const api=new Proxy({}, {get:(_,key)=>(...args)=>{globalThis.__mapQueryProbe.calls.push([key,...args]);if(globalThis.__mapQueryProbe.fail===key)return Promise.reject(new Error('合成后端读取失败'));return Promise.resolve({kind:key,args})}})`,
 )
 const engineStub = asUrl(`export const useEngine=(select)=>select({snapshot:globalThis.__mapQueryProbe.snapshot})`)
 const uiStub = asUrl(
-  `export const useUi=()=>({});useUi.getState=()=>({mapId:'island'});export const useRouteDraft=()=>({});useRouteDraft.getState=()=>({})`,
+  `export const useUi=(select)=>select?select({}):({});useUi.getState=()=>({mapId:'island'});export const useRouteDraft=()=>({});useRouteDraft.getState=()=>({})`,
 )
 let program = await compile('queries')
 for (const [name, url] of [
   ['@tanstack/react-query', queryStub],
+  ['react', asUrl('export const useEffect=()=>{},useRef=current=>({current}),useState=value=>[value,()=>{}]')],
+  ['zustand', asUrl('export const create=()=>{}')],
   ['./api', apiStub],
+  ['./dialogs', asUrl('export const confirmAction=async()=>false')],
+  ['./manual-observation', asUrl(await compile('manual-observation'))],
+  ['./observations', asUrl(await compile('observations'))],
+  ['./recording', asUrl(await compile('recording'))],
+  ['./useRefreshCycle', asUrl('export const useRefreshCycle=()=>0')],
   ['./map-readiness', readinessUrl],
   ['./patrol-state', asUrl(await compile('patrol-state'))],
   ['./live-state', asUrl(await compile('live-state'))],
@@ -84,7 +117,7 @@ for (const scenario of [
 ]) {
   globalThis.__mapQueryProbe.maps = scenario
   for (const [, hook] of cases) {
-    const query = hooks[hook]('felis', null)
+    const query = hook === 'useViewer' ? hooks.useViewer('felis', null) : hooks[hook]('felis')
     equal(query.enabled, false)
     throws(() => query.queryFn())
     if (['useViewer', 'useSightings', 'useEggs'].includes(hook)) equal(query.refetchInterval, false)
@@ -93,13 +126,18 @@ for (const scenario of [
 equal(globalThis.__mapQueryProbe.calls, [])
 globalThis.__mapQueryProbe.maps = { data: maps, isPending: false, error: null }
 for (const [kind, hook] of cases) {
-  const query = hooks[hook]('island', null)
+  const query = hook === 'useViewer' ? hooks.useViewer('island', null) : hooks[hook]('island')
   equal(query.enabled, true)
   equal(query.queryKey[0], kind)
   equal((await query.queryFn()).kind, kind)
 }
 equal(hooks.useGeometry('island').queryKey, ['geometry', 'island', 'rev-a'])
 equal(hooks.useTiles('island').queryKey, ['tiles', 'island', 'rev-a'])
+const tileInterval = (data) => hooks.useTiles('island').refetchInterval({ state: { data } })
+equal(tileInterval({ state: 'ready' }), false)
+equal(tileInterval({ state: 'preparing', refresh_interval_ms: 3000 }), 500)
+equal(tileInterval({ state: 'ready', refresh_interval_ms: 3000 }), 3000)
+equal(tileInterval({ state: 'unavailable', refresh_interval_ms: 3000 }), 3000)
 for (const snapshot of [
   { enabled: false, running: false, paused: false },
   { enabled: true, running: true, paused: false },
@@ -108,10 +146,23 @@ for (const snapshot of [
   globalThis.__mapQueryProbe.snapshot = snapshot
   equal(hooks.useViewer('island', null).refetchInterval, snapshot.enabled ? 1000 : false)
   equal(hooks.useViewer('island', 'old-run').refetchInterval, false)
-  equal(hooks.useViewer('island', 'old-run').queryKey, ['viewer', 'island', 'old-run'])
+  equal(hooks.useViewer('island', 'old-run').queryKey, ['viewer', 'island', 'old-run', 0])
+  equal(hooks.useSightings('island').refetchInterval, snapshot.enabled ? 3500 : 10000)
+  equal(hooks.useEggs('island').refetchInterval, snapshot.enabled ? 3500 : 10000)
 }
-equal(hooks.useSightings('island').refetchInterval, 10000)
-equal(hooks.useEggs('island').refetchInterval, 10000)
+for (const query of [
+  hooks.useChildSessionStatus(false),
+  hooks.useConfigSchema(false),
+  hooks.useViewer('island', null, false),
+  hooks.useSightings('island', false),
+  hooks.useEggs('island', false),
+  hooks.useObservations('island', false),
+  hooks.useDiscoveryReviews('island', false),
+  hooks.useOfficialPoints('island', false),
+]) {
+  equal(query.enabled, false)
+  if (query.refetchInterval !== undefined) equal(query.refetchInterval, false)
+}
 const blocked = hooks.useViewer('deleted-map', null)
 throws(() => blocked.queryFn())
 equal(

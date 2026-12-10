@@ -92,9 +92,16 @@ namespace ApapNativeDesktop
             }
 
             ApplicationConfiguration.Initialize();
-            using var form = new MainForm(url, storage, title, iconPath, parentPid, debug);
-            Application.Run(form);
+            RunWindow(url, storage, title, iconPath, parentPid, debug);
             return 0;
+        }
+
+        internal static int RunWindow(string url, string storage, string title, string iconPath = "",
+            int parentPid = 0, bool debug = false, bool systemFrame = false)
+        {
+            using var form = new MainForm(url, storage, title, iconPath, parentPid, debug, systemFrame);
+            Application.Run(form);
+            return form.InitializationFailed ? 1 : 0;
         }
 
         private sealed class MainForm : Form
@@ -103,8 +110,10 @@ namespace ApapNativeDesktop
             private readonly string _storage;
             private readonly int _parentPid;
             private readonly bool _debug;
+            private readonly bool _systemFrame;
             private readonly WebView2 _webView;
-            private readonly HttpClient _http = new() { Timeout = TimeSpan.FromMilliseconds(900) };
+            private readonly HttpClient _http;
+            public bool InitializationFailed { get; private set; }
             private bool _confirmedClose;
             private bool _hwndAnnounced;
             private bool _revealed;
@@ -151,15 +160,18 @@ namespace ApapNativeDesktop
                 }
             }
 
-            public MainForm(string url, string storage, string title, string iconPath, int parentPid, bool debug)
+            public MainForm(string url, string storage, string title, string iconPath, int parentPid, bool debug, bool systemFrame)
             {
                 _url = url;
                 _storage = storage;
                 _parentPid = parentPid;
                 _debug = debug;
+                _systemFrame = systemFrame;
+                _http = new HttpClient(new SocketsHttpHandler { UseProxy = !systemFrame }) { Timeout = TimeSpan.FromMilliseconds(900) };
+                Disposed += (_, _) => _http.Dispose();
 
                 Text = title;
-                FormBorderStyle = FormBorderStyle.None;
+                FormBorderStyle = _systemFrame ? FormBorderStyle.Sizable : FormBorderStyle.None;
                 Width = 1440;
                 Height = 900;
                 MinimumSize = new Size(1100, 700);
@@ -182,6 +194,9 @@ namespace ApapNativeDesktop
 
                 HandleCreated += (_, _) =>
                 {
+                    if (_systemFrame)
+                        return;
+
                     try
                     {
                         // 使用 DWM 合成层隐身（DWMWA_CLOAK）代替 Opacity=0，避免 WS_EX_LAYERED 切换导致首帧偏移与经典边框残留
@@ -215,7 +230,8 @@ namespace ApapNativeDesktop
                 Layout += (_, _) => SyncWebViewBounds();
                 Shown += async (_, _) => await InitWebViewAsync();
                 FormClosing += OnFormClosing;
-                StartCommandLoop();
+                if (!_systemFrame)
+                    StartCommandLoop();
                 if (_parentPid > 0)
                     StartParentWatcher(_parentPid);
             }
@@ -256,6 +272,12 @@ namespace ApapNativeDesktop
 
             protected override void WndProc(ref Message m)
             {
+                if (_systemFrame)
+                {
+                    base.WndProc(ref m);
+                    return;
+                }
+
                 if (m.Msg == WM_GETMINMAXINFO)
                 {
                     IntPtr monitor = MonitorFromWindow(Handle, MONITOR_DEFAULTTONEAREST);
@@ -395,6 +417,14 @@ namespace ApapNativeDesktop
                     settings.IsStatusBarEnabled = false;
                     settings.IsZoomControlEnabled = false;
 
+                    if (_systemFrame)
+                    {
+                        var origin = new Uri(_url).GetLeftPart(UriPartial.Authority);
+                        _webView.CoreWebView2.NavigationStarting += (_, e) =>
+                            e.Cancel = !Uri.TryCreate(e.Uri, UriKind.Absolute, out var target)
+                                || !string.Equals(target.GetLeftPart(UriPartial.Authority), origin, StringComparison.OrdinalIgnoreCase);
+                    }
+
                     _webView.CoreWebView2.NewWindowRequested += (_, e) =>
                     {
                         if (!string.IsNullOrWhiteSpace(e.Uri) &&
@@ -426,6 +456,7 @@ namespace ApapNativeDesktop
                 }
                 catch (Exception ex)
                 {
+                    InitializationFailed = true;
                     RevealOnce();
                     MessageBox.Show(
                         $"WebView2 初始化失败：{ex.Message}\n请确认已安装 Microsoft Edge WebView2 Runtime。",

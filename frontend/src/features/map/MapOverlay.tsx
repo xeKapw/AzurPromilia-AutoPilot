@@ -273,7 +273,13 @@ function MapSwitcher() {
   const select = async (mid: string) => {
     if (active || useEngine.getState().snapshot.recording_active) return
     const map = maps.data?.find(item => item.id === mid)
-    if (!map || !(await confirmAllRouteLeave(false))) return
+    if (!map) return
+    if (health.data?.workbench_preview) {
+      await useUi.getState().setMapId(mid)
+      if (useUi.getState().mapId === mid) useUi.setState({ mapTouched: true })
+      return
+    }
+    if (!(await confirmAllRouteLeave(false))) return
     useUi.setState({ mapTouched: true })
     try {
       await write.mutateAsync({ key: '地图', value: map.name })
@@ -328,10 +334,13 @@ function MapSwitcher() {
 function ReadonlyBadge() {
   const health = useHealth()
   if (!health.data || (!health.data.readonly && !health.data.simulate)) return null
+  const preview = health.data.workbench_preview
   return (
     <Tip
       content={
-        health.data.simulate
+        preview
+          ? '可切换地图并查看航线，航线文件为只读。'
+          : health.data.simulate
           ? health.data.readonly
             ? '替身引擎不发送游戏输入；任务配置只在本次会话生效，航线写入被禁用。'
             : '替身引擎不发送游戏输入；当前允许写入所配置的数据目录。'
@@ -339,7 +348,7 @@ function ReadonlyBadge() {
       }
     >
       <Badge tone="warning" className="h-8 border border-warning/25 bg-card/90 px-3 backdrop-blur-md">
-        {health.data.simulate ? (health.data.readonly ? '演示模式 · 不写盘' : '替身演示 · 可写') : '只读会话'}
+        {preview ? 'C# 预览 · 只读航线' : health.data.simulate ? (health.data.readonly ? '演示模式 · 不写盘' : '替身演示 · 可写') : '只读会话'}
       </Badge>
     </Tip>
   )

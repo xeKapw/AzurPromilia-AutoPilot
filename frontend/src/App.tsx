@@ -14,10 +14,12 @@ import { pill } from '@/features/map/overlay-style'
 import { PatrolPanel } from '@/features/patrol/PatrolPanel'
 import { RoutesPanel } from '@/features/routes/RoutesPanel'
 import { useAppearanceSync, useUiPreferencesSync } from '@/lib/useAppearance'
+import { useHealth } from '@/lib/queries'
 import { useEngineStream } from '@/lib/useEngineStream'
 import { useDesktopCloseGuard } from '@/lib/useDesktopCloseGuard'
 import { cn } from '@/lib/utils'
 import { MAP_PAGES, type Page, useUi } from '@/stores/ui'
+import { CSharpWorkbench } from '@/features/routes/CSharpWorkbench'
 
 /* 布局（DESIGN.md §3）：导航轨 72px | 常驻地图（flex-1）| 任务面板 400px。
  * 设置页整页覆盖在地图之上；地图只隐藏不卸载，返回时不必重建 Leaflet、重拉瓦片。 */
@@ -67,6 +69,23 @@ function TaskPanel({ page }: { page: Page }) {
 }
 
 export default function App() {
+  const health = useHealth()
+  if (health.isPending)
+    return <div role="status" className="grid h-full place-items-center text-sm text-muted-foreground">正在连接本机服务…</div>
+
+  if (health.data?.workbench_preview)
+    return (
+      <CSharpWorkbench localizationProbe={health.data.localization_probe}>
+        <Suspense fallback={<div className="grid h-full place-items-center text-sm text-muted-foreground">加载地图…</div>}>
+          <MapView workbenchPreview />
+        </Suspense>
+      </CSharpWorkbench>
+    )
+
+  return <PatrolWorkbench />
+}
+
+function PatrolWorkbench() {
   useEngineStream()
   useDesktopCloseGuard()
   useAppearanceSync()

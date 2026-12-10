@@ -303,11 +303,12 @@ const childSessionKey = ['child-session'] as const
 const childSessionMutationKey = ['child-session-action'] as const
 const childSessionRuntimeKeys = [['health'], ['gates'], ['config-schema'], ['config'], ['maps']]
 
-export function useChildSessionStatus() {
+export function useChildSessionStatus(enabled = true) {
   return useQuery({
     queryKey: childSessionKey,
     queryFn: api.childSessionStatus,
-    refetchInterval: 3_000,
+    enabled,
+    refetchInterval: enabled ? 3_000 : false,
     retry: false,
   })
 }
@@ -368,8 +369,8 @@ export function useTiles(mid: string) {
     queryKey: ['tiles', mid, revision],
     queryFn: () => readReadyMap(context, () => api.tiles(mid, revision)),
     staleTime: Infinity,
-    // 几何revision不随后台显示层变化；准备时独立轮询，完成后停止。
-    refetchInterval: (query) => query.state.data?.state === 'preparing' ? 500 : false,
+    // 准备时快速查询；C# 本地文件预览还会低频检查已就绪或缺失的来源。
+    refetchInterval: (query) => query.state.data?.state === 'preparing' ? 500 : (query.state.data?.refresh_interval_ms ?? false),
     enabled: context.ready,
   })
 }
@@ -473,7 +474,7 @@ export function useObservations(mid: string, enabled = true) {
   })
 }
 
-export function useViewer(mid: string, run: string | null) {
+export function useViewer(mid: string, run: string | null, enabled = true) {
   const active = useEngine((state) => isTaskActive(state.snapshot))
   const persistentScan = useUi((s) => s.persistentScan)
   const refreshCycle = useRefreshCycle()
@@ -483,9 +484,9 @@ export function useViewer(mid: string, run: string | null) {
   return useQuery({
     queryKey: ['viewer', mid, run, refreshCycle],
     queryFn: () => readReadyMap(context, () => api.viewer(mid, run)),
-    enabled: context.ready,
+    enabled: enabled && context.ready,
     staleTime: 10_000,
-    refetchInterval: context.ready ? effectiveInterval : false,
+    refetchInterval: enabled && context.ready ? effectiveInterval : false,
   })
 }
 
@@ -551,7 +552,7 @@ export async function refreshConfigSchema(qc: QueryClient) {
 }
 
 /** 元数据在后端后台加载（约 2-4s），未就绪时轮询。 */
-export function useConfigSchema() {
+export function useConfigSchema(enabled = true) {
   const queue = configQueue(useQueryClient())
   return useQuery({
     queryKey: ['config'],
@@ -560,7 +561,8 @@ export function useConfigSchema() {
       signal.throwIfAborted()
       return queue.receive(schema)
     },
-    refetchInterval: (q) => (q.state.data?.ready ? false : 1_000),
+    enabled,
+    refetchInterval: enabled ? (q) => (q.state.data?.ready ? false : 1_000) : false,
   })
 }
 
@@ -765,7 +767,7 @@ export function useRecordedFollow() {
   })
 }
 
-export function useSightings(mid: string) {
+export function useSightings(mid: string, enabled = true) {
   const context = useMapReadiness(mid)
   const active = useEngine((state) => isTaskActive(state.snapshot))
   const persistentScan = useUi((s) => s.persistentScan)
@@ -773,19 +775,19 @@ export function useSightings(mid: string) {
   return useQuery({
     queryKey: ['sightings', mid, refreshCycle],
     queryFn: () => readReadyMap(context, () => api.sightings(mid)),
-    enabled: context.ready,
-    refetchInterval: context.ready ? (active ? 3_500 : persistentScan ? 4_000 : 10_000) : false,
+    enabled: enabled && context.ready,
+    refetchInterval: enabled && context.ready ? (active ? 3_500 : persistentScan ? 4_000 : 10_000) : false,
   })
 }
-export function useEggs(mid: string) {
+export function useEggs(mid: string, enabled = true) {
   const context = useMapReadiness(mid)
   const active = useEngine((state) => isTaskActive(state.snapshot))
   const persistentScan = useUi((s) => s.persistentScan)
   return useQuery({
     queryKey: ['eggs', mid],
     queryFn: () => readReadyMap(context, () => api.eggs(mid)),
-    enabled: context.ready,
-    refetchInterval: context.ready ? (active ? 3_500 : persistentScan ? 4_000 : 10_000) : false,
+    enabled: enabled && context.ready,
+    refetchInterval: enabled && context.ready ? (active ? 3_500 : persistentScan ? 4_000 : 10_000) : false,
   })
 }
 export function useTrialDiscoveries(mid: string, expanded: boolean) {
@@ -894,12 +896,12 @@ export function useDismiss(mid: string) {
   })
 }
 
-export function useDiscoveryReviews(mid: string) {
+export function useDiscoveryReviews(mid: string, enabled = true) {
   const context = useMapReadiness(mid)
   return useQuery({
     queryKey: ['discovery-reviews', mid],
     queryFn: () => readReadyMap(context, () => api.discoveryReviews(mid)),
-    enabled: context.ready,
+    enabled: enabled && context.ready,
   })
 }
 
