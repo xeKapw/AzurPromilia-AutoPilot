@@ -9,17 +9,27 @@ import time
 from urllib.parse import urlsplit
 
 
-def hit_rectangles(values, width, height):
-    """Convert normalized DOM rectangles into physical client pixels."""
+def hit_regions(values, width, height):
+    """Convert normalized DOM shapes into physical client pixels."""
     for row in values:
-        if not isinstance(row, list) or len(row) != 4 or not all(
-                type(n) in (int, float) and math.isfinite(n) for n in row):
+        if not isinstance(row, list) or len(row) not in (4, 5) or not all(
+                type(n) in (int, float) and math.isfinite(n) for n in row[:4]):
             continue
-        x1, y1, x2, y2 = (max(0., min(1., n)) for n in row)
+        x1, y1, x2, y2 = (max(0., min(1., n)) for n in row[:4])
         left, top = math.floor(x1*width), math.floor(y1*height)
         right, bottom = math.ceil(x2*width), math.ceil(y2*height)
         if right > left and bottom > top:
-            yield left, top, right-left, bottom-top
+            w, h = right-left, bottom-top
+            shape = row[4] if len(row) == 5 else 0
+            if shape != 'diamond':
+                shape = min(w//2, h//2, round(shape*width)) if (
+                    type(shape) in (int, float) and 0 <= shape <= 1) else 0
+            yield left, top, w, h, shape
+
+
+def reset_region_for(previous, current):
+    """Keep the last DOM region during projection-only updates."""
+    return (previous and previous[:3]) != (current and current[:3])
 
 
 def run_window(host):
@@ -49,6 +59,7 @@ def _run_forms(host):
     from System import Uri
     from System.Diagnostics import Process
     from System.Drawing import Point, Rectangle, Region
+    from System.Drawing.Drawing2D import GraphicsPath
     from System.Windows.Forms import Application, DockStyle, Form, FormBorderStyle, FormStartPosition, Timer
     from Microsoft.Web.WebView2.WinForms import CoreWebView2CreationProperties, WebView2
 
@@ -76,6 +87,7 @@ def _run_forms(host):
     region = Region()
     region.MakeEmpty()
     form.Region = region
+    last_rects = ()
     bounds = None
     last = None
     generation = 0
@@ -87,14 +99,35 @@ def _run_forms(host):
         return (parts.scheme, parts.netloc, parts.path) == (origin.scheme, origin.netloc, origin.path)
 
     def set_region(rects):
-        nonlocal region
+        nonlocal region, last_rects
+        rects = tuple(rects)
+        if rects == last_rects:
+            return
         new = Region()
         new.MakeEmpty()
-        for rect in rects:
-            new.Union(Rectangle(*rect))
+        for x, y, w, h, shape in rects:
+            if not shape:
+                new.Union(Rectangle(x, y, w, h))
+                continue
+            path = GraphicsPath()
+            try:
+                if shape == 'diamond':
+                    path.AddLines([Point(x + w//2, y), Point(x + w, y + h//2),
+                                   Point(x + w//2, y + h), Point(x, y + h//2)])
+                else:
+                    diameter = shape * 2
+                    path.AddArc(x, y, diameter, diameter, 180, 90)
+                    path.AddArc(x + w - diameter, y, diameter, diameter, 270, 90)
+                    path.AddArc(x + w - diameter, y + h - diameter, diameter, diameter, 0, 90)
+                    path.AddArc(x, y + h - diameter, diameter, diameter, 90, 90)
+                path.CloseFigure()
+                new.Union(path)
+            finally:
+                path.Dispose()
         form.Region = new
         region.Dispose()
         region = new
+        last_rects = rects
 
     def message(_, event):
         nonlocal ready
@@ -106,7 +139,7 @@ def _run_forms(host):
         elif isinstance(data, dict) and data.get('generation') == generation and last and bounds:
             values = data.get('regions')
             if isinstance(values, list):
-                set_region(hit_rectangles(values, bounds[2], bounds[3]))
+                set_region(hit_regions(values, bounds[2], bounds[3]))
 
     def initialized(_, event):
         if not event.IsSuccess:
@@ -140,9 +173,10 @@ def _run_forms(host):
         if signature == last:
             return
         opening = last is None
+        if reset_region_for(last, signature):
+            set_region(())
         last = signature
         generation += 1
-        set_region([])
         payload = {'generation': generation}
         if state:
             if state.bounds != bounds:
@@ -150,7 +184,7 @@ def _run_forms(host):
                 win32gui.SetWindowPos(hwnd, win32con.HWND_TOPMOST, *bounds, win32con.SWP_NOACTIVATE)
             if opening:
                 win32gui.ShowWindow(hwnd, win32con.SW_SHOWNOACTIVATE)
-            payload.update(mapId=state.map_id, projection=state.projection)
+            payload.update(mapId=state.map_id, projection=state.projection, roundedRegions=True)
         else:
             win32gui.ShowWindow(hwnd, win32con.SW_HIDE)
         view.CoreWebView2.PostWebMessageAsJson(json.dumps(payload))

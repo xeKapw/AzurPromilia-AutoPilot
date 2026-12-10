@@ -26,7 +26,23 @@ export function gameMapMarkers(entries: EvidenceTarget[], mapId: string, project
     const x = a * pos[0] + b * pos[1] + c
     const y = d * pos[0] + e * pos[1] + f
     if (!Number.isFinite(x) || !Number.isFinite(y) || x <= 0 || y <= 0 || x >= 1 || y >= 1) return []
-    return [{ key, x, y, layer, label: layerNames[layer] + (directionOnly ? ' · 观测点，方向 ' + Math.round(bearing!) + '°' : '')
+    return [{ key, x, y, layer, item, kind, position: target,
+      label: layerNames[layer] + (directionOnly ? ' · 观测点，方向 ' + Math.round(bearing!) + '°' : '')
       + ' · ' + (item.id ?? item.ref), bearing: directionOnly ? bearing : null }]
   })
+}
+
+export type GameMapMarker = ReturnType<typeof gameMapMarkers>[number]
+
+export function placeGameMapCard(x: number, y: number, width: number, height: number,
+  cardWidth: number, cardHeight: number) {
+  const margin = 8
+  const gap = 22
+  const above = y - gap - cardHeight
+  const below = y + gap
+  const top = above >= margin || below + cardHeight > height - margin ? above : below
+  return {
+    left: Math.max(margin, Math.min(x - cardWidth / 2, width - cardWidth - margin)),
+    top: Math.max(margin, Math.min(top, height - cardHeight - margin)),
+  }
 }

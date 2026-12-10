@@ -555,20 +555,44 @@ html[data-motion='reduced'] *::after {
 /* Native clipping lets clicks outside these elements reach the game. */
 .game-map-overlay { position: fixed; inset: 0; overflow: hidden; }
 .game-map-marker {
-  position: absolute; display: grid; width: 26px; height: 26px; place-items: center;
-  transform: translate(-50%, -50%); border: 1px solid currentColor; border-radius: 5px;
+  position: absolute; display: grid; width: 32px; height: 32px; place-items: center;
+  transform: translate(-50%, -50%); border: 0; border-radius: 9px;
   background: #221e30; color: #e5c6ff; cursor: pointer;
 }
 .game-map-marker.egg { background: #352b14; color: #ffe099; }
-.game-map-marker.suspected { background: #282b2e; color: #fff4cd; border-style: dashed; }
-.game-map-marker:hover, .game-map-marker:focus-visible { outline: 2px solid white; z-index: 1; }
+.game-map-marker.suspected { background: #282b2e; color: #fff4cd; }
+.game-map-marker:hover { filter: brightness(1.2); z-index: 1; }
+.game-map-marker:focus-visible { outline: 2px solid currentColor; outline-offset: -4px; z-index: 1; }
 .game-map-filters {
   position: absolute; bottom: 3%; left: 2%; display: flex; gap: 14px; align-items: center;
   background: #201f24; color: white; padding: 8px 12px; font-size: 13px;
 }
 .game-map-filters label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
 .game-map-filters input { accent-color: #a78bfa; }
-.game-map-detail {
-  position: absolute; right: 3%; top: 7%; width: min(400px, 52vw); max-height: 82vh;
-  overflow: auto; overscroll-behavior: contain; padding: 12px; border: 1px solid var(--border);
+.game-map-card {
+  position: absolute; z-index: 2; width: min(224px, calc(100vw - 16px));
+  color: var(--popover-foreground);
 }
+.game-map-card-body {
+  position: relative; max-height: calc(100vh - 16px); overflow: auto;
+  overscroll-behavior: contain; padding: 10px 12px; border-radius: 12px;
+  border: 1px solid var(--border); background: var(--popover);
+}
+.game-map-card-arrow {
+  position: absolute; left: var(--game-map-arrow); width: 11px; height: 11px;
+  transform: translateX(-50%) rotate(45deg); background: var(--popover);
+  border: 1px solid var(--border); pointer-events: none;
+}
+.game-map-card[data-side="above"] .game-map-card-arrow { bottom: -5px; }
+.game-map-card[data-side="below"] .game-map-card-arrow { top: -5px; }
+.game-map-card[data-side="overlap"] .game-map-card-arrow { display: none; }
+.game-map-card .map-discovery-tip-dot { background: #b077e8; }
+.game-map-card.egg .map-discovery-tip-dot { background: #e9bc58; }
+.game-map-card.suspected .map-discovery-tip-dot { background: #d98b42; }
+.game-map-card-close {
+  display: grid; place-items: center; width: 24px; height: 24px;
+  border-radius: 6px; color: var(--muted-foreground); cursor: pointer;
+}
+.game-map-card-close:hover { background: var(--muted); color: var(--foreground); }
+.game-map-card-actions { display: flex; gap: 6px; }
+.game-map-card-actions button { flex: 1; }

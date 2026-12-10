@@ -21,6 +21,18 @@ class MapView:
     captured: float
 
 
+def update_map_view(previous, hwnd, bounds, match, stamp, now, map_visible):
+    if not bounds or now - stamp > 1.5:
+        return None
+    if match:
+        return MapView(hwnd, bounds, *match, stamp)
+    # Bridge short registration misses only while the same map is still visible.
+    if (map_visible and previous and (previous.hwnd, previous.bounds) == (hwnd, bounds)
+            and now - previous.captured <= .6):
+        return previous
+    return None
+
+
 class MapRegistration:
     def __init__(self, root):
         import cv2
@@ -32,6 +44,7 @@ class MapRegistration:
         self.ocr = get_ocr_engine()
         self.registrars = {}
         self.previous_map = None
+        self.map_visible = False
         self.thumbnail = None
         self.match = None
         self.cv = cv2
@@ -57,7 +70,8 @@ class MapRegistration:
         # Use the existing OCR model only if it is already warm. Never wait for
         # the controller's inference lock or initialize a second model.
         name_hint = None
-        if not fast_bigmap(frame):
+        self.map_visible = fast_bigmap(frame)
+        if not self.map_visible:
             statuses = set()
             def read(crop):
                 boxes, status = self.ocr.try_ocr_with_status(crop)
@@ -69,6 +83,7 @@ class MapRegistration:
             if not state.is_bigmap and statuses == {'ok'}:
                 return None
             name_hint = state.map_name if state.is_bigmap else None
+            self.map_visible = state.is_bigmap and (not name_hint or name_hint == self.previous_map)
         height, width = frame.shape[:2]
         # Exclude the HUD/minimap and side panels. Matches must span the map canvas.
         x, y = width // 7, height // 6
@@ -162,11 +177,11 @@ class GameMapOverlay:
                     if self.stopped.is_set():
                         break
                     g = source.context
-                    if not match or not g or time.perf_counter() - stamp > 1.5:
-                        self.current = None
+                    bounds = (g.screen_left, g.screen_top, g.width, g.height) if g else None
+                    self.current = update_map_view(self.current, target[0], bounds, match, stamp,
+                                                   time.perf_counter(), registration.map_visible)
+                    if not self.current:
                         continue
-                    self.current = MapView(target[0], (g.screen_left, g.screen_top, g.width, g.height),
-                                           *match, stamp)
                     if ((self.window is None or not self.window.is_alive())
                             and time.monotonic() - last_window_start > 30):
                         last_window_start = time.monotonic()

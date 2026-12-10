@@ -1,17 +1,17 @@
-import { useEffect, useLayoutEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Egg, HelpCircle, Sparkles, X } from 'lucide-react'
-import { DialogHost } from '@/components/ui/dialog'
-import { useDiscoveryReviews, useEggs, useSightings } from '@/lib/queries'
+import { Button } from '@/components/ui/button'
+import { useDiscoveryReviews, useEggs, useSetDiscoveryReview, useSightings } from '@/lib/queries'
 import { useRefreshCycle } from '@/lib/useRefreshCycle'
 import { useEngineStream } from '@/lib/useEngineStream'
 import { useAppearanceSync } from '@/lib/useAppearance'
 import { useUi } from '@/stores/ui'
-import { HistoryPanel } from '@/features/history/HistoryPanel'
-import { DiscoveriesPanel } from './DiscoveriesPanel'
+import { EvidenceImage } from './EvidenceImage'
 import { discoveryEntries } from './discovery-entries'
-import { gameMapMarkers, layerNames, type GameMapLayer, type Projection } from './game-map-markers'
+import { evidenceStamp, positionText } from './evidence'
+import { gameMapMarkers, layerNames, placeGameMapCard, type GameMapLayer, type GameMapMarker, type Projection } from './game-map-markers'
 
-type View = { generation: number; mapId?: string; projection?: Projection }
+type View = { generation: number; mapId?: string; projection?: Projection; roundedRegions?: boolean }
 type Bridge = {
   addEventListener(type: 'message', cb: (event: MessageEvent<View>) => void): void
   removeEventListener(type: 'message', cb: (event: MessageEvent<View>) => void): void
@@ -20,6 +20,8 @@ type Bridge = {
 const bridge = (window as Window & { chrome?: { webview?: Bridge } }).chrome?.webview
 const filterKey = 'apap.game-map.filters'
 const categories = Object.keys(layerNames) as GameMapLayer[]
+type ReviewStatus = 'false_positive' | 'captured'
+
 function loadFilters(): Record<GameMapLayer, boolean> {
   const defaults = { special: true, egg: true, suspected: true }
   try {
@@ -29,14 +31,100 @@ function loadFilters(): Record<GameMapLayer, boolean> {
   return defaults
 }
 
+function DiscoveryCard({ mid, marker, neighbors, select, close, save, pending, error }: {
+  mid: string
+  marker: GameMapMarker
+  neighbors: GameMapMarker[]
+  select: (key: string) => void
+  close: () => void
+  save: (status: ReviewStatus) => void
+  pending: boolean
+  error?: string
+}) {
+  const anchor = useRef<HTMLDivElement>(null)
+  const { x, y, item, kind, layer, position, bearing } = marker
+  const runId = item.evidence_run_id ?? item.run_id
+  const range = item.ocr_distance_m ?? item.world_3d_range?.d_3d_m
+  const title = (layer === 'suspected' ? '疑似' : '') + (kind === 'eggs' ? layerNames.egg : layerNames.special)
+  const seen = item.last_seen ?? item.first_seen
+
+  useLayoutEffect(() => {
+    const el = anchor.current
+    if (!el) return
+    function align() {
+      const card = anchor.current
+      if (!card) return
+      const sx = x * innerWidth
+      const sy = y * innerHeight
+      const { offsetWidth: width, offsetHeight: height } = card
+      const { left, top } = placeGameMapCard(sx, sy, innerWidth, innerHeight, width, height)
+      card.style.left = left + 'px'
+      card.style.top = top + 'px'
+      card.style.setProperty('--game-map-arrow', Math.max(14, Math.min(sx - left, width - 14)) + 'px')
+      card.dataset.side = top > sy ? 'below' : top + height <= sy ? 'above' : 'overlap'
+    }
+    const observer = new ResizeObserver(align)
+    observer.observe(el)
+    window.addEventListener('resize', align)
+    align()
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', align)
+    }
+  }, [x, y])
+
+  return <div ref={anchor} className={'game-map-card ' + layer}>
+    <span data-game-hit data-game-shape="diamond" className="game-map-card-arrow" aria-hidden="true" />
+    <section data-game-hit className="game-map-card-body map-discovery-tip-card" aria-label={title}>
+      <header className="map-discovery-tip-head">
+        <strong className="map-discovery-tip-title"><span className="map-discovery-tip-dot" />{title}</strong>
+        <button type="button" className="game-map-card-close" aria-label="关闭详情" onClick={close}><X size={15} /></button>
+      </header>
+      {neighbors.length > 1 && <select aria-label="重叠的发现" value={marker.key}
+        onChange={event => select(event.target.value)}>
+        {neighbors.map(point => <option key={point.key} value={point.key}>{point.label}</option>)}
+      </select>}
+      <dl className="map-discovery-tip-meta">
+        {position && <>
+          <dt className="map-discovery-tip-key">{layer === 'suspected' ? '估计坐标' : '坐标'}</dt>
+          <dd className="map-discovery-tip-val map-discovery-tip-mono">({positionText(position)})</dd>
+        </>}
+        {bearing != null && <>
+          <dt className="map-discovery-tip-key">方位</dt>
+          <dd className="map-discovery-tip-val">{Math.round(bearing)}°</dd>
+        </>}
+        {typeof range === 'number' && Number.isFinite(range) && range > 0 && <>
+          <dt className="map-discovery-tip-key">3D浮标</dt>
+          <dd className="map-discovery-tip-val">约 {Math.round(range)}m</dd>
+        </>}
+        <dt className="map-discovery-tip-key">观测</dt>
+        <dd className="map-discovery-tip-val">{item.observations} 次{runId && ' · #' + runId.slice(0, 8)}</dd>
+        {seen != null && <>
+          <dt className="map-discovery-tip-key">时间</dt>
+          <dd className="map-discovery-tip-val map-discovery-tip-mono">{evidenceStamp(seen)}</dd>
+        </>}
+      </dl>
+      {runId && item.evidence_image?.status === 'available' && <div className="map-discovery-tip-media">
+        <EvidenceImage mid={mid} runId={runId} kind={item.evidence_image_kind ?? (kind === 'eggs' ? 'egg' : 'special')}
+          image={item.evidence_image} compact />
+      </div>}
+      <div className="game-map-card-actions">
+        <Button type="button" variant="outline" size="sm" disabled={pending} onClick={() => save('false_positive')}>误报</Button>
+        <Button type="button" size="sm" disabled={pending} onClick={() => save('captured')}>已捕获</Button>
+      </div>
+      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+    </section>
+  </div>
+}
+
 function MapContents({ mid, projection }: { mid: string; projection: Projection }) {
   const sightings = useSightings(mid)
   const eggs = useEggs(mid)
   const reviews = useDiscoveryReviews(mid)
+  const review = useSetDiscoveryReview(mid)
   const cycle = useRefreshCycle()
   const [filters, setFilters] = useState(loadFilters)
   const [selected, select] = useState<string | null>(null)
-  const [history, setHistory] = useState(false)
   useEffect(() => {
     useUi.getState().syncPatrolMapId(mid)
   }, [mid])
@@ -46,8 +134,15 @@ function MapContents({ mid, projection }: { mid: string; projection: Projection 
     : []
   const active = marks.find(marker => marker.key === selected)
   const neighbors = active ? marks.filter(marker => Math.hypot((marker.x - active.x) * innerWidth,
-    (marker.y - active.y) * innerHeight) <= 26) : []
-  function close() { select(null); setHistory(false) }
+    (marker.y - active.y) * innerHeight) <= 32) : []
+  function close() { select(null) }
+  function save(status: ReviewStatus) {
+    if (!active || review.isPending) return
+    const { key } = active
+    review.mutate({ key, status }, {
+      onSuccess: () => select(current => current === key ? null : current),
+    })
+  }
   function toggle(key: GameMapLayer) {
     const value = { ...filters, [key]: !filters[key] }
     setFilters(value)
@@ -56,29 +151,19 @@ function MapContents({ mid, projection }: { mid: string; projection: Projection 
   }
   return <>
     {marks.map(marker => <button key={marker.key} type="button" data-game-hit aria-label={marker.label}
-      title={marker.label} className={'game-map-marker ' + marker.layer}
+      title={marker.label} aria-expanded={marker.key === active?.key} className={'game-map-marker ' + marker.layer}
       style={{ left: marker.x * 100 + '%', top: marker.y * 100 + '%' }}
-      onClick={() => { select(marker.key); setHistory(false) }}>
+      onClick={() => select(marker.key)}>
       {typeof marker.bearing === 'number' ? <span style={{ transform: 'rotate(' + marker.bearing + 'deg)' }}>↑</span>
-        : marker.layer === 'egg' ? <Egg size={17} /> : marker.layer === 'special' ? <Sparkles size={17} /> : <HelpCircle size={17} />}
+        : marker.layer === 'egg' ? <Egg size={20} /> : marker.layer === 'special' ? <Sparkles size={20} /> : <HelpCircle size={20} />}
     </button>)}
     <fieldset data-game-hit aria-label="游戏地图发现图层" className="game-map-filters">
       {categories.map(key => <label key={key}><input type="checkbox" checked={filters[key]}
         onChange={() => toggle(key)} />{layerNames[key]}</label>)}
     </fieldset>
-    {active && <aside data-game-hit className="game-map-detail bg-background text-foreground" aria-label="发现详情">
-      <div className="sticky top-0 z-10 mb-2 flex items-center justify-between gap-2 bg-background py-1">
-        <strong>{history ? '会话记录' : '发现详情'}</strong>
-        <button type="button" aria-label="关闭详情" onClick={close}><X size={18} /></button>
-      </div>
-      {neighbors.length > 1 && <select aria-label="重叠的发现" value={active.key}
-        onChange={event => { select(event.target.value); setHistory(false) }}>
-        {neighbors.map(marker => <option key={marker.key} value={marker.key}>{marker.label}</option>)}
-      </select>}
-      {history ? <HistoryPanel /> : <DiscoveriesPanel focus={{ mapId: mid, key: active.key, close,
-        visit: runId => { useUi.getState().setRunId(runId); setHistory(true) } }} />}
-    </aside>}
-    <DialogHost />
+    {active && <DiscoveryCard key={active.key} mid={mid} marker={active} neighbors={neighbors}
+      select={select} close={close} save={save} pending={review.isPending}
+      error={review.variables?.key === active.key ? review.error?.message : undefined} />}
   </>
 }
 
@@ -101,9 +186,14 @@ export function GameMapOverlay() {
     let sent = ''
     function update() {
       scheduled = 0
-      const regions = Array.from(document.querySelectorAll('[data-game-hit], [role="dialog"], [role="alertdialog"], [data-radix-popper-content-wrapper]'))
-        .map(el => el.getBoundingClientRect()).filter(r => r.width > 0 && r.height > 0)
-        .map(r => [r.left/innerWidth, r.top/innerHeight, r.right/innerWidth, r.bottom/innerHeight])
+      const regions = Array.from(document.querySelectorAll<HTMLElement>('[data-game-hit]')).flatMap(el => {
+        const rect = el.getBoundingClientRect()
+        if (!rect.width || !rect.height) return []
+        const edges = [rect.left / innerWidth, rect.top / innerHeight, rect.right / innerWidth, rect.bottom / innerHeight]
+        if (!view.roundedRegions) return [edges]
+        const radius = parseFloat(getComputedStyle(el).borderTopLeftRadius) / innerWidth
+        return [[...edges, el.dataset.gameShape ?? radius]]
+      })
       const key = JSON.stringify(regions)
       if (sent !== key) { sent = key; bridge?.postMessage({ generation: view.generation, regions }) }
     }
