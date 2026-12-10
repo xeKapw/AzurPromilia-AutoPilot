@@ -1313,8 +1313,30 @@ export interface HealthStatus {
   clients: number
   native_window?: boolean
   workbench_preview?: boolean
+  localization_probe?: boolean
   recorded_follow_focus_wait_s?: number
   recorded_follow_auto_focus?: boolean
+}
+
+export interface LocalizationProbeStatus {
+  phase: 'idle' | 'starting' | 'scanning' | 'stopping' | 'stopped' | 'failed'
+  map_id?: string | null
+  route_id?: string | null
+  map_name?: string | null
+  route_name?: string | null
+  camera_up: boolean
+  error?: string | null
+  sample?: {
+    frame_sequence: number
+    source_age_ms: number
+    flight_hud: 'UnsupportedFrame' | 'NotDetected' | 'Airborne'
+    x?: number | null
+    y?: number | null
+    character_heading_degrees?: number | null
+    camera_heading_degrees?: number | null
+    position_rejection?: string | null
+    heading_rejection?: string | null
+  } | null
 }
 
 export interface MapUploadFile {

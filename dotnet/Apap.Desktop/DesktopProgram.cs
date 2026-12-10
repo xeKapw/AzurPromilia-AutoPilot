@@ -25,7 +25,7 @@ internal static class DesktopProgram
             var routes = Path.Combine(AppContext.BaseDirectory, "routes");
             var catalog = args.Length >= 2 ? RouteCatalog.Load(args[1]) : LoadBundledRoutes(routes);
             var dataRoot = args.Length == 3 ? args[2] : AppContext.BaseDirectory;
-            return RunWorkbench(frontend, catalog, new MapOverviewCatalog(dataRoot, PngOverview.Render));
+            return RunWorkbench(frontend, catalog, dataRoot);
         }
         catch (Exception error)
         {
@@ -37,7 +37,7 @@ internal static class DesktopProgram
     private static RouteCatalog LoadBundledRoutes(string directory) =>
         Directory.Exists(directory) ? RouteCatalog.Load(directory) : new RouteCatalog([]);
 
-    private static int RunWorkbench(string frontend, RouteCatalog catalog, MapOverviewCatalog maps)
+    private static int RunWorkbench(string frontend, RouteCatalog catalog, string dataRoot)
     {
         const string title = "AzurPromilia-AutoPilot · C# 桌面预览";
         var storage = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -45,7 +45,9 @@ internal static class DesktopProgram
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
         var builder = WebApplication.CreateBuilder();
         builder.Logging.ClearProviders();
-        var host = PatrolHost.Build(builder, catalog, token, port: 0, frontendDirectory: frontend, maps: maps);
+        var maps = new MapOverviewCatalog(dataRoot, PngOverview.Render);
+        var localization = new GameLocalizationProbe(dataRoot, Path.Combine(AppContext.BaseDirectory, "apap_capture_host.exe"));
+        var host = PatrolHost.Build(builder, catalog, token, port: 0, frontendDirectory: frontend, maps: maps, localization: localization);
         try
         {
             using var startup = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -55,6 +57,7 @@ internal static class DesktopProgram
         }
         finally
         {
+            localization.RequestStop();
             try
             {
                 using var shutdown = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -62,7 +65,8 @@ internal static class DesktopProgram
             }
             finally
             {
-                host.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                try { host.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
+                finally { localization.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
             }
         }
     }

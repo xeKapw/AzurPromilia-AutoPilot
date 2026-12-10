@@ -2,10 +2,11 @@ import { useEffect, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { Select } from '@/components/ui/select'
 import { mapController } from '@/features/map/controller'
+import { LocalizationProbePanel } from '@/features/routes/LocalizationProbePanel'
 import { useMaps, useRoutes, useTiles } from '@/lib/queries'
 import { useUi } from '@/stores/ui'
 
-export function CSharpWorkbench({ children }: { children: ReactNode }) {
+export function CSharpWorkbench({ children, localizationProbe = false }: { children: ReactNode; localizationProbe?: boolean }) {
   const { mapId, setMapId, hoverRoute, setHoverRoute } = useUi()
   const maps = useMaps()
   const library = useRoutes(mapId)
@@ -56,6 +57,7 @@ export function CSharpWorkbench({ children }: { children: ReactNode }) {
               </li>
             ))}
           </ul>
+          {localizationProbe && <LocalizationProbePanel mapId={mapId} routeId={selected?.id} />}
         </aside>
       </div>
     </main>

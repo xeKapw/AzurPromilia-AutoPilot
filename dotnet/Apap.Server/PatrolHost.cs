@@ -14,7 +14,7 @@ public static class PatrolHost
     private const string TokenHeader = "X-Kibo-Token";
 
     public static WebApplication Build(WebApplicationBuilder builder, RouteCatalog routes, string token, int port,
-        string? frontendDirectory = null, MapOverviewCatalog? maps = null)
+        string? frontendDirectory = null, MapOverviewCatalog? maps = null, ILocalizationProbe? localization = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(token);
         var expectedToken = SHA256.HashData(Encoding.UTF8.GetBytes(token));
@@ -56,11 +56,13 @@ public static class PatrolHost
 
         app.MapGet("/api/health", (PatrolRuntime runtime) =>
             Results.Ok(new { ok = true, @readonly = false, simulate = true, clients = runtime.SubscriberCount,
-                workbench_preview = frontendDirectory is not null }));
+                workbench_preview = frontendDirectory is not null, localization_probe = localization is not null }));
         app.MapGet("/api/snapshot", (PatrolRuntime runtime) =>
             Results.Ok(new { ok = true, snapshot = PatrolApiSnapshot.From(runtime.State) }));
         app.MapGet("/api/state", (PatrolRuntime runtime) => Results.Ok(PatrolApiSnapshot.From(runtime.State)));
         WorkbenchCatalog.MapEndpoints(app, maps);
+        if (localization is not null)
+            LocalizationProbeEndpoints.Map(app, localization);
         app.MapPost("/api/maps/{mapId}/patrol/selection", Select);
         app.MapPost("/api/maps/{mapId}/patrol/start", Start);
         app.MapPost("/api/engine/{action}", Command);

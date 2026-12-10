@@ -75,7 +75,7 @@ export default function App() {
 
   if (health.data?.workbench_preview)
     return (
-      <CSharpWorkbench>
+      <CSharpWorkbench localizationProbe={health.data.localization_probe}>
         <Suspense fallback={<div className="grid h-full place-items-center text-sm text-muted-foreground">加载地图…</div>}>
           <MapView workbenchPreview />
         </Suspense>

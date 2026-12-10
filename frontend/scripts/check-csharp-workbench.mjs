@@ -21,17 +21,20 @@ const modules = {
   '@/components/ui/button': { Button: ({ children, 'aria-pressed': selected }) => createElement('button', { 'aria-pressed': selected }, children) },
   '@/components/ui/select': { Select: ({ options }) => createElement('div', null, options.map(option => option.label).join(' / ')) },
   '@/features/map/controller': { mapController: { onReady: () => () => {} } },
+  '@/features/routes/LocalizationProbePanel': { LocalizationProbePanel: () => createElement('button', null, '检测游戏画面') },
   '@/lib/queries': { useMaps: () => fixture.maps, useRoutes: () => fixture.routes, useTiles: () => fixture.tiles },
   '@/stores/ui': { useUi: () => ({ mapId: 'sprout_valley', hoverRoute: null }) },
 }
 runInNewContext(compiled, { exports, require: (id) => modules[id] ?? require(id) })
 
-const render = () => renderToStaticMarkup(createElement(exports.CSharpWorkbench, null, createElement('div', null, '底图视图')))
+const render = (localizationProbe = false) => renderToStaticMarkup(createElement(exports.CSharpWorkbench, { localizationProbe }, createElement('div', null, '底图视图')))
 const ready = render()
 assert.match(ready, /新芽山谷 \/ 弗利斯城邦/)
 assert.match(ready, /aria-pressed="true".*?示例普通航线/)
 assert.match(ready, /sprout_valley\.png/)
 assert.doesNotMatch(ready, /运行界面演示|加载任务配置|运行环境/)
+assert.doesNotMatch(ready, /检测游戏画面/)
+assert.match(render(true), /检测游戏画面/)
 
 fixture.routes = { isLoading: true }
 assert.match(render(), /正在读取航线/)
