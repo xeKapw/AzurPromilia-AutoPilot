@@ -283,8 +283,9 @@ export const api = {
   resetSpecialKiboAlarmSound: () => request<SpecialKiboAlarmSettings>('/api/special-kibo-alarm/sound', { method: 'DELETE' }),
   testSpecialKiboAlarmSound: () => post<{ ok: true }>('/api/special-kibo-alarm/test', {}),
   uiPreferences: () => request<import('./types').UiPreferencesResponse>('/api/ui-preferences', { cache: 'no-store' }),
-  setUiPreferences: (patch: Partial<Pick<import('./types').UiPreferences, 'last_map_id' | 'persistent_coordinates' | 'persistent_scan' | 'persistent_auto_refresh' | 'persistent_coverage'>>) =>
+  setUiPreferences: (patch: Partial<Pick<import('./types').UiPreferences, 'last_map_id' | 'persistent_coordinates' | 'persistent_scan' | 'persistent_auto_refresh' | 'persistent_coverage' | 'special_icon_model'>>) =>
     post<import('./types').UiPreferencesResponse>('/api/ui-preferences', patch),
+  specialIconModel: () => request<import('./types').SpecialIconModelResponse>('/api/special-icon-model', { cache: 'no-store' }),
   recordingDraft: (session_id: string, smoothing: number, signal?: AbortSignal) =>
     request<RecordingPreview>('/api/recording/draft', { method: 'POST', body: JSON.stringify({ session_id, smoothing }), signal }),
   recordingSaveMacro: (session_id: string, mode: 'macro' | 'both', smoothing: number) =>

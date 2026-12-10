@@ -22,7 +22,8 @@ class PreferencesTests(unittest.TestCase):
 
     def test_read_is_independent_and_does_not_create_seed(self):
         self.assertEqual(self.store.read(), dict(last_map_id='sprout_valley', last_routes={},
-                         persistent_coordinates=False, persistent_scan=False, persistent_auto_refresh=False))
+                         persistent_coordinates=False, persistent_scan=False, persistent_auto_refresh=False,
+                         persistent_coverage='60m', special_icon_model='existing'))
         self.assertEqual(list(self.root.iterdir()), [])
         prefs = self.store.patch({'last_map_id': 'forest', 'persistent_coordinates': True})
         self.assertTrue(prefs['persistent_coordinates'])
@@ -30,6 +31,28 @@ class PreferencesTests(unittest.TestCase):
         self.assertEqual(self.store.path, self.root/'config/ui_preferences.json')
         prefs['last_routes']['forest'] = 'mutated'
         self.assertEqual(self.store.read()['last_routes'], {})
+
+    def test_special_icon_model_defaults_validates_and_patches(self):
+        self.assertEqual(self.store.read()['special_icon_model'], 'existing')
+        self.assertEqual(self.store.patch({'special_icon_model': 'experimental'})['special_icon_model'],
+                         'experimental')
+        self.assertEqual(UiPreferences(self.root).read()['special_icon_model'], 'experimental')
+        self.assertEqual(self.store.patch({'special_icon_model': 'existing'})['special_icon_model'], 'existing')
+        for value in ('v2', '', None, True, '../experimental'):
+            with self.subTest(value=value), self.assertRaises(PreferencesError):
+                self.store.patch({'special_icon_model': value})
+        stored = json.loads(self.store.path.read_text(encoding='utf-8'))
+        self.assertEqual(stored['special_icon_model'], 'existing')
+
+    def test_stored_invalid_special_icon_model_is_not_replaced(self):
+        self.store.path.parent.mkdir()
+        raw = json.dumps({'special_icon_model': 'unknown'}).encode()
+        self.store.path.write_bytes(raw)
+        with self.assertRaises(PreferencesError):
+            self.store.read()
+        with self.assertRaises(PreferencesError):
+            self.store.patch({'persistent_scan': True})
+        self.assertEqual(self.store.path.read_bytes(), raw)
 
     def test_actual_events_merge_per_map_without_changing_browsed_map(self):
         self.store.patch({'last_map_id': 'felis', 'persistent_coordinates': True})

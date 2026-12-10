@@ -39,6 +39,7 @@ import {
   type PatrolStartWrite,
 } from '@/lib/patrol-state'
 import { ChildSessionBar } from './ChildSessionBar'
+import { DetectorModelSwitch } from './DetectorModelSwitch'
 import { LiveStatus } from './LiveStatus'
 import { LastResult } from './LastResult'
 import { MissingResourcesNotice } from '@/features/setup/MissingResourcesNotice'
@@ -129,6 +130,7 @@ export function PatrolPanel() {
     >
       <div ref={scrollRef} className="min-w-0 max-w-full" data-patrol-panel-content>
         <ChildSessionBar locked={locked} showGates={!active} />
+        <DetectorModelSwitch locked={locked} />
         {!active && mode.kind === 'real' && typeof snapshot.info?.['跟飞前台交接'] === 'string' &&
           !snapshot.info['跟飞前台交接'].startsWith('已确认') &&
           <p role="status" className="mb-3 rounded-lg border border-warning/25 px-3 py-2 text-xs">{snapshot.info['跟飞前台交接']}</p>}
