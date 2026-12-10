@@ -35,6 +35,8 @@ class ManualObservationService:
         self._coverage_mode = '60m'
         self._refresh_interval_s = 4.5
         self._party_keys = ('1', '2', '3')
+        self._refresh_idx = 0
+        self._last_refresh_at = 0.0
         self._scan_snapshot = None
         self._scan_stats = {'visited': 0, 'sightings': 0, 'eggs': 0, 'vanished_eggs': 0}
         self._scan_trail: list[list[float]] = []
@@ -225,6 +227,20 @@ class ManualObservationService:
                                           getattr(source, 'stage', '请切换到游戏一次以绑定窗口'))
                     previous = context
                 if binding:
+                    with self.lock:
+                        _ar_on = self._auto_refresh
+                        _ar_iv = self._refresh_interval_s
+                        _ar_keys = self._party_keys
+                    if _ar_on:
+                        from skibo.persistent_scanner import _tap_digit_key_win32
+                        from src.autopilot.scan_pulse import parse_party_keys
+                        _keys = parse_party_keys(_ar_keys)
+                        _now_mono = time.monotonic()
+                        if _keys and (_now_mono - self._last_refresh_at) >= _ar_iv:
+                            _k = _keys[self._refresh_idx % len(_keys)]
+                            self._refresh_idx = (self._refresh_idx + 1) % len(_keys)
+                            if _tap_digit_key_win32(_k):
+                                self._last_refresh_at = _now_mono
                     frame, stamp = source.frame(binding)
                     checkpoint()
                     result = None
@@ -243,7 +259,8 @@ class ManualObservationService:
                                     ar_keys = self._party_keys
                                     cov_mode = self._coverage_mode
                                 if callable(getattr(scanner, 'set_auto_refresh', None)):
-                                    scanner.set_auto_refresh(ar_on, interval_s=ar_iv, party_keys=ar_keys)
+                                    # 前台自动刷新已由 ManualObservationService 主循环统一调度，避免重复按键
+                                    scanner.set_auto_refresh(False, interval_s=ar_iv, party_keys=ar_keys)
                                 if callable(getattr(scanner, 'set_coverage_mode', None)):
                                     scanner.set_coverage_mode(cov_mode)
                                 scanner.observe(frame, stamp, result.position)

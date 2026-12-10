@@ -16,8 +16,8 @@
       "path": ".gitignore",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "6c830da376ed87e21ce624f7c491a0cc0b78ae7802962ff530b03d74a6acf2e8",
-      "size": 1302
+      "sha256": "226e2df9c52a6e9ef4a6bfbe655ea42bbc3081321f86cff26e7c34d41b339132",
+      "size": 1730
     },
     {
       "path": "AGENTS.md",
@@ -30,8 +30,8 @@
       "path": "CONTRIBUTING.md",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "5983654e8b7faee1e2da8c79c327517a6769d686cb33ed2a0f61ffb7773f2867",
-      "size": 1151
+      "sha256": "44c100d530c0b0a8f837b0530f2e2a180e986f68c0b2972c967f1c77222832f7",
+      "size": 1346
     },
     {
       "path": "LICENSE",
@@ -44,8 +44,8 @@
       "path": "LICENSES/README.md",
       "category": "license-evidence",
       "license": "NOASSERTION",
-      "sha256": "71d4f52cbabfbf829c0e513391369adfef6d8cee9df27c9501399c699cc13b46",
-      "size": 2126
+      "sha256": "020076715d233cc958ebbb34a86cabe4f3991520d3ce70cc7c0a1b26c73141fe",
+      "size": 2275
     },
     {
       "path": "LICENSES/collection-manifest.json",
@@ -1388,7 +1388,7 @@
       "path": "LICENSE_SCOPE.md",
       "category": "license-evidence",
       "license": "NOASSERTION",
-      "sha256": "46a8350cf73f2bcf540c8774178a1401de4b401d0de75a8792f175cc9737f61a",
+      "sha256": "8cddbc4b40a6231ff1c68129972b828f9f52c3f666ad22934175128601793076",
       "size": 3111
     },
     {
@@ -1402,29 +1402,29 @@
       "path": "NOTICE",
       "category": "license-evidence",
       "license": "NOASSERTION",
-      "sha256": "7efcaa4ef0b5e78566b7ef1b9f36a93c2ca54fd62ab5354eaa0f574aca497794",
-      "size": 2379
+      "sha256": "457e0cc18f48ecf94341b389f69c62ab4387f65a8eead0c66cc4e7465bd456fa",
+      "size": 2686
     },
     {
       "path": "README.md",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "57d6fc2138b6bc7f635d27f57975427b53f42764ba00f8090e884a8d00c34ae6",
-      "size": 4315
+      "sha256": "986090245e8e002df5ba24adb37f0ecc3346ab832b3d2155425b56e2c29aa9b4",
+      "size": 6717
     },
     {
       "path": "SECURITY.md",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "7abecc56adba2cacbf5fde0d46bcc3ec14d88a2107fec4206e41079552c72cf1",
-      "size": 860
+      "sha256": "e4aea734ae5e85808d0492e16de1009c4c77402ccd4b2d61fa52a445840c3855",
+      "size": 853
     },
     {
       "path": "app_desktop.py",
       "category": "project-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "331e72e7a5a144f6c02fc6b6b0063b59f909e30de99ba38350fd7a6a75013ea0",
-      "size": 32137
+      "sha256": "167c2437ce24a3d6b5d8fdefc76ee378b55aa994313b932ba6e85b85caea7ff6",
+      "size": 41353
     },
     {
       "path": "assets/lang/example.json",
@@ -1451,15 +1451,15 @@
       "path": "docs/COMMERCIAL_RELEASE.md",
       "category": "engineering",
       "license": "NOASSERTION; engineering record is not a project rights grant",
-      "sha256": "8b5508897f8e5461c57ef49ef1eb41bdb411355406f33818a14304c71e80d931",
-      "size": 1856
+      "sha256": "5a1550c2ad4e6a3f7ffd0d92db33a6491f29f198122cbdb64c6c6c0dc29732be",
+      "size": 5704
     },
     {
       "path": "docs/THIRD_PARTY.md",
       "category": "engineering",
       "license": "NOASSERTION; engineering record is not a project rights grant",
-      "sha256": "a5d2baeb5588b22d94e80f9549f449bcf3cdf8693d67a2c07ade05655b3e1775",
-      "size": 7912
+      "sha256": "6ef76dc2a82f195883da46f8459add3e28e448057afc912cfeec20304fd58172",
+      "size": 2516
     },
     {
       "path": "docs/frontend/DESIGN.md",
@@ -1542,22 +1542,22 @@
       "path": "frontend/index.html",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "d16c178532fe1ba712ee2f929b1e323d65e217fe982ee9817229292890f8b84b",
+      "sha256": "caad96dc63d49890b3a0ebaf38d4dbcb95e5715c17ebe263b52e87bb20bbc990",
       "size": 417
     },
     {
       "path": "frontend/package-lock.json",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "b0ca110d7bcf14435270918aa81f93f9494f28373c58ca03a238277832d91063",
-      "size": 191240
+      "sha256": "ce323b9e8162ec1ad6e3cf556264469965f68b8c83ee85e7d42327a8425af3b0",
+      "size": 191230
     },
     {
       "path": "frontend/package.json",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "4fbde108f1e62e21191e61604959b7419d6e0efb942bad0e2c197ccaec2ffaa3",
-      "size": 2855
+      "sha256": "22a5f378209db345d3f42bdfd7775a7e40f4727e38f536665695e891da2de6cd",
+      "size": 2850
     },
     {
       "path": "frontend/public/sounds/dudu.mp3",
@@ -1661,8 +1661,8 @@
       "path": "frontend/scripts/check-patrol-state.mjs",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "483000ed99328c3850a431a89a8619fb8f26f3435d0664bc5e3239519c6a45d3",
-      "size": 20363
+      "sha256": "6f9a8abbb204d1c70979b5a3ad8f8a60aaff7f6a57f0af10628fb5a064eab629",
+      "size": 20364
     },
     {
       "path": "frontend/scripts/check-refresh-cycle.mjs",
@@ -1780,8 +1780,8 @@
       "path": "frontend/src/App.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "78b8a876a7c8f30fda663554ca1f18f7b094e0cbd2dde156b9f5d97339297f7e",
-      "size": 5468
+      "sha256": "28b6f2bced06f146b7c7d8c29fe8c15c9b73beea6a72d3839de6c8fbd2beb546",
+      "size": 7041
     },
     {
       "path": "frontend/src/components/shell/BrandMark.tsx",
@@ -1794,22 +1794,22 @@
       "path": "frontend/src/components/shell/BrandWordmark.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION",
-      "sha256": "8a027c06de2e6c63c766c770977b5ca40d0b1ccdbab15d4bc7ae28c3f4338212",
-      "size": 688
+      "sha256": "edc67cd5b1b6cb3caf4100ab56733ceb9f20c91f06f42a32f593d074b9f05e14",
+      "size": 1099
     },
     {
       "path": "frontend/src/components/shell/DesktopTitleBar.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "a634447f9a40151d201406b7e116b925933db159d781939c7fa14e82f76983d8",
-      "size": 1718
+      "sha256": "339a93dcf90e155dd383b1cca1d38f0b9a24ed95c1e6b90fdd11e05ecf1041d5",
+      "size": 4365
     },
     {
       "path": "frontend/src/components/shell/MapReadinessPanel.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "4b12d32d73246090e09d1dc448a1130087bd001e1b903101d76e890f2b14b16d",
-      "size": 1389
+      "sha256": "e39ffc7ae5dfdc49e863a66f860bc27b8b80418ed50189d342bb23d6feb9ac85",
+      "size": 2329
     },
     {
       "path": "frontend/src/components/shell/Panel.tsx",
@@ -1822,8 +1822,8 @@
       "path": "frontend/src/components/shell/Rail.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "3e81370594c1711d68b5cf5dd2d6b11902b8dc9ee1e15549a4cd9cbf892992e3",
-      "size": 7583
+      "sha256": "e5ba0e2157cf1d0877f29f864a5c84dda742c4ec59156bb5c2c578c53f7c5a59",
+      "size": 7979
     },
     {
       "path": "frontend/src/components/ui/badge.tsx",
@@ -1878,8 +1878,8 @@
       "path": "frontend/src/components/ui/select.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "63a2bc283756cb858793c84e9cb2f8272efe76aaf3bb98cc75e33fa99a6e7c39",
-      "size": 3072
+      "sha256": "ee5d6d991870d5381669e951a7d5c99b8c1885c20010be9f674325cb7bca1ae9",
+      "size": 3167
     },
     {
       "path": "frontend/src/components/ui/switch.tsx",
@@ -1899,36 +1899,36 @@
       "path": "frontend/src/features/config/ConfigField.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "7a816df09c4dd6e3a8862133747d19c00062c38567153dddb9d6a3a45ebebbe2",
-      "size": 12544
+      "sha256": "7293a4d4bbaefa0bc11709e9bd37d249b22d4cd19c8acaf7ae38699f0310233d",
+      "size": 14123
     },
     {
       "path": "frontend/src/features/discoveries/DiscoveriesPanel.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "e2d272cb5a482a9a84f399b1480e31c9480e4199fb6da87ef67fa955f79ebfc0",
-      "size": 15781
+      "sha256": "3d23827635ae1fff07df013992de7a88894ce35111f5a16c7dc6b0af3d5c0a6a",
+      "size": 57571
     },
     {
       "path": "frontend/src/features/discoveries/DiscoveryEvidence.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "42660e62fac01b9c2689fb6e08f9defe86c3089419430ce6145de7c8baaf7f47",
-      "size": 18445
+      "sha256": "1dee0a10f01a1b58b90bd428c06e7a661bc67828447ac7d93d7636b0295e449f",
+      "size": 20277
     },
     {
       "path": "frontend/src/features/discoveries/EvidenceImage.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION",
-      "sha256": "4b82bbe073df2fbc026ddeba6110d091cbe573bc0c179c7c8481166bf677b27d",
-      "size": 1745
+      "sha256": "b4b5d1a78c8791565b5faa7c8debb8283564696130f6bf7f3a3cf0777aa53532",
+      "size": 5611
     },
     {
       "path": "frontend/src/features/discoveries/FixedEggCatalogSection.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION",
-      "sha256": "1d7a7c71238cd847bc1c7b67cd652a3b02ce79f4bd8c4a53427e52f905b17dbc",
-      "size": 3448
+      "sha256": "034be3a7fdc239bd53a1179c6102fcf4f91181e3916499c89cc2ce1272a64eb8",
+      "size": 2934
     },
     {
       "path": "frontend/src/features/discoveries/TrialDiscoverySection.tsx",
@@ -1955,8 +1955,8 @@
       "path": "frontend/src/features/history/HistoryPanel.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "79df04e8d229c7febbf13b0daab687f162a1bbabdec4372d2ae5c98f080b7183",
-      "size": 24342
+      "sha256": "66cc757cb8d1c2fb0000512b14d361d993eb9154315a71f4b3ddddc440d3702b",
+      "size": 33799
     },
     {
       "path": "frontend/src/features/map/CoordinateGuideLayer.ts",
@@ -1969,8 +1969,8 @@
       "path": "frontend/src/features/map/CoverageLayer.ts",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "675bba3c140d11850118d5f158cea94c8e5d3fbe5988c0b67d7b46b0b4dd1695",
-      "size": 5619
+      "sha256": "9c7dced99c589c87553ab196dbb1941b73dc51a9bcfc5ce3db4203bca8c67b48",
+      "size": 5789
     },
     {
       "path": "frontend/src/features/map/DisplayTiles.ts",
@@ -1990,8 +1990,8 @@
       "path": "frontend/src/features/map/MapLegend.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "831c6d144e0cfaf872d6345ce1da77b04941f52eedbf0a0ff588ae833e969fab",
-      "size": 6412
+      "sha256": "6bf5ce216fa1aa34e54b4f6f9e3b1dcd225d30bfd0c959949621c05884638243",
+      "size": 5501
     },
     {
       "path": "frontend/src/features/map/MapManager.tsx",
@@ -2004,22 +2004,22 @@
       "path": "frontend/src/features/map/MapOverlay.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "ae636d0f25475a54108fc48a9c1f41ec667dc896a6453d84461c88239989cf82",
-      "size": 15108
+      "sha256": "d93fbfb471aa31c7dbca65d1d5080edff71236fe6eca934a088f67a1771660fa",
+      "size": 43085
     },
     {
       "path": "frontend/src/features/map/MapSearch.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "5472beda72226d51b1d562a7ec34667abf8c43e6d6daee44023cac092d51c650",
-      "size": 6287
+      "sha256": "5e041f9bf7f34252a3be7ed38a2965d411ab7ea0d9d9bfe6a346bd8d985cfeaf",
+      "size": 7944
     },
     {
       "path": "frontend/src/features/map/MapView.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "3167462d1b5f612c0a856ff2ff18b71121ad69a2300cc61a77aaa4e01bb724aa",
-      "size": 54971
+      "sha256": "046787feb1048f70abac1691c5a730fb8ccecacf38f328ad3edd37ad863445a9",
+      "size": 119434
     },
     {
       "path": "frontend/src/features/map/NameLabelLayer.ts",
@@ -2046,8 +2046,8 @@
       "path": "frontend/src/features/map/controller.ts",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "b68f715f4fce5d9638e6e3882f858220c3314e3ea5c13cd02727111df005705e",
-      "size": 2141
+      "sha256": "7f636eb8e71a577a13c664847a2641d9a83913012fac78407c5f5873fe31d076",
+      "size": 2758
     },
     {
       "path": "frontend/src/features/map/coordinate-guides.ts",
@@ -2060,8 +2060,8 @@
       "path": "frontend/src/features/map/coverage-mask.ts",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "a8e484688bf5ad83af242647b5e7c939ff3013346aecb2c50f5c8537d255f690",
-      "size": 5501
+      "sha256": "112678605570ed91de2adcfea915676a9abde99a7c3be93141f761db5700fd15",
+      "size": 10698
     },
     {
       "path": "frontend/src/features/map/crs.ts",
@@ -2074,8 +2074,8 @@
       "path": "frontend/src/features/map/data.ts",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "86cc304d750eecf4f50705271c4034e680ed342eb4c12dc9dd9d9545e5131ee9",
-      "size": 30805
+      "sha256": "1ca1f49cf47877965f12b09ecdedfd9191a392e960e1f4d385cef5ca7d29326c",
+      "size": 31018
     },
     {
       "path": "frontend/src/features/map/fixed-egg-markers.ts",
@@ -2088,8 +2088,8 @@
       "path": "frontend/src/features/map/habitat-species.ts",
       "category": "frontend-source",
       "license": "NOASSERTION",
-      "sha256": "5dc400805ad1298f4a73addd12f5ec64012893d0e737270242f6f1fa98a62973",
-      "size": 1591
+      "sha256": "692ab4b63dfa5aa5a31f1c31adf080f4e6c7a2cbeded798db33d8c20b2ea1e1e",
+      "size": 3389
     },
     {
       "path": "frontend/src/features/map/landmarks.ts",
@@ -2116,50 +2116,50 @@
       "path": "frontend/src/features/map/portraits.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION",
-      "sha256": "17ec2c9bc22a687b07062e3cb0e06ec56157aeb93e2696bbf77d597381e7d8ea",
-      "size": 1988
+      "sha256": "c346a917fb387ec5b0417f3160f052daefe5218623c1c58349c32991019b1d97",
+      "size": 2005
     },
     {
       "path": "frontend/src/features/patrol/LastResult.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION",
-      "sha256": "fa3bd96eb95f6bc24b9d93e49e207fe3d705ac1b4f80abea03eb17ab1c8d1e2a",
-      "size": 3354
+      "sha256": "ea3d82aea8a7b38ea5c31311fe5e2d5e1c56d42db0216bd57fefbadc91ac59a1",
+      "size": 4542
     },
     {
       "path": "frontend/src/features/patrol/LiveStatus.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "15f53c2929fce72e0ece14e5c120c8dd2f9b10a1cf7ca95c7aed37cbc5ff7a3e",
-      "size": 8234
+      "sha256": "2e593b29eb7bed95e096ab2b8879825796fe7d8fd8b7de46a31dab08c167e4ce",
+      "size": 9404
     },
     {
       "path": "frontend/src/features/patrol/PatrolPanel.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "85549d5a6e9f0170627ae6ab816f709d5545f9cf722b6f427441fc4bdbee01e7",
-      "size": 27719
+      "sha256": "470fbd089bae97c44e2b53a26fed02be2004247b90ad0ef8d212e012659e0be2",
+      "size": 34373
     },
     {
       "path": "frontend/src/features/patrol/Preflight.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "3333722fdfeb5954a9f08386159cef1b0b76c59ec5d4892e8776994e30d745fb",
-      "size": 12040
+      "sha256": "692a0a02c7e8fb19e9ca76e1bcadd8ebc0459db9f1db8f1b3f3f68dd1701758a",
+      "size": 14386
     },
     {
       "path": "frontend/src/features/patrol/RouteList.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "3db5ac0888af88611d6e11ea9a594601667186b935c595ca6be0a69f99d9fb0c",
-      "size": 4295
+      "sha256": "774d004cea233deba65297a879519cc66f360a67939851296648044ae1c69fea",
+      "size": 46089
     },
     {
       "path": "frontend/src/features/patrol/RuntimeTools.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "1a3cfa2ff6637b91f9e49724a9ecb4dbbc1096d8d8ab6d4e3e1c38f607b8489f",
-      "size": 7369
+      "sha256": "99dae7bd83a4748de0e7b9f3ee308ec8f0aff1e939dbde5e72995fdebced2c85",
+      "size": 13647
     },
     {
       "path": "frontend/src/features/placeholder/Placeholder.tsx",
@@ -2172,29 +2172,29 @@
       "path": "frontend/src/features/routes/PlaybackStatus.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION",
-      "sha256": "6babf1b52a822991e115219c952690b63a51986017ac39046b6acc4479ead63a",
-      "size": 4111
+      "sha256": "83e91eef1167ae100a317057fb8c46169c882ae821cdbfa118adf1c1671cd8e5",
+      "size": 5109
     },
     {
       "path": "frontend/src/features/routes/RecordedRouteBadge.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION",
-      "sha256": "8361111743707854e0f8e6e3b30a9a18db0403700e1956ebe847d78e9342ec83",
-      "size": 565
+      "sha256": "513ee886a4e264cb85504da11d5078e854762b2c8448ec169a53cae4699d1973",
+      "size": 3774
     },
     {
       "path": "frontend/src/features/routes/RecordedTrackEditor.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION",
-      "sha256": "ad73f4eb1a60c929bb208d95967e518b4f383bb466e0cb1060d233d88d7dc4db",
-      "size": 22317
+      "sha256": "2d6db286400458d9fd90eea64d1dabf4e8e42cf59021dfe0d69b4f6b5778bec9",
+      "size": 24090
     },
     {
       "path": "frontend/src/features/routes/RecordingPanel.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION",
-      "sha256": "d232fdbd493df74d047a6548c9b45c80611345b85fad39c05b8ac553e00a2739",
-      "size": 15431
+      "sha256": "d554a4f2bf51c713691333d649a9083d207d9870941ea9cf6fd934b16e457186",
+      "size": 16809
     },
     {
       "path": "frontend/src/features/routes/RouteProblems.tsx",
@@ -2214,8 +2214,8 @@
       "path": "frontend/src/features/routes/RoutesPanel.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "25f373a5cbb7377a0efdffb66ff65dbea310b8c6d57521055b210e3642cd3991",
-      "size": 26528
+      "sha256": "77d18ccea38db26179a348256df24f0c74cbc4238006f0b36c914681554ed3c1",
+      "size": 51473
     },
     {
       "path": "frontend/src/features/routes/SinglePatrolRoute.tsx",
@@ -2242,43 +2242,43 @@
       "path": "frontend/src/features/routes/WaypointActions.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION",
-      "sha256": "0c1b30a3f7bf2d0247eb3b2023db44797382a25210b339ef1b510e29a40db6d2",
-      "size": 4994
+      "sha256": "bcbe501ecd2b0ca9b8aa2297aaf3c76e08959b3d0bc7684fc60ef60d829450fa",
+      "size": 15833
     },
     {
       "path": "frontend/src/features/routes/WaypointNumber.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "559f91a90e3a5bd5534c4b90384874e052ca62588bfcd5e4819177992858b13e",
-      "size": 4422
+      "sha256": "5d5055b69e62237e8f6742fe4f7f52e885f80839036043e9cb151718cc6518de",
+      "size": 4840
     },
     {
       "path": "frontend/src/features/routes/WaypointProperties.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "f699ebbd3bce70330d8fd79a765ee9f123a921346b22399959c0100419fc0237",
-      "size": 2175
+      "sha256": "1f5bb308af66a9dbe30f363098ac0d8f8e3dfc19b75e7d9489e2766a88cdd2b9",
+      "size": 7246
     },
     {
       "path": "frontend/src/features/routes/WaypointTimeline.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "e134b10ef92e7aec36f5369f374c281d90bd5cf25a1ea8a9049298cb9bfcffaf",
-      "size": 9753
+      "sha256": "e75179094281f3662e0cad41d356f56d880f1f1483895f1bb02389216b6992da",
+      "size": 10767
     },
     {
       "path": "frontend/src/features/routes/WaypointTools.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "e5d166d7147cd43de17ad42a699e8be9472b1ae833259107e0e6f9978b343dfe",
-      "size": 4832
+      "sha256": "075533d81d3e2f6acd281fcc2904e8d9ba04f0f87eb3727ed8c418d75226c79f",
+      "size": 4886
     },
     {
       "path": "frontend/src/features/settings/AboutPage.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "19c7a3769e0567a9a7dd864a96a65def07c8f3ed09488a1e65afd6f9c3e13232",
-      "size": 14968
+      "sha256": "25926edab0c36519b63ce84ffa2300bf9d1fcff8ea7f86bd324e6576a58dc601",
+      "size": 27823
     },
     {
       "path": "frontend/src/features/settings/AppearancePage.tsx",
@@ -2291,50 +2291,50 @@
       "path": "frontend/src/features/settings/OptimizationModules.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION",
-      "sha256": "06f22b50d31a224820ed486788bf01fb974af586facd4b567dd695789555517d",
-      "size": 11468
+      "sha256": "97ec2768fe2a03bb1abf38e38efc4baf648a1ccbe48084dba5669848d38cd399",
+      "size": 11011
     },
     {
       "path": "frontend/src/features/settings/SettingsPage.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "3d8a04faedea00bb1324d9b6d385ea3e2e63f5957303b248e12d00264789881a",
-      "size": 15492
+      "sha256": "84b86d9844950d61fe4259034396c2703d13b3122675fd9b34b8320c7fe19c3e",
+      "size": 22820
     },
     {
       "path": "frontend/src/features/setup/MissingResourcesNotice.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION",
-      "sha256": "05d816b12d002b1cd55f060767cb9c517dd705bee43c432f8fada8fc419cb2c5",
-      "size": 1395
+      "sha256": "a63455a9f30d599913a270bf0d9a3df560e20aa69447901f7c451617ffe4f305",
+      "size": 2322
     },
     {
       "path": "frontend/src/features/setup/ResourceSetupPanel.tsx",
       "category": "frontend-source",
       "license": "NOASSERTION",
-      "sha256": "a3aaafd6000c9c31f5b5a274ad4d51b130584a0c8744c4a0ee66a1618e8af9e3",
-      "size": 10439
+      "sha256": "7747df49c175613aa5f7f973136e8b7cf6e70837e0b6944bbe79fa5976a56c3a",
+      "size": 14407
     },
     {
       "path": "frontend/src/index.css",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "c15e96a77d2c20024fd41c5fed92419d676fa88bf8b3625e933fc3a311eb335b",
-      "size": 10371
+      "sha256": "6b9ef988729337ebd60ddf5c73dd838e60da5e99ddfff3c8b3e6140700c6fddc",
+      "size": 15234
     },
     {
       "path": "frontend/src/lib/api.ts",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "7b7795f4290919e16b80570699141cc8d0493aa82215955519ab9065f26fb694",
-      "size": 12872
+      "sha256": "9c95b15a9d99438de23ee071b4ad2853f20c1a65b5d90d3b9e8cee388f6ea42e",
+      "size": 25651
     },
     {
       "path": "frontend/src/lib/config-visibility.ts",
       "category": "frontend-source",
       "license": "NOASSERTION",
-      "sha256": "e1f1a8f60fc2c2c831a8b7765f23b82fab9f2670dbbea772bb5009017cc12a20",
-      "size": 12321
+      "sha256": "b77540b67c032a3819f4f1408d5e01858dcbcb05abf552dd7572785ca1e70d24",
+      "size": 17331
     },
     {
       "path": "frontend/src/lib/config-writes.ts",
@@ -2361,15 +2361,15 @@
       "path": "frontend/src/lib/hotkey.ts",
       "category": "frontend-source",
       "license": "NOASSERTION",
-      "sha256": "1d1f73ebe4749471c1cc27da77fac62d140ce41024777533bb242d79bba4d83c",
-      "size": 1852
+      "sha256": "5a79f27f6926c41ddef7266e3031b37b80c5942599b26b6518cc5d93a5a77abf",
+      "size": 3873
     },
     {
       "path": "frontend/src/lib/layer-profiles.ts",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "3d0ae8ba379b7427a0284907000582ddf509f7658b8aee48d58b4bd8a26975c6",
-      "size": 3494
+      "sha256": "76981cf580186356b597fd511f173ae2558f626f091386bd6829a40de9c85b7a",
+      "size": 4928
     },
     {
       "path": "frontend/src/lib/live-state.ts",
@@ -2389,8 +2389,8 @@
       "path": "frontend/src/lib/numeric-edit.ts",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "1f63e4e38cdd11f03451c100de4e52639ae08a8880e13f52014ae2da6662690c",
-      "size": 4679
+      "sha256": "c5baaddcc939db78a81d75dde96f28b02a014134f3ba58c3662c383c8aca25d5",
+      "size": 6053
     },
     {
       "path": "frontend/src/lib/observations.ts",
@@ -2410,29 +2410,29 @@
       "path": "frontend/src/lib/patrol-state.ts",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "d3993d92096cb023afc9a6c4ec952e2668f699f1ebe0483a48c822d5bfbf74ad",
-      "size": 22830
+      "sha256": "144a00116512845142c2841c566350a22efef5232be66a7b06512ae68e91e21d",
+      "size": 23580
     },
     {
       "path": "frontend/src/lib/product.ts",
       "category": "frontend-source",
       "license": "NOASSERTION",
-      "sha256": "0932fc11fac66f9537b21a6476858de011054b8f0ba7274be4b7eae77937864a",
-      "size": 451
+      "sha256": "fdc81e88dc90dbefb8a5c36b0b20c35f78fbf4d5ae01a49a18fdd62484b78072",
+      "size": 691
     },
     {
       "path": "frontend/src/lib/queries.ts",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "80871469580bf807dc1d928ce778915ab2a7828ba281114967a73fbc477f7eed",
-      "size": 39785
+      "sha256": "cf0d5ceccb7e31349b9f72e8eca0f876aea2114bd1c1f18e92a34b0c6add018b",
+      "size": 49487
     },
     {
       "path": "frontend/src/lib/recorded-edit.ts",
       "category": "frontend-source",
       "license": "NOASSERTION",
-      "sha256": "8826e867332dd58c2e700cf912ce1a89467feaaedf9f996c2f8987cb75f74b1d",
-      "size": 11083
+      "sha256": "457b4e5e64837e96c18a6da0930a6541dbebaa5e9f8ec2cc446bc1af115dd12b",
+      "size": 11301
     },
     {
       "path": "frontend/src/lib/recording.ts",
@@ -2452,22 +2452,22 @@
       "path": "frontend/src/lib/route-departure.ts",
       "category": "frontend-source",
       "license": "NOASSERTION",
-      "sha256": "60242526e549845e98ecf9ebf9d13b78924eacc5bff0f9a2f98e05de7fb0074d",
-      "size": 5382
+      "sha256": "85d336e6074dcd2ed65690ec8eff9f12ffe04c7b07439221ade72658cfa5f170",
+      "size": 6920
     },
     {
       "path": "frontend/src/lib/route-geometry.ts",
       "category": "frontend-source",
       "license": "NOASSERTION",
-      "sha256": "c2fd423d949e1b6101cdbdf70e4de49bcebdfa74aab705352fd946a7b22aac1d",
-      "size": 3939
+      "sha256": "d3666fa10337e22e7c9dcb361b2b7a8490df6ffeabc65816198efe32840bb32e",
+      "size": 3952
     },
     {
       "path": "frontend/src/lib/types.ts",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "d0a126283a41ef51ef72646b2806c0fd83ea550334b034862bd80742cfe65e07",
-      "size": 31166
+      "sha256": "64642e27ceebdea3a6416e4cba01c75c838cda8b3abaa17f08c4a64f5866c2a9",
+      "size": 40387
     },
     {
       "path": "frontend/src/lib/useAppearance.ts",
@@ -2487,8 +2487,8 @@
       "path": "frontend/src/lib/useEngineStream.ts",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "b64cfa3695e857e31bf2f60dea67443398cffbd8ae332eae923fd3935bbda67b",
-      "size": 2137
+      "sha256": "31c577e7abd0459beb3404075dda2673884b9030b40f770a105dc2edbdd74494",
+      "size": 2250
     },
     {
       "path": "frontend/src/lib/useRefreshCycle.ts",
@@ -2515,15 +2515,15 @@
       "path": "frontend/src/stores/engine.ts",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "5e4e4e9049dabd3d4f854d81b0221f807aba0b0126d17a07404703208f15a07d",
-      "size": 9897
+      "sha256": "d37240cac8b013d1bf344b303e8934774ec6c11955c60fe735b10ed78a831b8b",
+      "size": 9964
     },
     {
       "path": "frontend/src/stores/routeDraft.ts",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "d870b9c11f78cbd8d77c586b2d7970043ea3f98799598cf5f3bf326a06b03110",
-      "size": 26225
+      "sha256": "8133f83afdd57f6106ee74ab01ac0b130155c33e9e85c950522e806f56e61bbb",
+      "size": 26740
     },
     {
       "path": "frontend/src/stores/trackPreview.ts",
@@ -2536,8 +2536,8 @@
       "path": "frontend/src/stores/ui.ts",
       "category": "frontend-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "491b68b1b2d2906362d5681854473b800113c2cad98aee59fbd0cb3ce5a6ea49",
-      "size": 9150
+      "sha256": "38a7b81c759fe8dee54b3b6a73ed45546344cbb67129191e7e2903a9110b7cb7",
+      "size": 12194
     },
     {
       "path": "frontend/tsconfig.json",
@@ -2557,15 +2557,15 @@
       "path": "packaging/desktop.spec",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "5891b6aa2c1d2c33a8366ef0c5ae3685c76aaba57ce7cbb3141b91db85611a5d",
-      "size": 5470
+      "sha256": "4fa462c3c854c3dda719291b081a351fc98e190d29deca71c60d17a3bfab07fb",
+      "size": 5376
     },
     {
       "path": "pyproject.toml",
       "category": "engineering",
       "license": "NOASSERTION; engineering record is not a project rights grant",
-      "sha256": "73e3014ae6d227fea16552a421b25db379e9efaabea97dbad017b460c6202c72",
-      "size": 1004
+      "sha256": "e514bc57bd0d94fdcbd8443f0ca3ec12dabddb3f6f05efce40784b3ec798be27",
+      "size": 1048
     },
     {
       "path": "requirements.txt",
@@ -2578,8 +2578,8 @@
       "path": "resources/setup-catalog.json",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "c04a73f290e4c1116012b87ed881484662b2be5c655e16a8aa2769c9675dfb87",
-      "size": 149186
+      "sha256": "ce2b3984c1670b305b9d657230b2dd73730ed2acfc35258447fc6df9a8e8acb3",
+      "size": 424715
     },
     {
       "path": "skibo/__init__.py",
@@ -2599,15 +2599,15 @@
       "path": "skibo/desktop.py",
       "category": "project-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "b5b24c466f858b8864295aa42afbc16cbeb12762229e897140ac0463d52ed962",
+      "sha256": "3733ab6674476bfcaf4b02f26833e447e7d168a819e0dc877109091fa412e853",
       "size": 8787
     },
     {
       "path": "skibo/desktop_chrome.py",
       "category": "project-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "75483459fb197f04a559a581567012ec66b4e5c21b42a3f3e674ad3f4ee4bdf9",
-      "size": 827
+      "sha256": "9962a7df4097f45a6235044bcd944eb6805303f8006bac6b51a56ea3cd8b9042",
+      "size": 7747
     },
     {
       "path": "skibo/desktop_close.py",
@@ -2641,15 +2641,15 @@
       "path": "skibo/engine.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "d957386f8d02d981d7f3df7820b9f353bbf60b9c860ee8b87c346549357e86fe",
-      "size": 35349
+      "sha256": "111337e4b8d56520a3be6721d48dd65c0be48cb0f5af6534f87368a692914e8f",
+      "size": 38632
     },
     {
       "path": "skibo/gates.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "15019139032e37d5c688d338df5e79cacfb159d5f90d55227bc620d53aeefcd9",
-      "size": 3407
+      "sha256": "be11f87ecc52146320f70d4c5a4020f8589f1ff002c59ec638aced34dd9e584f",
+      "size": 10610
     },
     {
       "path": "skibo/hud_evidence.py",
@@ -2662,22 +2662,22 @@
       "path": "skibo/hud_host.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "d5daf2ecb34a34b724d0c94e87490cde4e8ca9a326ea0e4caa0669b7e8e4588d",
-      "size": 33576
+      "sha256": "b5b73ebca37824c54a4e667cc6105f438f6eac6b1bcc22c8496d4699a58ee160",
+      "size": 34335
     },
     {
       "path": "skibo/hud_model.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "93264ead3f0b0f991fa59774df0c63c36edbadd8313b0d53719f4a283355e446",
-      "size": 15248
+      "sha256": "d63064602d548837c8fe6539e761950adf29c77b8a11a8f3d9a19f18e6a9b6bb",
+      "size": 16422
     },
     {
       "path": "skibo/hud_render.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "72b62905ea93c2002c5fc2936c08d96cbc1b1b5a98e56e50763164ab7f881e95",
-      "size": 5605
+      "sha256": "83ee5532e744e8074e2d5f8dd27d5f53d9216a460c44a34f78fe049b54e096eb",
+      "size": 9081
     },
     {
       "path": "skibo/hud_surface.py",
@@ -2690,8 +2690,8 @@
       "path": "skibo/live_setup.py",
       "category": "project-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "f9b7c0a908e6d7cd10cc9296ed6502880d95fc119fe6ed73f0ec9e21b661f3f0",
-      "size": 10047
+      "sha256": "9fb38984db68e2ff2375dadc62c142dd373fca2d5e2b9e94ec362486d33507b4",
+      "size": 10137
     },
     {
       "path": "skibo/live_trajectory.py",
@@ -2704,8 +2704,8 @@
       "path": "skibo/manual_observation.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "85dc5c7a964b49363a966ea12dcf0ffd81b8534ad4029a12d08a9cf2c7bb71f7",
-      "size": 7403
+      "sha256": "b00376583def8c38bbeaa4fcc3fb50701661e1e5e7e78773b54bd3d8f5c1ce2f",
+      "size": 15359
     },
     {
       "path": "skibo/map_archive.py",
@@ -2725,29 +2725,29 @@
       "path": "skibo/map_download.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "afd1ef988465bf1fd1644806d1d5d8b07f893c04bacbce01a5827896702db556",
-      "size": 6523
+      "sha256": "fca078b20f21ec1440ae0684a5a5a610ea5f9b7c6cdd82c8f6bdeae0429dd962",
+      "size": 7072
     },
     {
       "path": "skibo/panic_hotkey.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "71f42d8c02ab4b5df4cebc2c83aa9cc99d28a6d52f76cf14069bb9321cb7bb6b",
-      "size": 6673
+      "sha256": "e00390d99473212e94241ce2b9df69e2a215b8bb004bd1b8fda1b62a40f90979",
+      "size": 6851
     },
     {
       "path": "skibo/patrol_hud.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "1bdb546bed3a1b974cef4359da45bfc360efb7df58e24c52c5c2162e3eeafeaa",
-      "size": 31981
+      "sha256": "1677b118385556d04ab7f84e8d89d6191cd2a1781df1382b735e3f7d92640b7e",
+      "size": 34502
     },
     {
       "path": "skibo/recording.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "00e600a6754734455134d591f326dc3e19ba2d9b1944b2e5a9f2820e83a91fde",
-      "size": 26195
+      "sha256": "41658a3e5d3c1e1f9fd79d6253cd096c6426eeaca1ec63f22fcd677272cad86d",
+      "size": 31903
     },
     {
       "path": "skibo/recording_denoise.py",
@@ -2760,15 +2760,15 @@
       "path": "skibo/recording_input_track.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "d3eb6eebc0d9d048df32e904dcf74c359c4811c4dbdebbdb325e386a3aa780a1",
-      "size": 4194
+      "sha256": "8e455b331630f67edca3a07791830254048adde9ac79463cfd9db7c60ef2de8f",
+      "size": 4889
     },
     {
       "path": "skibo/recording_observer.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "f04e42671df3ac659f71ebc8b43b93cc03ced0b81723e5b8f7e606158a794e7f",
-      "size": 11926
+      "sha256": "55657edf34b8a2b15e0e8f8f759167b769ce5899284c07c493bf5b5349e30c0f",
+      "size": 39456
     },
     {
       "path": "skibo/recording_relative.py",
@@ -2788,15 +2788,15 @@
       "path": "skibo/recording_trace.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "6e3d18578ba082ea8a8ada4f9d0520c9d78ae19d08230acff89756a855c4d96d",
-      "size": 26621
+      "sha256": "6c6d408171e5a8a40bd0a2e4a35b3369226efe40664cf5885932a3e3a2054bef",
+      "size": 42061
     },
     {
       "path": "skibo/resource_https.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "26a4964bc48fa4c48ba04b6c2ebea7e7a5a7277a28ada5b5001b1e86c7fad41f",
-      "size": 18841
+      "sha256": "08345e7b7bb1cb850028661db82a7bf29116245c893b59933bf45af7472cbb84",
+      "size": 19050
     },
     {
       "path": "skibo/resource_scheduler.py",
@@ -2809,8 +2809,8 @@
       "path": "skibo/resource_setup.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "1ed3df99cbe852591225b4cdb85d3a6a8b1e95bb0cbb49696614aa9669285252",
-      "size": 29915
+      "sha256": "8f68de8b72ebd818f57c63f2df7a30c9fff4fca013d3db8a5f6e89e07a7d3f56",
+      "size": 33509
     },
     {
       "path": "skibo/resource_tile_cache.py",
@@ -2823,8 +2823,8 @@
       "path": "skibo/runtime_identity.py",
       "category": "project-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "3f91f7b00f67e7504163db9ceb8a0b3b2de974447ecd9a6c6342494127eec5f1",
-      "size": 10072
+      "sha256": "6f4df80c35143b26c8b00ccaea62b1a8f32e2aae06757d08258f84546a7a52ff",
+      "size": 10108
     },
     {
       "path": "skibo/server/__init__.py",
@@ -2837,15 +2837,15 @@
       "path": "skibo/server/api.py",
       "category": "project-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "a0c0389a990cd5b22e24fae1b1eb838a0bc86004ad967c3ce1da97a2ec056ef8",
-      "size": 114205
+      "sha256": "bec0f9d324b5a61ffb22798e594648f0a4fc292affda0d2e0e41119695fd22cd",
+      "size": 154147
     },
     {
       "path": "skibo/server/app.py",
       "category": "project-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "5ae3516dfabeaf6344e81373ea4eaa1596790e2a2d50aa5d7681659a40ce8b3b",
-      "size": 27917
+      "sha256": "7fe65aaf4447db8bab20b4c040d694c3181aac7082649b267f60af115bda4e48",
+      "size": 53016
     },
     {
       "path": "skibo/server/contract.py",
@@ -2865,8 +2865,8 @@
       "path": "skibo/server/events.py",
       "category": "project-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "09912b1a655bc57115549e083bb3ab4343333eb8514da6178713020a33f7904c",
-      "size": 4702
+      "sha256": "8df89df00fe19f0d8e7087845e094ba65f2ef23c31280c547518db0dc2bce64a",
+      "size": 5714
     },
     {
       "path": "skibo/server/mock_runtime.py",
@@ -2879,8 +2879,8 @@
       "path": "skibo/server/playback.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "b8a1fba1f7b404f006cf75630bebb749b13dc45a97318171bf5bb9b011944369",
-      "size": 5639
+      "sha256": "61dbdfc7f6961a851c4fe4e3953b7ed9a8e5aea1027b885e24a397eb31b1928b",
+      "size": 6308
     },
     {
       "path": "skibo/signals.py",
@@ -2893,15 +2893,15 @@
       "path": "skibo/ui_preferences.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "a8347b061d930ab8148a32fa454296175311ac3d44ded7371a89d607ee1dd142",
-      "size": 6227
+      "sha256": "ab3f6f593a125205a87c42ce13de3b38cdd929f9e515cf0cf4debc38f73805d9",
+      "size": 6923
     },
     {
       "path": "special_kibo_outputs/patrol_routes_baseline.json",
       "category": "default-route-baseline",
       "license": "NOASSERTION",
-      "sha256": "5a1b77fc26e1f2c32f61e497dd0038b6ad20232462fdcd3c7ee3e5348af1ee21",
-      "size": 120310
+      "sha256": "cab7527efdd781ad6eb0be77b93e2588c3b15266ac496022f4e3ca009087453a",
+      "size": 103563
     },
     {
       "path": "src/__init__.py",
@@ -2921,15 +2921,15 @@
       "path": "src/autopilot/aa_brain.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "78ffc028b33b38490cae7750b7037082b347e423bd74da1ea5b7913d7e3ce86b",
-      "size": 23274
+      "sha256": "d4678a6787a291e433ed12de0c35642827f673b5464fe1278421cb9187765bcd",
+      "size": 29382
     },
     {
       "path": "src/autopilot/aa_continuity.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "2a7ee2ef44d5d81739d762020abafd0ca8c4a5796e29324511694f5846dfc783",
-      "size": 19352
+      "sha256": "6c9a9b55bb3ab674ec1f52f73006a9b4dd592c077543b5484f8510fdb703a3b4",
+      "size": 19726
     },
     {
       "path": "src/autopilot/aa_feature_cache.py",
@@ -2963,15 +2963,15 @@
       "path": "src/autopilot/aa_report.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "e23b9947a92e1eae174cff78879c4bd92843c3a9dd236185bfa7df2fef38100c",
-      "size": 11877
+      "sha256": "58c6aa116f1290be5164e9013a283375138966afefc0dc6abf66f5daec4389cb",
+      "size": 11978
     },
     {
       "path": "src/autopilot/aa_runner.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "5b0820d8b574145deb5b1b1ca2527d51e52381bb4b931e795c86312b6061d72d",
-      "size": 108631
+      "sha256": "a24b54785a40d1f1373ab020c1af3d0ae873a349ec8bd510363cf1dbea081b2c",
+      "size": 185371
     },
     {
       "path": "src/autopilot/aa_shadow.py",
@@ -2991,8 +2991,8 @@
       "path": "src/autopilot/actuator.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "51ae38395e84924f85339455859f1845187b3fd134db8e6aaf199f4598e7ea72",
-      "size": 9058
+      "sha256": "1e123521e966dc64b949d1330fa7499a8128f603656fbd730da59ebd5380248b",
+      "size": 11669
     },
     {
       "path": "src/autopilot/altitude_frames.py",
@@ -3005,22 +3005,22 @@
       "path": "src/autopilot/arrow.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "8453dd014b841055958280db6998fd74f5dca36208d2bd8b34ee02b201e1a9ca",
-      "size": 18911
+      "sha256": "890f1442e4e033a07ab38b7fb1a6fce581890c5fc19776510fa83a114f53b84f",
+      "size": 31292
     },
     {
       "path": "src/autopilot/brain.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "2b90047d1c4f9bcd513094b3a985852f832442fdef79c48a1d9bce8b0722e3cc",
-      "size": 27055
+      "sha256": "fdef5be1fdfc0ae1ebf6710f8cac06697620c1cd16cd1795840c0fa80c097716",
+      "size": 33425
     },
     {
       "path": "src/autopilot/camera_course.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "c43086ddcb94a0aa342f995c63705eef7cd2f9e03af6b755235cc083c67f5f30",
-      "size": 7977
+      "sha256": "8a2a91d758d97cb50524bc144028a1a18867f0b579e963015c40753fb6a0eb40",
+      "size": 9152
     },
     {
       "path": "src/autopilot/camera_up/__init__.py",
@@ -3075,8 +3075,8 @@
       "path": "src/autopilot/estimator.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "b6082f672195fb4fbeb0e5e38c49785595b30560ceffea1007b3313bc7475a66",
-      "size": 37663
+      "sha256": "38325c2d01e6503830fa28d7751df9884b89c7a4f684d0748fa897c6fbee8d32",
+      "size": 42027
     },
     {
       "path": "src/autopilot/flight_chain.py",
@@ -3103,36 +3103,36 @@
       "path": "src/autopilot/guidance.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "4ca410cc1c5df5a49bea6c0e7aa5c0bc2cdfa6ab33f1179e90d151b8ef592a19",
-      "size": 6442
+      "sha256": "621caac83319502bf7d4fb88a498d47d77e4ae334592140e0d0a00dd51f12205",
+      "size": 10375
     },
     {
       "path": "src/autopilot/icon_mask.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "c91b742fff9c376de07eee97a41ed2e70aac7d89498cd1163bd652a23be22002",
-      "size": 20053
+      "sha256": "3543343d6f90de2f7bb48536458a2825200bcf9de0a62b3551bf557e8759721e",
+      "size": 20513
     },
     {
       "path": "src/autopilot/localizer.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "37bcad73843b01e646a209c7d350a2848c73ef5cfdd5e6d8faa760f57cc242cf",
-      "size": 32838
+      "sha256": "64883f8ad4cdc29f8a18f719ab1a842208795d8bdd82c80354b074f47dc33c7c",
+      "size": 50515
     },
     {
       "path": "src/autopilot/odometry.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "cef99597857b047c216f6077cfdc588846f9fb5e89ddae1f2fefd27595d7741a",
-      "size": 11820
+      "sha256": "3f0dabf573f1714e91eaa21fa0360ce128313a0271124064c5641b9c88f66e53",
+      "size": 13920
     },
     {
       "path": "src/autopilot/pipeline.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "f2118d31fe0d1a28ec7a08c23320af2e940546ecd4f34a7ac7c7b84eb66072ee",
-      "size": 10132
+      "sha256": "4365dcd04a0aac2f27aa5d97a2bf5507e011d8958eaa35f84011532402beef36",
+      "size": 10620
     },
     {
       "path": "src/autopilot/pivot.py",
@@ -3152,15 +3152,15 @@
       "path": "src/autopilot/predictive_recovery.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "bd2a3a8e6a9a6f9f93fa0000fefb61a70395172a329bd92efc6de93187fb8631",
-      "size": 24383
+      "sha256": "09d86570f6f643de61977b6feaa29b26c80fccd07ebc5cde6f3569050af88f07",
+      "size": 24854
     },
     {
       "path": "src/autopilot/recorded_feedback_runner.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "39252a8a7575a3a8f74ba5eb878fa686e8d4b1b04c2cbb8565831dbe9a39ab52",
-      "size": 17862
+      "sha256": "e18691446815301904b390cf70ff2cf357f49a308cd8eb9f963887aac64c751e",
+      "size": 18286
     },
     {
       "path": "src/autopilot/recorder.py",
@@ -3180,8 +3180,8 @@
       "path": "src/autopilot/runner.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "436eb662fac06936c780c83d4655176eb616ec5aa01d4a3d0a4ac244191b535f",
-      "size": 106873
+      "sha256": "f3763742c1645070802f5065546e3d56a78a31e90fc679184d9efac5221823d9",
+      "size": 143975
     },
     {
       "path": "src/autopilot/scale_geometry.py",
@@ -3229,15 +3229,15 @@
       "path": "src/autopilot/wasd_perception.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "c11793fe9e9e7e12aff3bd25b2c6a81008db2dc334f6edca18e579da0fa34835",
-      "size": 7886
+      "sha256": "4cc2a3a1e5e6b12894ef77eaef3bb80b20227621a06a8769242b97f7932c36fb",
+      "size": 8115
     },
     {
       "path": "src/config.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "06abfcd3119f9b2f64736951c91fca372523bca91e78cce5915fc7fb67534359",
-      "size": 2372
+      "sha256": "fb3333ba52a8b013f7223dc2c093d218801d12da4d2a9b20b7b102f90c0fa378",
+      "size": 2392
     },
     {
       "path": "src/core/__init__.py",
@@ -3278,8 +3278,8 @@
       "path": "src/core/capture.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "e5b0a172beee8c514d041fff34da8324d3f759af6f4b1606078249ca7b1954f1",
-      "size": 12209
+      "sha256": "ed5d222d9b308b1b1b55aef49882db58acad28bac66f189bbfb45dfe7b6c1303",
+      "size": 15987
     },
     {
       "path": "src/core/config.py",
@@ -3313,8 +3313,8 @@
       "path": "src/core/game_window.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "77b1ceb244c9eaea4024337229993b6c06fcbde8568a98fe18f9ecd422a21e96",
-      "size": 3606
+      "sha256": "a50772b33137672e6244586c1932fbb57b2a20de228f1438f0a339d95d9db046",
+      "size": 3628
     },
     {
       "path": "src/core/geometry.py",
@@ -3334,8 +3334,8 @@
       "path": "src/core/interaction.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "2ea7e1d188b8bfd7b7dcef11f269f259c073aa414be0e141d17cbbfb50e39525",
-      "size": 11688
+      "sha256": "33bae3558528911bfb6d129a675edca7fbd1681ad7cb5128d606996f8634506b",
+      "size": 11546
     },
     {
       "path": "src/core/logger.py",
@@ -3348,15 +3348,15 @@
       "path": "src/core/ocr.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "79b7897e4bbc6f1558509a97fe5d85a9394139d6b2fd2e81be9d46074e327694",
-      "size": 10094
+      "sha256": "0b1ed753a97f8ec27fd7b9034b567bb1fa09898c911c9b737d3983a832c2fc41",
+      "size": 11843
     },
     {
       "path": "src/core/task_engine.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "ce6eb365ed75cde0bbe91297839f232d8529337115fac737baed8e9cbc57a3b4",
-      "size": 36578
+      "sha256": "f66c6b28a62f796bf873e03eab9fd6dfd4d1fdcf487f18edb46ac2e936851801",
+      "size": 37083
     },
     {
       "path": "src/core/template_matcher.py",
@@ -3369,8 +3369,8 @@
       "path": "src/core/wgc_capture.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "0e291f4c6877739af8906c94d0f013edb52606de38df36ff802ae47c67a8cabb",
-      "size": 8647
+      "sha256": "2dc78a6f23fcb0c48ec271edf3b9a7dfa6f34e6d0e31769589db5bafe118df29",
+      "size": 10669
     },
     {
       "path": "src/data/__init__.py",
@@ -3411,15 +3411,15 @@
       "path": "src/experiment_registry.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "a31b2b130148dcc98d24c0ede683549600d17c68332b63b1e04947fe9d839aa9",
-      "size": 18655
+      "sha256": "30a69c8bced13aa19d4cd3d5aadcd8019ffd3689cee4f6bd9f79ab251b13378c",
+      "size": 30187
     },
     {
       "path": "src/image/actual_special_kibo.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "f7cddae3cb25a2ea2edf8933435c549a968a3d86f55bc7f4b96fdbbdcaedb0c1",
-      "size": 7334
+      "sha256": "f15ea6be5f107a620fb701bb538f0a4a9495eb666c0e31ab17481a4d7d2e9254",
+      "size": 10794
     },
     {
       "path": "src/image/arrow_heading.py",
@@ -3460,8 +3460,8 @@
       "path": "src/image/detection_assets.py",
       "category": "project-source",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "d93e4e4a0ac908c79d7fe3863a05e8eadf5bd6a9c69617f35ad9bcbab5531bc6",
-      "size": 2474
+      "sha256": "fd004058d1990e4342884757285ebde4ba3b9f7fa9313c8fad7419805724d39d",
+      "size": 2842
     },
     {
       "path": "src/image/flight_hud.py",
@@ -3474,15 +3474,15 @@
       "path": "src/image/flight_pixel_detector.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "9355e04cc4cf37e30e0ead3ac0da44763ba058e777919fd92a4751a5df8926a9",
-      "size": 2255
+      "sha256": "291e43748d20c725683ce802bd956fa8270e2d9969a7665c9cfd179a38e8f395",
+      "size": 3046
     },
     {
       "path": "src/image/flight_satiety.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "ada7f3960ace540d59cde5f5674dd5c0a9acd38b83e11964ca1dfd4952dba381",
-      "size": 5778
+      "sha256": "10d527572695fdaa4793273347421aebc220933c65998e0737f3b467c1c43963",
+      "size": 6473
     },
     {
       "path": "src/image/heading_evidence.py",
@@ -3530,15 +3530,15 @@
       "path": "src/image/minimap_special_icon.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "3ad37f8e6affbf0089284a448ae67f38b3fcadf5f99a36eef4d3e692ecf24c2a",
-      "size": 32605
+      "sha256": "fcdfac23fd90d363d63e3f9cb3c7f5e2d74851527d7f7e26fb98cbc7a6087eb7",
+      "size": 51899
     },
     {
       "path": "src/image/world_frame_guard.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "e664cca7e2742be1a004a397d55a11c6197c09f639623beb616c4a1e341d6dca",
-      "size": 3519
+      "sha256": "47ed5b73bc8e236c2798f7f24d7f78568a7c18fec4a4ea21840fb3c77a6bc50c",
+      "size": 5062
     },
     {
       "path": "src/inference/__init__.py",
@@ -3635,8 +3635,8 @@
       "path": "src/interaction/background.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "e4c196683b6b17bf8772fd590c0ddbc0184e214b53af86ef2cde4840d363c203",
-      "size": 23108
+      "sha256": "61926dab520395bb72b3ea18073d7dcfd6cf335a7074854581cc3c870b55d8df",
+      "size": 24406
     },
     {
       "path": "src/interaction/background_runtime.py",
@@ -3649,15 +3649,15 @@
       "path": "src/interaction/flight.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "290557395a676497a73d3e904f9b0e001d1547607230807aec778dcb55454b65",
-      "size": 103129
+      "sha256": "61c2e1f300a01324a4af3bd104281ac54ebab630a5efcd4e736d700e05bb7cd9",
+      "size": 104936
     },
     {
       "path": "src/interaction/foreground.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "81b3029309101aaa78dc3f5c0a5cf4aa3117593d1d0e9faa8f7b9d750f2186c6",
-      "size": 5113
+      "sha256": "84aa6d198b5fc0c745a08e46c6d2d8d8a13f2c36d0f62a35c5bf7f2984aae24f",
+      "size": 7510
     },
     {
       "path": "src/interaction/input_regions.py",
@@ -3677,15 +3677,15 @@
       "path": "src/interaction/key_config.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "43ef7fb93480e94c1b14c64fdb9870706123ff86501d6e16344e3f7d65b3e8e4",
-      "size": 922
+      "sha256": "cc80e892b87a8ec6733d0b668e71cabcc306df771240552f4c268a9abd16abf3",
+      "size": 4964
     },
     {
       "path": "src/interaction/mouse.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "dd9dc4839d99ade003766fbe7abadf548fe8681d0a32216f7b73a3e8d1bb6b22",
-      "size": 8530
+      "sha256": "95d62b96824eb6b75b782dbaa27ee9d36743b678786569d2fd764b7d8997629d",
+      "size": 10716
     },
     {
       "path": "src/map/__init__.py",
@@ -3698,29 +3698,29 @@
       "path": "src/map/altitude_diagnostics.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "26c7ae4854fc74024381d7c010bce510e5057f42ed263b34b844f951a95aa4f1",
-      "size": 1712
+      "sha256": "5e66bdd5868c7c302472c56814a6cf52ce1aa9c7fba141d414d6310842afc577",
+      "size": 2109
     },
     {
       "path": "src/map/arrival_heading_policy.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "5d0c88b98aef73813201f0bce1dc0865f6a0bb7a58ece27a2b695b079dc072fd",
-      "size": 4469
+      "sha256": "392ee2999a426c25d43176deab742b9244c9609dd59061ebdc2943a0cbce6102",
+      "size": 4790
     },
     {
       "path": "src/map/bearing_catalog.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "51f69dd538e91e8882374ce9da91862dc50ec3f9e0c66969b02fd19e599599dd",
-      "size": 11710
+      "sha256": "07d94d453483dee62f9f66fc886516396060fccaac8b31a410170c817977ed5d",
+      "size": 12114
     },
     {
       "path": "src/map/bearing_fix.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "c733c30932d41c24b1e1c737ac58b3022cf6c33ba526f9ee903e8932c19ef7d1",
-      "size": 14759
+      "sha256": "e0bb9399a5c855bc74a3973ec39aa572db9f6dac9ab86a80b56ddbef0844206a",
+      "size": 17557
     },
     {
       "path": "src/map/bigmap_registrar.py",
@@ -3733,8 +3733,8 @@
       "path": "src/map/boss_sites.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "8db74a295b1f6a59fd622186de1b38dcbababa2cc0f94166df21adb4093cae74",
-      "size": 12131
+      "sha256": "1db99835697a3cb79f7db378a8eca6ecf8c71eb87a4d0b73ad54c80b1c384c28",
+      "size": 14076
     },
     {
       "path": "src/map/camera_feedback_control.py",
@@ -3768,8 +3768,8 @@
       "path": "src/map/camera_patrol.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "a13dbfd7f12e2d907f6a146ad3e057874962e00ea5724fd8fbc4def658d5a34d",
-      "size": 123788
+      "sha256": "4fb6f336f64086543b5448272d6ce92cca393604e3366803bc2f8a87b0e53add",
+      "size": 123823
     },
     {
       "path": "src/map/camera_response_probe.py",
@@ -3817,22 +3817,22 @@
       "path": "src/map/daily_patrol.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "ab1f3696a1ab58f98f1272ed8d6a146b9f3e4c48cc5efc5054e1697c7b345dae",
-      "size": 23863
+      "sha256": "486bfd9a2480b7780db901a83148270df2d1e828d9bb25c62f7dbc42589d9a1e",
+      "size": 24486
     },
     {
       "path": "src/map/discovery_journal.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "97fdbd1fa84be60cd3fa0ef841353221e53afc88da87ec9cd7bbb8e82e279265",
-      "size": 62814
+      "sha256": "b79f27661c2a25187ea90d8df501090f5894149f721db0928d44f64d1328bc9a",
+      "size": 122308
     },
     {
       "path": "src/map/fixed_sites.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "a49fb4129ef287f0dba0dc755d7f9c44b715e5e21f21b380cdbd84f02ecda005",
-      "size": 20784
+      "sha256": "996223d1f645601db26772e6265d18fb03aab7a4761d765bf7f198d438b04fc5",
+      "size": 36293
     },
     {
       "path": "src/map/flight_chain.py",
@@ -3887,8 +3887,8 @@
       "path": "src/map/habitat_catalog.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "7c252b0bbc3e1a6275aa245c5a06ebcef4bc409d036658b475a4439e4693b91b",
-      "size": 9160
+      "sha256": "44bdc7f8e1041912bb941a435aa6db424f90447709051a86ca7b48e75f9043c0",
+      "size": 9479
     },
     {
       "path": "src/map/input_origin.py",
@@ -3901,15 +3901,15 @@
       "path": "src/map/input_timeline.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "01732308c2ef3204bbb852656d8c432efe45d2e7c8a573738700b752a60ee7d0",
-      "size": 38103
+      "sha256": "d06a0b0484453b8481345888f453b146937a93735b8df631aa76ed867f451134",
+      "size": 38834
     },
     {
       "path": "src/map/input_track.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "7905ecdcb46cf205fbc8e1c66b1af4d51e70d0b030b10130a06db6141ec706b5",
-      "size": 6825
+      "sha256": "fffbd2ba139718db73e5ee5bf1b4ea1ac43d5ea7413fe3946a58e92d90da44a6",
+      "size": 6717
     },
     {
       "path": "src/map/localization_quality.py",
@@ -3929,8 +3929,8 @@
       "path": "src/map/map_source.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "cbfc13c7f3ef20dd93d0ecfb2f5d1b13e2c9516989d060e1e3c525bbc3f0709b",
-      "size": 10058
+      "sha256": "da62acbb1e09ac96c5f1928c215b9894662c0f0b1d8c0e6268a03a58d28c9c95",
+      "size": 10316
     },
     {
       "path": "src/map/map_tiles.py",
@@ -3971,15 +3971,15 @@
       "path": "src/map/patrol_motion.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "28ac1a0c02c45f655ea96a930fd9365e7fa5776db53936b76782489086ecf30c",
-      "size": 18777
+      "sha256": "66454900326711366744c7074c6e976ab3c7df7558625d19d07a0edddb23a425",
+      "size": 18734
     },
     {
       "path": "src/map/patrol_recovery.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "e0c57ccff4726f660c648df1c7fb12bf8fb38d8dadc84e8ff81617a91f32b89a",
-      "size": 6317
+      "sha256": "529fdee9a73027883f33cbf28837b9248e91af46d740d5e02d4bca9122c3c4eb",
+      "size": 7368
     },
     {
       "path": "src/map/patrol_report.py",
@@ -3992,8 +3992,8 @@
       "path": "src/map/patrol_routes.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "1d60486c5748e4c5f67f1374645b42c7fb3b6e261de0842cd87f8403536df3d4",
-      "size": 35154
+      "sha256": "98fa5bae4523efae55e734643d40dff44e89c201e75e94abcfb0e4110603268f",
+      "size": 62271
     },
     {
       "path": "src/map/patrol_sprint.py",
@@ -4027,8 +4027,8 @@
       "path": "src/map/recording_localizer.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "ac8d90988f90929231f0eed96dcddd561377958499ecda6bf306281ea041105a",
-      "size": 17634
+      "sha256": "5e782877b1549972d9efc3940556a30ca3e0f75dddd03ecbdedabf3dede62532",
+      "size": 20920
     },
     {
       "path": "src/map/registration.py",
@@ -4041,8 +4041,8 @@
       "path": "src/map/route_actions.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "c6c5be9068b415d4a4f53f9e4eb3cc0e3c36460514f0dfa8270991ed2f1d18c7",
-      "size": 3936
+      "sha256": "57f4b1e96f0f6054543561380e9505f1df8f58b6c87bc8777bdcc789971bbb0f",
+      "size": 4010
     },
     {
       "path": "src/map/route_corridor.py",
@@ -4062,8 +4062,8 @@
       "path": "src/map/special_kibo_sightings.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "3dacd7b71dd132d78e3d50cc72b7dfc312123a6d1ca6628da7e2a690ae081175",
-      "size": 37079
+      "sha256": "b28a295dabc4eb7ab3d4cf6478426f972378a1d42a6a9f20f03308fb5cae628e",
+      "size": 44241
     },
     {
       "path": "src/map/tp_arrival.py",
@@ -4076,22 +4076,22 @@
       "path": "src/map/tp_baseline.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "1e5f03f3d5e237b6a2b3600f810cea836941034b240a6d5653f8bd4030995551",
-      "size": 1547
+      "sha256": "fe81d091402804b73fe8daffa25c5564e0e660dd08e832b0d13bad421bf56abc",
+      "size": 7128
     },
     {
       "path": "src/map/tracker.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "9716c01c170bc2abf2368954e19c38b6c1795dac67231e6447d55e074be3ef2e",
-      "size": 13296
+      "sha256": "0e2c7248168df3f99fa3ce41ecbb03ac50c1fe88a2a447def064871a46fe8c37",
+      "size": 13280
     },
     {
       "path": "src/map/wasd_navigation.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "cf4964a60bf783d771c3e7fd14a8766c56141e62dd37a95f4f79ef0c1447ee69",
-      "size": 21288
+      "sha256": "f4648a45e9eaaee3f87ee60c59b9fd713d2337abfb701710f118daca8c7009e8",
+      "size": 21263
     },
     {
       "path": "src/perception/__init__.py",
@@ -4146,15 +4146,15 @@
       "path": "src/perception/icon_multitrack.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "7f340c364b2326a509a4fa98380ff329e9a78e9c20f42a027d37a955a6204f40",
-      "size": 4218
+      "sha256": "32d72ece2ad1728ded1c5f9f790de54515d49d99b3bd78a21e60620de5ac6d03",
+      "size": 4689
     },
     {
       "path": "src/perception/icon_tracking.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "2cca0fb5a9952880906c4d7e60b9f35e5bd5ca265dfc33c6f1edd99d602f65b2",
-      "size": 25191
+      "sha256": "4c2169ecd51e9bc35ecef4ceabe30e531cb9b3d4658bae3d358a44f0dba60775",
+      "size": 32143
     },
     {
       "path": "src/perception/icons/__init__.py",
@@ -4237,8 +4237,8 @@
       "path": "src/perception/range_ocr.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "11dc61c1c6174a8b29b03f90dd9bdc9f696d96e78453d4c7df9d6a7a6183f809",
-      "size": 866
+      "sha256": "63cc6710e44fb241796d38156490977c3b930723e9f5282a4298f3f2987d80b2",
+      "size": 1817
     },
     {
       "path": "src/perception/sampled_discovery.py",
@@ -4258,8 +4258,8 @@
       "path": "src/perception/tiny_model.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "468d470e2966990f249d82de2990a6076dd9b462161c0b269ea4843c688ca715",
-      "size": 9359
+      "sha256": "3018815e56190d46d37955275633b13efe76473d99b5e940833de4a601c3c59d",
+      "size": 11134
     },
     {
       "path": "src/perception/trial_session.py",
@@ -4272,8 +4272,8 @@
       "path": "src/perception/world_range.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "d055917067a4a1bf3af2f03552131811a39718fa9c960a8264c0ebbea277eb46",
-      "size": 8690
+      "sha256": "74b65e75ad74568b35f6ba60c6f5597a6f82da6375eac954a1553c9c4f0793ef",
+      "size": 14016
     },
     {
       "path": "src/tasks/__init__.py",
@@ -4293,8 +4293,8 @@
       "path": "src/tasks/input_track_finish.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "5fd3bd8c08558172992cc47383280e3cfed78cf373ff119839143e19cace55f8",
-      "size": 2289
+      "sha256": "cbc4adf7edae75adb2e8a071158a507898cf9e740340adce8f83079a389fb4ea",
+      "size": 2314
     },
     {
       "path": "src/tasks/input_track_guard.py",
@@ -4314,15 +4314,15 @@
       "path": "src/tasks/input_track_policy.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "cdf3053caf799f9c2179591f35097b406af24e5076651721e99fc3f34eaee30c",
-      "size": 3267
+      "sha256": "b2008c878ce470ddd18f2a1e4a8ba6ab5e282b6f2e17f662123a86a54a4a9867",
+      "size": 3363
     },
     {
       "path": "src/tasks/input_track_replay.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "b0126f01fbf37bc807d48a13576029cbdc1dc436e445b8e565cb9a0ebe65a78f",
-      "size": 83128
+      "sha256": "b8784b43d63b3c8732af7d30dee5aab784487c28ec754867ad54254e9abcb6a9",
+      "size": 103598
     },
     {
       "path": "src/tasks/input_track_tolerant.py",
@@ -4342,8 +4342,8 @@
       "path": "src/tasks/onetime/special_kibo_scan_task.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "f71f07ca566a2c4624851fcb4b3d94abc0467dde6602dd60a6104e5de8512a64",
-      "size": 458826
+      "sha256": "c366d03ea3175b34cb167dbb4084e65a412715014bb7d6161af0eb4c9a7b1c9d",
+      "size": 589928
     },
     {
       "path": "src/tasks/recorded_feedback.py",
@@ -4356,22 +4356,22 @@
       "path": "src/tasks/recorded_follow.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "ec0bcedf67c9f820d2c1983af19539a7451bf57efa43e81dcc910bb661ca0d1e",
-      "size": 53684
+      "sha256": "24126d0b9c2578d8b76b8ea4a181dc7b3ec4c0174b87df017bc47812f00e31b8",
+      "size": 93651
     },
     {
       "path": "src/tasks/route_action_execution.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "78d7f1cf6ad0bc2986e2d7b9e4c4053b39cdddad6921870791de93e5bb485511",
-      "size": 3197
+      "sha256": "fde3a373c6664662c61a1300ff9dc006f006c12de3699dc2864ec3469455ca9d",
+      "size": 3523
     },
     {
       "path": "src/tasks/screen_state.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "6621d9683aecbb2e9332962c7e4a0d38ffbb913dbf09b58e29a1a2ae26e4c28c",
-      "size": 13042
+      "sha256": "c39635c57bc97f80b34a09b39af241583e3e12d1402380d36a5829bbd2f11a22",
+      "size": 23507
     },
     {
       "path": "tests/autopilot_settled_fixture.py",
@@ -4517,8 +4517,8 @@
       "path": "tests/test_altitude_arrow.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "08b0a39b184a3f7aa249e04de7a542f96ea9883ecb9706f0008f3e708e2220d9",
-      "size": 4978
+      "sha256": "c660fc6f3ac80c57bb54925dec7482cdbec80569e3117197a9a41362852f352d",
+      "size": 5254
     },
     {
       "path": "tests/test_altitude_dropout_replay.py",
@@ -4531,8 +4531,8 @@
       "path": "tests/test_altitude_frame_window.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "1583950ed019726a42dec902c20079646d9f2d94bf276fe42f22fd71ff0ae746",
-      "size": 5357
+      "sha256": "da4b34656e17f9c66012645327ca28463061fd9860d3b4236463038f2cb88f17",
+      "size": 6493
     },
     {
       "path": "tests/test_altitude_hold_receipt.py",
@@ -5042,8 +5042,8 @@
       "path": "tests/test_desktop_clr.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "b764c632129973b5873907af26690a2a3db0a4b1f0d5a443480e2076fdfe2154",
-      "size": 14355
+      "sha256": "2696629c47f43044658a1a80c6ca76d1fb1d0e3ca3e655feeecf30b20235fdac",
+      "size": 14935
     },
     {
       "path": "tests/test_desktop_contracts.py",
@@ -5091,8 +5091,8 @@
       "path": "tests/test_discovery_evidence.py",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "aad8238c318617ba425b50c26a88cd89b57b6f0315d9cf5822a699711bf14ad8",
-      "size": 12526
+      "sha256": "1313d568d1040803813b398cb20ef0767687e535bbb17adfffec99d22f3cf994",
+      "size": 13475
     },
     {
       "path": "tests/test_discovery_frame_pairing.py",
@@ -5203,8 +5203,8 @@
       "path": "tests/test_fixed_sites.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "1486551f8b8342bb9bcc2bd5e0bb339336816c5e9b830289f113e19551f48e7f",
-      "size": 35810
+      "sha256": "ef376c252699c3174ebaaa419e5127e4ec2f0c704ab44167b1703d38332edba4",
+      "size": 36443
     },
     {
       "path": "tests/test_flight_chain.py",
@@ -5315,8 +5315,8 @@
       "path": "tests/test_frontend_ui.py",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "e2983771e827e6c9d521db6a7a756d6d6332a2e8046af19e0763b6d74f7ebbe6",
-      "size": 34668
+      "sha256": "ec59661a186e5d1cf2f93e0f5afd1b03c7f71ab88bfea81d2176d61f7fb41c83",
+      "size": 35233
     },
     {
       "path": "tests/test_game_window_lookup.py",
@@ -5399,8 +5399,8 @@
       "path": "tests/test_hud_smoothing.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "0123fb811650b306e1534e6b8364dc017683aeec38d80932e8f1fec7f6cdf308",
-      "size": 10938
+      "sha256": "dfb798b0091150dc4a7829af1d66039dc66019768137754ca49f9e6261f0ceb4",
+      "size": 12739
     },
     {
       "path": "tests/test_icon_baseline.py",
@@ -5420,8 +5420,8 @@
       "path": "tests/test_icon_multitrack.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "9aa8078818aa93a77bea6b8a0b0308c924f557f41f5762f822560b31b02a62be",
-      "size": 7730
+      "sha256": "c8807f3f7d60f870b5b1b4d76b919b2dbcd65ca0e82969ee2c1e1449c38b3b11",
+      "size": 7732
     },
     {
       "path": "tests/test_icon_proposals.py",
@@ -5490,15 +5490,15 @@
       "path": "tests/test_input_track_dispatch_v23.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "1aaec74334767740b3ea724e84fa0c1eeb9dc977a6b0dc74cf476c9b33c31b0e",
-      "size": 10570
+      "sha256": "84a60e476ae8421e8e41cbea217ece07609c0648c1c81b459d7b64d1c695cc2f",
+      "size": 11849
     },
     {
       "path": "tests/test_input_track_display.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "2cdb59d1498d68a9509bc00d6dec3deb4c1baa3144dcd972a8936dcb2354d472",
-      "size": 16053
+      "sha256": "dbed0aab9cba4e58c8e60696a1c1eb4e838ba6d6670ff36cd20244752abc91fb",
+      "size": 17235
     },
     {
       "path": "tests/test_input_track_finish_v29.py",
@@ -5532,8 +5532,8 @@
       "path": "tests/test_input_track_launch_v21.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "feaa01588d7fd0a293e349e63f34858058655a7bc31a0505ecfa90635bfede12",
-      "size": 12904
+      "sha256": "718dd129a5745370a4ea6eb97901ddd59fb716cd531cad5e530cf3b5b89463a1",
+      "size": 46303
     },
     {
       "path": "tests/test_input_track_monitor_v28.py",
@@ -5567,8 +5567,8 @@
       "path": "tests/test_internal_resource_policy.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "080379183c75a24304ded75843e45c81bb2e0b4657ec2e7ee4a6b02691253d58",
-      "size": 4765
+      "sha256": "c68f9d626f888c61747b52f2ed54ca6cf0f6f29c5ff4f4163e0b181fc3a0acef",
+      "size": 4860
     },
     {
       "path": "tests/test_internal_test_bundle.py",
@@ -5651,8 +5651,8 @@
       "path": "tests/test_manual_observation.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "7509b51ab8e2491531ee5d6c41b7731351366696c444cf7735a6896b01ed3962",
-      "size": 13045
+      "sha256": "936bbf15a92699aa51be1422cf6711b3aec1195c4171e5ebe9d28a36158f2ec1",
+      "size": 29794
     },
     {
       "path": "tests/test_map_archive.py",
@@ -5665,8 +5665,8 @@
       "path": "tests/test_map_contracts.py",
       "category": "engineering",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "47fe078df140deb1531f4d303ca550a2efbf85a4982edcfb28f4e6c2006e6f72",
-      "size": 13860
+      "sha256": "e64b06c13a15f90b31cd146b95215ca3bc9e2e9ca79b4f4fb86b5f5566cb0e84",
+      "size": 14133
     },
     {
       "path": "tests/test_map_display.py",
@@ -5770,8 +5770,8 @@
       "path": "tests/test_parallel_altitude_replay.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "706524b6c16069e4966fb7939e3a895d7bc780a1f36ffbf53fe68667a5fb764a",
-      "size": 21967
+      "sha256": "b26a45f44a6c7f15be4cfdb020160554009854662f91b27b94c8199aad255898",
+      "size": 22081
     },
     {
       "path": "tests/test_patrol_failure_evidence.py",
@@ -5784,8 +5784,8 @@
       "path": "tests/test_patrol_fixes_g49.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "983629a5f699b857c6a394947464224c3d93ffef0df2d92101595fdf98ba4745",
-      "size": 14897
+      "sha256": "c53ceb5a28859b3cfce7470722c397053518de21b7093a5bbf75a82fe49aafaf",
+      "size": 16578
     },
     {
       "path": "tests/test_patrol_fixes_g50.py",
@@ -5812,8 +5812,8 @@
       "path": "tests/test_patrol_hud.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "2490a3c2c56ae4f81783997fd8cb5829aa0e4b526f7e83eef85c8ac0320021d5",
-      "size": 40465
+      "sha256": "04692222092db96d0a24d062ad5df0713cf9a85ae9e593f3d89785746f902097",
+      "size": 42498
     },
     {
       "path": "tests/test_patrol_last_result.py",
@@ -6001,8 +6001,8 @@
       "path": "tests/test_recorded_follow_full_route.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "4582f453bb979d490fb91699638bbc194dbcd22b4438220b7bf89d94c3e82a18",
-      "size": 78809
+      "sha256": "65a7c50a1680168cc5cc5fafa96de2229aa2350adf253a217de32374a56abbc0",
+      "size": 189768
     },
     {
       "path": "tests/test_recorded_follow_handoff.py",
@@ -6015,8 +6015,8 @@
       "path": "tests/test_recorded_follow_runtime.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "7081043614d08c530ffc8e9b2f638a7f00042bed67a5ba2fa3073781218cea28",
-      "size": 18914
+      "sha256": "4d97d52fec94e79fe7eee69e8be8437d9bc6c5964452b05b8657c9386651f925",
+      "size": 37958
     },
     {
       "path": "tests/test_recorded_follow_self_service.py",
@@ -6071,8 +6071,8 @@
       "path": "tests/test_recording_backend.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "1eb184cae33b32f730fa62c4e02bfb4a897d3ed9e199bf5c39236a0784444a2e",
-      "size": 24924
+      "sha256": "3d6455de9dfb21cd9c4322d60d916094a8bfd1da8e32567ab92fc0e93f060b86",
+      "size": 25359
     },
     {
       "path": "tests/test_recording_denoise.py",
@@ -6099,15 +6099,15 @@
       "path": "tests/test_recording_input_track.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "92e66259879d792e66dc39f4f5b350e91a21a1ee59e91920303923e15cbb77a2",
-      "size": 14137
+      "sha256": "a1492485d011e3f9dc72344ecd235a0c8bd261b84f21a1a49a0b9d70cb6108a4",
+      "size": 14102
     },
     {
       "path": "tests/test_recording_localizer_v26.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "cb6c0cd00e267735d981a0275774cbf78de57867f00117f599fb93deeca6f980",
-      "size": 11359
+      "sha256": "d156e462ad6f0f8fa5cda8f0367450c6494e8347f545c8a30d5ff45b924b3b86",
+      "size": 11363
     },
     {
       "path": "tests/test_recording_preview_contract.py",
@@ -6120,8 +6120,8 @@
       "path": "tests/test_recording_steady_v27.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "7c6c2e5e5221995b2c4b042eb03582ef8ad62ea231a8235abe442023e59d3fa0",
-      "size": 14945
+      "sha256": "c773ecc91a04ab989134e0558e53807f55cea09291fce52fd8ffe18c6ccf4dd2",
+      "size": 18091
     },
     {
       "path": "tests/test_recording_trace_geometry.py",
@@ -6148,8 +6148,8 @@
       "path": "tests/test_resource_https.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "4c1192d37d140b575b57c59090318f7874260c48c2d445f2393475facc91c140",
-      "size": 14496
+      "sha256": "a95c5161ba7d7f7dacb167e7ca2bf5cc026075ccaab5b928344bafa18f647d76",
+      "size": 14757
     },
     {
       "path": "tests/test_resource_setup.py",
@@ -6225,8 +6225,8 @@
       "path": "tests/test_runtime_identity.py",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "0a38792e7d7edc0600fc5f3e5efb2589321a22cbe28e03a44be2e98f30a0baa8",
-      "size": 12372
+      "sha256": "f2ee3bd8147e31532bb44d56fc4d215d5a02f133781d1d21ccd484f24f90fe1e",
+      "size": 13266
     },
     {
       "path": "tests/test_sampled_discovery.py",
@@ -6288,8 +6288,8 @@
       "path": "tests/test_screen_state.py",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "3b80a08f008b83340f106fb36a31eb7d287efb3719746620debf910420b3f210",
-      "size": 8247
+      "sha256": "06f72e34b19fa05f38a2314bab37f3de4d7509b94b978a51c0b726f4781e8b02",
+      "size": 13036
     },
     {
       "path": "tests/test_server_contracts.py",
@@ -6421,8 +6421,8 @@
       "path": "tests/test_tp_registration_handoff.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "8cbc30b7eded014ea617dc844decb18b21ac2358dc6cb540feaf04fd9db53a85",
-      "size": 10189
+      "sha256": "f5995c0223dac91508cb39f92adfeb4955bd887555f09183e74aff0f36258720",
+      "size": 13486
     },
     {
       "path": "tests/test_trajectory_continuity_v29.py",
@@ -6449,8 +6449,8 @@
       "path": "tests/test_two_map_resource_catalog.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "7aeb86891ad2be3f80150e459703f000bd11bc9fcb294aa1ec6d9ccb78101690",
-      "size": 10615
+      "sha256": "8683232ecc97a50fc62c72528ba4cb5c1b8095f6b91fb4d2f684e7a4442d4b2c",
+      "size": 10822
     },
     {
       "path": "tests/test_two_stage_evaluation.py",
@@ -6463,21 +6463,21 @@
       "path": "tests/test_ui_preferences.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "0cbc85ddbd900cd557c457f341600208030a045f834141bd45d81822ce044c31",
-      "size": 7236
+      "sha256": "c30f9f83f1cb7d4ebc5e7bfd082e47b17e1bd6441880b46afe791c7cb8b25269",
+      "size": 7315
     },
     {
       "path": "tests/test_vertical_arrow_pause.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "12088d297e5f6023a8bbdbe6acf442dddceb0120d635444af5ecfc5524a68a6c",
-      "size": 8352
+      "sha256": "9fad5b060c2f7d23e46c51e3f81e54493616b132e3e4168d4ada81fddf08bf76",
+      "size": 10043
     },
     {
       "path": "tests/test_viewer_contracts.py",
       "category": "engineering",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "4fd0c8b9400017c0dcc3304b19d90d77dba70a83c8bc3ea2b39fdab12a225c51",
+      "sha256": "d1ab7e7235b7f2d9e31947b069b28da849d10441f0eb59f00f1dd689089c2698",
       "size": 37468
     },
     {
@@ -6512,8 +6512,8 @@
       "path": "tests/test_window_chrome.py",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "8600adfc0f7f11f8e9695aea4ffeee69559ce04a588f424ca21cdbcdc9b14060",
-      "size": 3932
+      "sha256": "2c10e8e364d9b81853a2c17de49fa2e9960cbf31b6008f60d18f8daebfab8ea3",
+      "size": 4571
     },
     {
       "path": "tests/test_world_frame_guard.py",
@@ -6547,8 +6547,8 @@
       "path": "tools/audit_public_source.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "6dc1319f6ca1840fcb12e3c0f5eebdad472c9476482db00734316f63eb21bf9d",
-      "size": 6677
+      "sha256": "259bee274da1b34938096fd2d4044087bd5b8e0bb0392a68744f1ad352ade4b8",
+      "size": 6649
     },
     {
       "path": "tools/audit_unused_defs.py",
@@ -6596,8 +6596,8 @@
       "path": "tools/build_desktop.py",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "b74c6340f791f258f567bc466b274155358e0bd0d8ab9091c91f69ccb15be9fc",
-      "size": 17182
+      "sha256": "31c80df7e33c8e9b8e3272f91c6b06dd5bfaea5a52f53444391fed9c07b6ab0c",
+      "size": 24251
     },
     {
       "path": "tools/build_habitat_catalog.py",
@@ -6652,8 +6652,8 @@
       "path": "tools/check_desktop_artifact.py",
       "category": "engineering",
       "license": "NOASSERTION; engineering inventory only, source rights review pending",
-      "sha256": "765b398ea573b8c4b1e6ffbeaa23d381135c73f7cb608410696d17b5da6d4d20",
-      "size": 22426
+      "sha256": "c1dfa91ba67ffe8c4862e9d4648edea7f83bd56890b9fb2a16c45d4367870d6a",
+      "size": 26154
     },
     {
       "path": "tools/check_flight_nodes.py",
@@ -6736,8 +6736,8 @@
       "path": "tools/check_release.py",
       "category": "engineering",
       "license": "NOASSERTION; engineering record is not a project rights grant",
-      "sha256": "21508e0ec667148bdcc55a9c6b73f438caa6e1ecb8f68364085c6ce296cc76d0",
-      "size": 42329
+      "sha256": "e4e3867c548e6c6a8aa2fb6acaf839c06f441a5f88dbcac4cea14d19913d9e13",
+      "size": 42490
     },
     {
       "path": "tools/check_two_stage_clean.py",
@@ -6785,8 +6785,8 @@
       "path": "tools/download_map_portraits.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "d5706cbd1b311b88e6ac3a85e5124a8a023d5e2e0149053ff2df8660167bf963",
-      "size": 3204
+      "sha256": "d06b2c02b5dd988cdb640537bce7c80f0d00c7d55147836bbdc7a4e0bd6b8946",
+      "size": 3277
     },
     {
       "path": "tools/evaluate_navigation_evidence.py",
@@ -6904,14 +6904,14 @@
       "path": "tools/prepare_internal_resources.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "935d8a1799bd1db757c06f40f447961b14235ae0f0e5b60391717cb6e913e0c7",
-      "size": 8475
+      "sha256": "72a5d32d4c18a13660dcd2008b32bc33f6a45f67ecd086b63fc9e447c99534fe",
+      "size": 8643
     },
     {
       "path": "tools/prepare_internal_test_bundle.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "b4defdb850aef0195034259c626da363d35d94cf1ae9e5e167c3ef562884f865",
+      "sha256": "52612b68978f8387497b0539a2bc2ae06a29593204b6c41c7e3f22139b531399",
       "size": 20477
     },
     {
@@ -6925,8 +6925,8 @@
       "path": "tools/prepare_map_archives.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "3b8a4fb41a346c69c38e1153fd35fa751ac7450e4705c23f37cb6f23b4bffa1d",
-      "size": 7038
+      "sha256": "04ad7dfd5b0e3409f1851aae9916498c8fa448adab55f6d1b0d64d63af1a75f7",
+      "size": 7177
     },
     {
       "path": "tools/prepare_public_source.py",
@@ -6939,15 +6939,15 @@
       "path": "tools/prepare_runtime_bundle.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "b6d24d8b89918682e71ac49614d063d86d46dea893e405d6e87cc1fcfe327785",
+      "sha256": "4398814454e2cabce70695c635ab1c4d39383734be15e66a9548c2a1d52dbd47",
       "size": 5936
     },
     {
       "path": "tools/prepare_website_maps.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "e39ce8967a31cfbc334c6eb9d5ee8a854a09fda83a2e445d78c6c8d8a634e12f",
-      "size": 5226
+      "sha256": "eed8d4e82cfe5f3153b7e033e83581a7be0209d41df0f7ac2c1d981bd10b66e2",
+      "size": 5343
     },
     {
       "path": "tools/preview_apap_cleanup.py",
@@ -7079,14 +7079,14 @@
       "path": "tools/verify_development_environment.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "14affd1c67c61cc5ed882484225c97981ae17a712ecaad8c1f8e6450f5fd222a",
-      "size": 3067
+      "sha256": "b968661474e4f1ac04a420c1342830ff54f69bb7f8d9147698ad2038ff04e825",
+      "size": 3130
     },
     {
       "path": "tools/verify_frozen_resource_setup.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "8eda0665e69f46f01af1d8079df83a6183138b8de88a6933d3b4e4d6b109e7c3",
+      "sha256": "886520542f862425a2cecd0f9c236e95cd6ae810b9813bd0a3360723c7b13fc5",
       "size": 5709
     },
     {
@@ -7107,8 +7107,8 @@
       "path": "tools/verify_public_map_tiles.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "fcac8ab504a4cadf6bd54cf9f00f8eab2151ce71ef5bfe98abb74bf2d62c77a4",
-      "size": 6292
+      "sha256": "88b1ab73677c2189a04e8f87197628026b1f41b31bfedce1d3e759ccea3d077b",
+      "size": 6424
     },
     {
       "path": "tools/verify_shell_shadow.py",
@@ -7121,15 +7121,15 @@
       "path": "tools/verify_user_map_download.py",
       "category": "engineering",
       "license": "NOASSERTION",
-      "sha256": "a7a623f5ebc6ffe389d0a231db26e04619470abc720e8d4ad6b47965ca5be248",
+      "sha256": "9e5309fc2f8f585de0ff2e4081eaf75c62684375c6fef09bd89d66ad67c70258",
       "size": 7340
     },
     {
       "path": "uv.lock",
       "category": "engineering",
       "license": "NOASSERTION; engineering record is not a project rights grant",
-      "sha256": "6c323e629c5da6c5b63eb4f90b77316cd3622c38b4a46d1c67a8f5caa6d6f5e0",
-      "size": 79242
+      "sha256": "79758177760c7fca2a1d22b3845fdfe2a55632dd5e43566b8f31391932231708",
+      "size": 79247
     },
     {
       "path": "viewer/__init__.py",
@@ -7156,29 +7156,29 @@
       "path": "viewer/data.py",
       "category": "project-source",
       "license": "NOASSERTION; source rights/AGPL review pending",
-      "sha256": "5910cb11159f3c7390e6b70f35d7216a4917c9b762f1e7a706f032a2aed53de5",
-      "size": 119422
+      "sha256": "05e9ed722fcf83c86bccc37f0ead6a272fcbc3857583aa1f2682f329d5a5b3dd",
+      "size": 183842
     },
     {
       "path": "viewer/map_icons.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "e78769e80e2a9ea275183570899fdd46a426ea94d678f511f1c4ee368e487a1f",
-      "size": 1615
+      "sha256": "455de776f8437e469409c6a80b8334365571a3449834bb3f55bd0385cfe21e16",
+      "size": 1631
     },
     {
       "path": "viewer/result.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "ded9dc8eb87fbab79b42f11912b94443c87b79416979999493cf8480aa837c82",
-      "size": 9110
+      "sha256": "e40d8e205250df49c3be389ea9bab84196df28a5c485ea33ddd779b4e458f432",
+      "size": 11964
     },
     {
       "path": "viewer/trial_discoveries.py",
       "category": "project-source",
       "license": "NOASSERTION",
-      "sha256": "fad1787e07f7956b092cf6362fdf217f417cc36edfdfcccdfb15193d55791ff6",
-      "size": 15429
+      "sha256": "108c1d7acfee210cdbc6582d8845b07967b432a74a7912e962b1d973e5d30686",
+      "size": 16408
     }
   ],
   "deny_components": [

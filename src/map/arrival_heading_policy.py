@@ -26,6 +26,7 @@ from dataclasses import dataclass
 
 #: 朝向来源，按可信度从高到低。
 SOURCE_PINNED = "pinned"          # 配置写死（实测后固定）
+SOURCE_OFFICIAL = "official"      # 官方数据表默认落地朝向
 SOURCE_CACHE = "cache"            # 历史实测
 SOURCE_MINIMAP = "minimap"        # 小地图箭头（北向固定）
 SOURCE_BIGMAP = "bigmap"          # 大地图箭头
@@ -75,7 +76,8 @@ def pinned_heading(overrides, map_id: str, tp_xy) -> float | None:
 
 
 def resolve_arrival_heading(*, overrides, map_id: str, tp_xy,
-                            cached: float | None,
+                            official: float | None = None,
+                            cached: float | None = None,
                             minimap_probe=None,
                             bigmap_probe=None) -> HeadingResolution:
     """按三层优先级解析 TP 落地朝向。
@@ -93,6 +95,10 @@ def resolve_arrival_heading(*, overrides, map_id: str, tp_xy,
     pinned = pinned_heading(overrides, map_id, tp_xy)
     if pinned is not None:
         return HeadingResolution(pinned, SOURCE_PINNED, "配置中的实测固定值")
+
+    official_norm = normalize_heading(official)
+    if official_norm is not None:
+        return HeadingResolution(official_norm, SOURCE_OFFICIAL, "官方数据表默认落地朝向")
 
     cached_norm = normalize_heading(cached)
     if cached_norm is not None:

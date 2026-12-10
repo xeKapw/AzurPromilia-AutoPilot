@@ -254,11 +254,13 @@ class AAPatrolRunner(AutopilotPatrolRunner):
                 w0['actions'] = saved_w0_actions
         self._deferred_takeoff_climb = deferred_w0 or getattr(self.task, '_patrol_deferred_takeoff_climb', None)
         cfg = getattr(self.task, 'config', {}) or {}
-        if bool(cfg.get('3D地形防触底抬升', False)):
+        if bool(cfg.get('3D地形防触底抬升', False)) or bool(cfg.get('追踪距离Z校正', False)):
             self._terrain_alt = TerrainAltitudeLoop(
                 getattr(self.task, 'storage_root', None),
                 getattr(self.task, '_patrol_map_id', None),
                 departure,
+                # 仅旧开关授权巡航自动补升；「追踪距离Z校正」只更新估计与 HUD。
+                boosts_enabled=bool(cfg.get('3D地形防触底抬升', False)),
             )
             # 若 w0 执行了原地起飞爬升（含旧 altitude_seconds 或新版 actions 动作流），将其计入 3D 高度估计器
             if self._deferred_takeoff_climb is not None:
@@ -1619,6 +1621,17 @@ class AAPatrolRunner(AutopilotPatrolRunner):
             if receipt is not None:
                 record['hold_receipt'] = asdict(receipt)
             guard_reason = action.get('guard_failure') or 'no_dispatch'
+            retries = int(offer.get('_no_dispatch_retries', 0))
+            if (receipt is None and action.get('guard_failure') is None
+                    and self.act.holding and retries < 4):
+                offer['_no_dispatch_retries'] = retries + 1
+                self._vertical = None
+                record['status'] = 'retry_no_dispatch'
+                record['no_dispatch_retries'] = retries + 1
+                if action_id:
+                    self.task._patrol_action_unknown.discard(action_id)
+                self._vertical_queue.appendleft(offer)
+                return
             self.flight.release_all()
             if not getattr(self.flight, '_held_keys', None):
                 self._fallback_vertical_to_stationary(
@@ -2441,7 +2454,9 @@ class AAPatrolRunner(AutopilotPatrolRunner):
             if not self.act.holding or self.act.cancelled() or self.act.stats['holds'] != action['epoch']:
                 self._soft_degrade_vertical('hold_not_owned')
                 return
-            return  # 单帧采集抖动期间不续期、不鼠移、不补按，等待下一新鲜帧。
+            if self._before_yaw and self.guard.fresh_positive():
+                self.act.hold(self.clock.perf_counter(), allow_start=False)
+            return  # 单帧采集抖动期间保持 W 心跳保活、不鼠移、不补按，等待下一新鲜帧。
         if cmd.reason == 'vertical_arrow_pause':
             action = self._vertical
             if self.clock.monotonic() >= action['pause'][1]:
@@ -2454,7 +2469,9 @@ class AAPatrolRunner(AutopilotPatrolRunner):
                     or self.brain.cursor != action['pause'][2]):
                 self._soft_degrade_vertical('hold_not_owned')
                 return
-            return  # 此帧没有任何续期、鼠移、补按或队列派发。
+            if self._before_yaw and self.guard.fresh_positive():
+                self.act.hold(self.clock.perf_counter(), allow_start=False)
+            return  # 箭头短暂失读期间保持 W 心跳保活、不鼠移、不补按。
         if cmd.reason == 'shape_arrow_pause':
             active = self._shape_pause
             if (not active or not cmd.hold or not cmd.continue_only or cmd.yaw_pixels or cmd.brake or cmd.request
@@ -2534,11 +2551,11 @@ class AAPatrolRunner(AutopilotPatrolRunner):
             cruise_aligned = (
                 st.arrow_heading is not None
                 and self.brain.target is not None
-                and abs(getattr(cmd, 'yaw_pixels', 0) or 0) <= 120
+                and abs(getattr(cmd, 'yaw_pixels', 0) or 0) <= 150
                 and abs(angle_diff(
                     st.arrow_heading,
                     bearing(self.brain.target.xy[0] - st.position[0], self.brain.target.xy[1] - st.position[1]),
-                )) <= 18.0
+                )) <= 25.0
             )
         coord = self._vertical_coord()
         if not coord.try_dispatch_deferred(now, st, cmd, cruise_aligned=cruise_aligned):
@@ -2671,7 +2688,9 @@ class AAPatrolRunner(AutopilotPatrolRunner):
         action = getattr(self, '_vertical', None)
         queue = getattr(self, '_vertical_queue', None)
         if action or queue:
-            if reason in ('frame_miss', 'guard_stale', 'aa_renewal_stale'):
+            _snap = self.flight.vertical_hold_snapshot(action['token']) if action else None
+            _hb_expired = bool(_snap is not None and getattr(_snap, 'safety_reason', None) == 'heartbeat_deadline')
+            if reason in ('frame_miss', 'guard_stale', 'aa_renewal_stale', 'heartbeat_deadline') or _hb_expired:
                 if action and self._vertical_screen_guard():
                     latest = self.flight.vertical_hold_snapshot(action['token'])
                     held_s = float(latest.held_seconds or 0.0) if latest is not None else 0.0
@@ -2848,6 +2867,12 @@ class AAPatrolRunner(AutopilotPatrolRunner):
         task = self.task
         task._special_pose, task._special_pose_error = st.position, st.position_sigma
         task._special_pose_verified = False
+        # HUD 实时 XYZ：与基类一致，在节流返回前发布开关与实时高度；渲染线程不读高度环。
+        cfg = getattr(task, 'config', None) or {}
+        task._hud_xyz = bool(cfg.get('追踪距离Z校正', False))
+        terrain_alt = getattr(self, '_terrain_alt', None)
+        live_z = terrain_alt.live_est_z(now) if terrain_alt is not None else None
+        task._hud_z = float(live_z) if live_z is not None else None
         self.controller.heading = st.camera_yaw
         self._receive_io()
         if not force and self._aa_io_failure:
@@ -3121,6 +3146,9 @@ class AAPatrolRunner(AutopilotPatrolRunner):
             raise NavigationError(f'推荐导航报告写入失败：{self._aa_io_failure}')
 
 
-def follow_aa_route(task, controller, learning, route, origin, error, *, start_counter):
+def follow_aa_route(task, controller, learning, route, origin, error, *, start_counter,
+                    tracked_anchor=None, tracked_anchor_key="", meters_per_unit=None):
     learning.reset()
-    return AAPatrolRunner(task, controller, route, origin, error, start_counter=start_counter).run()
+    return AAPatrolRunner(task, controller, route, origin, error, start_counter=start_counter,
+                          tracked_anchor=tracked_anchor, tracked_anchor_key=tracked_anchor_key,
+                          meters_per_unit=meters_per_unit).run()

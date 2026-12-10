@@ -687,7 +687,7 @@ class NavEstimator:
                 if self.heading.hold_since is not None and reading.captured_at - self.heading.hold_since >= 1.5:
                     ratio = speed / self.cfg.speed
                     if 0.5 <= ratio <= 1.6:
-                        self.speed_gain = min(1.4, max(0.6, self.speed_gain + 0.08 * (ratio - self.speed_gain)))
+                        self.speed_gain = min(1.4, max(0.6, self.speed_gain + 0.15 * (ratio - self.speed_gain)))
         self._diagnose_odometry(reading, ok, nis, reason)
         return ok
 
@@ -703,10 +703,22 @@ class NavEstimator:
         previous_fix_at = self.pos.last_fix_at
         if source == 'sift_scale_guarded':
             allow_reset = False
+        pre_state, _ = self.pos.state_at(stamp)
         ok, nis, reason = self.pos.observe_position(fix.position, sigma, stamp, gate=gate, allow_reset=allow_reset)
         self._last_fix_fusion = dict(captured_at=stamp, fused=ok, reason=reason,
                                     nis=nis if math.isfinite(nis) else None, allow_reset=allow_reset)
         if ok:
+            if reason == "reset" and self.heading.holding:
+                pre_vx, pre_vy = float(pre_state[2]), float(pre_state[3])
+                pre_spd = math.hypot(pre_vx, pre_vy)
+                if pre_spd > 1.0 * self.cfg.units:
+                    dx = float(pre_state[0]) - float(fix.position[0])
+                    dy = float(pre_state[1]) - float(fix.position[1])
+                    along_err = (dx * pre_vx + dy * pre_vy) / pre_spd
+                    if along_err > 2.5 * self.cfg.units:
+                        self.speed_gain = max(0.6, self.speed_gain * 0.92)
+                    elif along_err < -2.5 * self.cfg.units:
+                        self.speed_gain = min(1.4, self.speed_gain * 1.08)
             if source == 'sift_scale_guarded':
                 # 几何备用可修正当前位置，但不独立续绝对锚预算/到点/镜头取证。
                 # 原last_fix_at不可被连续备用候选延长，仍受原10秒安全期限。

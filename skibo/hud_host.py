@@ -286,6 +286,10 @@ def _project_patrol(runtime, result):
             patrol['position'], patrol['heading'] = _xy(pose), _finite(pose.get('heading'))
     else:
         patrol['position'] = _xy(getattr(task, '_special_pose', None))
+    # 实时 XYZ 行由控制线程发布：开关关闭或旧任务无字段时不写键，保持默认 140 布局。
+    if getattr(task, '_hud_xyz', None) is True:
+        patrol['show_xyz'] = True
+        patrol['z'] = _finite(getattr(task, '_hud_z', None))
     index = _index(current.get('index'))
     # planned_routes 在任务选线后建立；不能回读全图航线库充当本轮总数。
     total = len(planned) if planned else _index(getattr(task, '_patrol_route_total', None))

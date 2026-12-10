@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { CloudUpload, Copy, Download, Ellipsis, Eraser, Folder, FolderUp, Footprints, ListChecks, LocateFixed, Plane, Plus, RotateCcw, Save, Sparkles, Trash2, Upload, Video } from 'lucide-react'
+import { Check, CloudUpload, Copy, Download, Ellipsis, Eraser, Folder, FolderUp, Footprints, ListChecks, LocateFixed, Plane, Plus, RotateCcw, Save, Sparkles, Trash2, Upload, Video } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { api, ApiError } from '@/lib/api'
 import { hasDialog, confirmAction } from '@/lib/dialogs'
@@ -46,6 +46,9 @@ export function RoutesPanel() {
   const folderInput = useRef<HTMLInputElement>(null)
   const [message, setMessage] = useState(''), [messageTone, setMessageTone] = useState<'info' | 'error'>('info')
   const [moreOpen, setMoreOpen] = useState(false), [newOpen, setNewOpen] = useState(false)
+  const folderFilter = useUi(s => s.routeFolderFilter)
+  const setFolderFilter = useUi(s => s.setRouteFolderFilter)
+  const [folderMenuOpen, setFolderMenuOpen] = useState(false)
   const [newFolderOpen, setNewFolderOpen] = useState(false), [newFolderInput, setNewFolderInput] = useState('')
   const quickScanItem = useConfigItem('快速扫描刷新')
   const quickScanOn = quickScanItem?.value === true
@@ -86,6 +89,17 @@ export function RoutesPanel() {
       return (a.name || a.id).localeCompare(b.name || b.id, 'zh-CN', { numeric: true, sensitivity: 'base' })
     })
   }, [allLibrary, routeMode, quickScanOn])
+  const effectiveFolderFilter =
+    folderFilter === '__all__' || folderFilter === '__default__' || folders.includes(folderFilter)
+      ? folderFilter
+      : '__all__'
+  const filteredLibrary = useMemo(() => {
+    if (effectiveFolderFilter === '__all__') return library
+    if (effectiveFolderFilter === '__default__') {
+      return library.filter(r => !(r.folder || '').trim())
+    }
+    return library.filter(r => (r.folder || '').trim() === effectiveFolderFilter)
+  }, [library, effectiveFolderFilter])
   const readonly = health.data?.readonly !== false || routes.data?.readonly !== false
   const followPending = useRecordedFollowPending()
   const verticalPending = useRecordedVerticalPending()
@@ -584,107 +598,176 @@ export function RoutesPanel() {
       </div>}
       <fieldset disabled={busy} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <div className="shrink-0 space-y-1.5 px-3 py-1.5">
-          <Select aria-label={routeMode === 'record' ? '录制线路库' : '普通线路库'} className="h-8 w-full text-xs" value={route?.id ?? ''} onValueChange={id => void choose(id)} options={[...library.map(r => routeLibraryOption(r)), ...(route && !library.some(r => r.id === route.id) ? [routeLibraryOption(route, true)] : [])]} placeholder="选择线路" />
-          {route && (
-            <>
-              <div className="flex items-center gap-1.5">
-                <span className="shrink-0 rounded-md border bg-muted/60 px-2 py-1 font-mono text-[11px] text-muted-foreground" title={`完整编号：${route.id}`}>{shortRouteId(route.id)}</span>
-                <Input aria-label="线路名称" className="h-8 min-w-0 flex-1 text-xs" maxLength={160} placeholder="输入线路名称" value={route.name} onFocus={() => draft.beginEdit('route:name')} onBlur={() => draft.endEdit('route:name')} onChange={event => draft.edit(r => { r.name = event.target.value }, 'route:name')} />
-                {!recorded && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={route.farm_profile ? 'secondary' : 'outline'}
-                    className="h-8 shrink-0 gap-1 px-2 text-[11px]"
-                    title={route.farm_profile ? '关闭当前线路的刷怪/刷闪工作站模式' : '将当前线路开启为刷怪/刷闪工作站'}
-                    onClick={() =>
-                      draft.edit((r) => {
-                        if (r.farm_profile) {
-                          r.farm_profile = null
-                        } else {
-                          r.farm_profile = {
-                            ...DEFAULT_FARM_PROFILE,
-                            actions: [...DEFAULT_FARM_PROFILE.actions],
-                            refresh_keys: [...DEFAULT_FARM_PROFILE.refresh_keys],
-                          }
-                        }
+          <div className="flex items-center gap-1.5">
+            <Popover open={newFolderOpen} onOpenChange={setNewFolderOpen}>
+              <PopoverTrigger asChild>
+                <span className="inline-flex shrink-0">
+                  <Select
+                    aria-label="线路文件夹筛选"
+                    className="h-8 w-[112px] shrink-0 text-xs"
+                    value={effectiveFolderFilter}
+                    onValueChange={val => {
+                      if (val === '__new__') {
+                        if (!readonly) setNewFolderOpen(true)
+                        return
+                      }
+                      setFolderFilter(val)
+                      const nextList =
+                        val === '__all__'
+                          ? library
+                          : val === '__default__'
+                            ? library.filter(r => !(r.folder || '').trim())
+                            : library.filter(r => (r.folder || '').trim() === val)
+                      if (nextList.length > 0 && (!route || !nextList.some(r => r.id === route.id)) && !draft.dirty) {
+                        void choose(nextList[0].id)
+                      }
+                    }}
+                    options={[
+                      { value: '__all__', label: '全部' },
+                      { value: '__default__', label: '默认' },
+                      ...folders.map(f => ({ value: f, label: f })),
+                      ...(!readonly ? [{ value: '__new__', label: '+ 新建文件夹' }] : []),
+                    ]}
+                  />
+                </span>
+              </PopoverTrigger>
+              <PopoverContent align="start" className="w-56 space-y-2 p-2.5">
+                <div className="text-xs font-medium">新建线路文件夹</div>
+                <Input
+                  value={newFolderInput}
+                  onChange={e => setNewFolderInput(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' && newFolderInput.trim()) {
+                      const name = newFolderInput.trim()
+                      void folderManage.mutateAsync({ action: 'create', name }).then(() => {
+                        setFolderFilter(name)
+                        setNewFolderInput('')
+                        setNewFolderOpen(false)
+                      }).catch(err => {
+                        setMessageTone('error')
+                        setMessage(err instanceof Error ? err.message : '新建文件夹失败')
                       })
                     }
-                  >
-                    <Sparkles className={route.farm_profile ? 'size-3 text-amber-500' : 'size-3 text-muted-foreground'} />
-                    {route.farm_profile ? '刷闪开' : '转刷闪'}
-                  </Button>
-                )}
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground">
-                  <Folder className="size-3" />
-                  <span>文件夹</span>
-                </span>
-                <Select
-                  aria-label="所属文件夹"
-                  className="h-7 min-w-0 flex-1 text-xs"
-                  value={(route.folder || '').trim() || '__default__'}
-                  onValueChange={val => draft.edit(r => { r.folder = val === '__default__' ? '' : val })}
-                  options={[
-                    { value: '__default__', label: '默认（未分组）' },
-                    ...folders.map(f => ({ value: f, label: f })),
-                  ]}
+                  }}
+                  maxLength={60}
+                  placeholder="输入文件夹名"
+                  className="h-7 text-xs"
                 />
-                <Popover open={newFolderOpen} onOpenChange={setNewFolderOpen}>
-                  <PopoverTrigger asChild>
-                    <Button size="sm" variant="outline" className="h-7 shrink-0 px-2 text-[11px]" disabled={readonly}>
-                      + 新建
-                    </Button>
-                  </PopoverTrigger>
-                  <PopoverContent align="end" className="w-56 space-y-2 p-2.5">
-                    <div className="text-xs font-medium">新建文件夹并归入当前路线</div>
-                    <Input
-                      value={newFolderInput}
-                      onChange={e => setNewFolderInput(e.target.value)}
-                      onKeyDown={e => {
-                        if (e.key === 'Enter' && newFolderInput.trim()) {
-                          const name = newFolderInput.trim()
-                          void folderManage.mutateAsync({ action: 'create', name }).then(() => {
-                            draft.edit(r => { r.folder = name })
-                            setNewFolderInput('')
-                            setNewFolderOpen(false)
-                          }).catch(err => {
-                            setMessageTone('error')
-                            setMessage(err instanceof Error ? err.message : '新建文件夹失败')
-                          })
-                        }
+                <div className="flex justify-end gap-1">
+                  <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px]" onClick={() => setNewFolderOpen(false)}>取消</Button>
+                  <Button
+                    size="sm"
+                    className="h-6 px-2 text-[11px]"
+                    disabled={!newFolderInput.trim() || folderManage.isPending}
+                    onClick={() => {
+                      const name = newFolderInput.trim()
+                      if (!name) return
+                      void folderManage.mutateAsync({ action: 'create', name }).then(() => {
+                        setFolderFilter(name)
+                        setNewFolderInput('')
+                        setNewFolderOpen(false)
+                      }).catch(err => {
+                        setMessageTone('error')
+                        setMessage(err instanceof Error ? err.message : '新建文件夹失败')
+                      })
+                    }}
+                  >
+                    确定
+                  </Button>
+                </div>
+              </PopoverContent>
+            </Popover>
+            <Select
+              aria-label={routeMode === 'record' ? '录制线路库' : '普通线路库'}
+              className="h-8 min-w-0 flex-1 text-xs"
+              value={
+                route && (filteredLibrary.some(r => r.id === route.id) || (effectiveFolderFilter === '__all__' || (effectiveFolderFilter === '__default__' ? !(route.folder || '').trim() : (route.folder || '').trim() === effectiveFolderFilter)))
+                  ? route.id
+                  : ''
+              }
+              onValueChange={id => void choose(id)}
+              options={[
+                ...filteredLibrary.map(r => routeLibraryOption(r)),
+                ...(route && !filteredLibrary.some(r => r.id === route.id) && (effectiveFolderFilter === '__all__' || (effectiveFolderFilter === '__default__' ? !(route.folder || '').trim() : (route.folder || '').trim() === effectiveFolderFilter))
+                  ? [routeLibraryOption(route, true)]
+                  : []),
+              ]}
+              placeholder={filteredLibrary.length === 0 ? '该文件夹暂无线路' : '选择线路'}
+            />
+          </div>
+          {route && (
+            <div className="flex items-center gap-1.5">
+              <span className="shrink-0 rounded-md border bg-muted/60 px-2 py-1 font-mono text-[11px] text-muted-foreground" title={`完整编号：${route.id}`}>{shortRouteId(route.id)}</span>
+              <Input aria-label="线路名称" className="h-8 min-w-0 flex-1 text-xs" maxLength={160} placeholder="输入线路名称" value={route.name} onFocus={() => draft.beginEdit('route:name')} onBlur={() => draft.endEdit('route:name')} onChange={event => draft.edit(r => { r.name = event.target.value }, 'route:name')} />
+              <Popover open={folderMenuOpen} onOpenChange={setFolderMenuOpen}>
+                <PopoverTrigger asChild>
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="outline"
+                    className="size-8 shrink-0"
+                    aria-label="调整所属文件夹"
+                    title={`所属文件夹：${(route.folder || '').trim() || '默认'}（点击修改）`}
+                    disabled={readonly}
+                  >
+                    <Folder className="size-3.5 text-muted-foreground" />
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent align="end" className="w-48 space-y-1 p-1.5">
+                  <div className="px-2 py-1 text-[11px] font-medium text-muted-foreground">归入文件夹</div>
+                  <button
+                    type="button"
+                    className="flex w-full items-center justify-between rounded px-2 py-1 text-left text-xs hover:bg-muted"
+                    onClick={() => {
+                      draft.edit(r => { r.folder = '' })
+                      setFolderMenuOpen(false)
+                    }}
+                  >
+                    <span>默认</span>
+                    {!(route.folder || '').trim() && <Check className="size-3.5 text-primary" />}
+                  </button>
+                  {folders.map(f => (
+                    <button
+                      key={f}
+                      type="button"
+                      className="flex w-full items-center justify-between rounded px-2 py-1 text-left text-xs hover:bg-muted"
+                      onClick={() => {
+                        draft.edit(r => { r.folder = f })
+                        setFolderMenuOpen(false)
                       }}
-                      maxLength={60}
-                      placeholder="输入文件夹名"
-                      className="h-7 text-xs"
-                    />
-                    <div className="flex justify-end gap-1">
-                      <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px]" onClick={() => setNewFolderOpen(false)}>取消</Button>
-                      <Button
-                        size="sm"
-                        className="h-6 px-2 text-[11px]"
-                        disabled={!newFolderInput.trim() || folderManage.isPending}
-                        onClick={() => {
-                          const name = newFolderInput.trim()
-                          if (!name) return
-                          void folderManage.mutateAsync({ action: 'create', name }).then(() => {
-                            draft.edit(r => { r.folder = name })
-                            setNewFolderInput('')
-                            setNewFolderOpen(false)
-                          }).catch(err => {
-                            setMessageTone('error')
-                            setMessage(err instanceof Error ? err.message : '新建文件夹失败')
-                          })
-                        }}
-                      >
-                        确定
-                      </Button>
-                    </div>
-                  </PopoverContent>
-                </Popover>
-              </div>
-            </>
+                    >
+                      <span className="truncate">{f}</span>
+                      {(route.folder || '').trim() === f && <Check className="size-3.5 shrink-0 text-primary" />}
+                    </button>
+                  ))}
+                </PopoverContent>
+              </Popover>
+              {!recorded && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={route.farm_profile ? 'secondary' : 'outline'}
+                  className="h-8 shrink-0 gap-1 px-2 text-[11px]"
+                  title={route.farm_profile ? '关闭当前线路的刷怪/刷闪工作站模式' : '将当前线路开启为刷怪/刷闪工作站'}
+                  onClick={() =>
+                    draft.edit((r) => {
+                      if (r.farm_profile) {
+                        r.farm_profile = null
+                      } else {
+                        r.farm_profile = {
+                          ...DEFAULT_FARM_PROFILE,
+                          actions: [...DEFAULT_FARM_PROFILE.actions],
+                          refresh_keys: [...DEFAULT_FARM_PROFILE.refresh_keys],
+                        }
+                      }
+                    })
+                  }
+                >
+                  <Sparkles className={route.farm_profile ? 'size-3 text-amber-500' : 'size-3 text-muted-foreground'} />
+                  {route.farm_profile ? '刷闪开' : '转刷闪'}
+                </Button>
+              )}
+            </div>
           )}
         </div>
         <div className="flex shrink-0 items-center justify-between gap-1 border-y bg-muted/20 px-3 py-1">

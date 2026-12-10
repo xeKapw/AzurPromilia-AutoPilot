@@ -23,6 +23,9 @@ def display_version(version):
     if isinstance(version, str):
         if version == '0.2.0.post75':
             return 'v0.2.0-75.4'
+        match = re.fullmatch(r'([0-9]+(?:\.[0-9]+){1,3})\.post([0-9]+)', version)
+        if match:
+            return f'v{match[1]}-{match[2]}'
         match = re.fullmatch(r'([0-9]+(?:\.[0-9]+){1,3})(a|b|rc)([0-9]+)', version)
         if match:
             return match[1] + ' ' + {'a': 'alpha', 'b': 'beta', 'rc': 'rc'}[match[2]]

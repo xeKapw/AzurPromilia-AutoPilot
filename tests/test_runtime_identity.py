@@ -80,13 +80,27 @@ class RuntimeIdentityContracts(unittest.TestCase):
         for version in ('0.1.0a', '0.1.0 alpha', 'D:/secret', '', True):
             with self.assertRaises(ValueError):
                 make_build_info(version, self.entries())
+
+    def test_post_package_version_build_and_public_display(self):
+        from skibo.diag_export import _app_version_tag
+        from skibo.github_update import CURRENT_VERSION
+        from skibo.runtime_identity import display_version
+        info = make_build_info('0.2.7.post88', self.entries(), '2026-12-08T00:00:00Z')
+        self.assertTrue(valid_build_info(info))
+        self.assertEqual(info['app_version'], '0.2.7.post88')
+        self.write_info(info)
+        self.assertEqual(RuntimeIdentity(self.resources, frozen=True).summary()['app_version'], 'v0.2.7-88')
+        self.assertEqual(display_version('0.2.0.post75'), 'v0.2.0-75.4')
         project = Path(__file__).resolve().parents[1]
         import tomllib
         metadata = tomllib.loads((project / 'pyproject.toml').read_text(encoding='utf-8'))
         lock = tomllib.loads((project / 'uv.lock').read_text(encoding='utf-8'))
-        self.assertEqual(metadata['project']['version'], '0.1.0a1')
+        self.assertEqual(metadata['project']['version'], '0.2.7.post88')
         self.assertEqual(next(row['version'] for row in lock['package']
-                              if row['name'] == metadata['project']['name']), '0.1.0a1')
+                              if row['name'] == metadata['project']['name']), '0.2.7.post88')
+        self.assertEqual(RuntimeIdentity(project, frozen=False).summary()['app_version'], CURRENT_VERSION)
+        self.assertEqual(CURRENT_VERSION, 'v0.2.7-88')
+        self.assertEqual(_app_version_tag(), CURRENT_VERSION)
 
     def test_frozen_frontend_hash_detects_changed_file(self):
         self.write_info(self.info());identity=RuntimeIdentity(self.resources,frozen=True)

@@ -21,7 +21,7 @@ import threading
 import time
 
 from skibo.hud_model import (
-    BUTTON_RECT, CONFIG_KEY, HUD_HEIGHT, HUD_WIDTH, MINIMAP_RECT, MISSING,
+    BUTTON_RECT, CONFIG_KEY, HUD_HEIGHT, HUD_WIDTH, HUD_XYZ_SHIFT, MINIMAP_RECT, MISSING,
     HudGeometry, HudState, Rect, contains, hud_enabled, project_minimap,
     project_snapshot, union_rect, heading_chevron,
 )
@@ -426,8 +426,8 @@ class _Win32Window:
         self._registered = True
         self._set_palette(self._state)
         self._fonts = {}
-        for name, size, weight in (('small', 12, 600), ('body', 13, 600), ('title', 14, 600),
-                                   ('metric', 17, 600)):
+        for name, size, weight in (('small', 12, 600), ('body', 13, 600),
+                                   ('title', 14, 600), ('metric', 17, 600)):
             font = g.LOGFONT()
             font.lfFaceName = 'Microsoft YaHei UI'
             font.lfHeight, font.lfWeight = -size, weight
@@ -677,10 +677,13 @@ class _Win32Window:
                 elif path:
                     px, py = path[0]
                     g.Ellipse(dc, px - 2, py - 2, px + 3, py + 3)
-            if minimap.target is not None:
-                px, py = minimap.target
-                g.SelectObject(dc, self._pens['primary'])
-                g.Ellipse(dc, px - 4, py - 4, px + 5, py + 5)
+            # 巡航态航点只画小圆点：不编号、不插旗，当前点位同样是圆点。
+            if not state.recording_id and not state.coordinates_only:
+                for point in minimap.waypoints:
+                    if point is None:
+                        continue
+                    px, py = point
+                    dot(px, py, 'muted_foreground', radius=2)
             if minimap.position is not None:
                 px, py = minimap.position
                 arrow = heading_chevron(minimap.position, state.heading)
@@ -700,20 +703,66 @@ class _Win32Window:
                 text(state.coordinate_text, (180, 56, 274, 82), font='body')
                 text('只读观察', (180, 82, 274, 102), color='muted_foreground', font='small')
                 return
+            # show_xyz 时状态行与三行指标统一下移，与 PIL 路径保持同一布局。
+            lift = HUD_XYZ_SHIFT if state.show_xyz else 0
+            if state.show_xyz:
+                # X/Y 用小字 muted 色，Z 用 metric 字号 primary 色，突出高度值。
+                position = state.position
+                xy_text = (f'X {position[0]:.1f}  Y {position[1]:.1f}'
+                           if position is not None else 'X —  Y —')
+                text(xy_text, (8, 32, 144, 53), color='muted_foreground', font='small')
+                text(f'Z {state.pos_z:.1f}' if state.pos_z is not None else 'Z —',
+                     (150, 30, 274, 55), color='primary', font='metric')
             # 状态/错误复用一行；三组小图形+数值避免说明标签撑开右栏。
-            dot(183, 41, 'warning' if state.info else status_color, radius=2)
-            text(state.info or state.status, (190, 33, 272, 50),
+            dot(183, 41 + lift, 'warning' if state.info else status_color, radius=2)
+            text(state.info or state.status, (190, 33 + lift, 272, 50 + lift),
                  color='warning' if state.info else status_color, font='small')
+            # 三行指标图标按墨迹对齐：左缘同为 178、右缘同为 190；垂直中心对齐各行文字。
+            def flag_icon(center):
+                top = center - 9.5
+                g.Polyline(dc, [(180, round(top)), (180, round(top + 16))])  # 旗杆
+                g.SelectObject(dc, self._brushes['muted_foreground'])
+                g.Polygon(dc, [(180, round(top)), (190, round(top + 4)), (180, round(top + 8))])  # 三角旗
+                g.Ellipse(dc, 178, round(top + 14), 183, round(top + 19))  # 底部圆点：旗杆立在这个点位上
+
+            def route_icon(center):
+                # lucide route：左下空心圆 + 右上空心圆 + S 形连线，与 hud_render 同几何。
+                scale = 12.0 / 20.0  # 24 视箱中图标横跨 x=2..22 共 20 单位
+
+                def px(x, y):
+                    return round(178 + (x - 2.) * scale), round(center + (y - 12.) * scale)
+
+                def ring(cx, cy):
+                    g.Ellipse(dc, round(cx - 1.9), round(cy - 1.9), round(cx + 1.9), round(cy + 1.9))
+                ring(180.4, center + 4.2)   # 左下空心圆
+                ring(187.6, center - 4.2)   # 右上空心圆
+                path = [px(9., 19.), px(17.5, 19.)]
+                for step in range(1, 13):   # 右凸半圆
+                    angle = math.pi * step / 12
+                    path.append(px(17.5 + 3.5 * math.sin(angle), 15.5 + 3.5 * math.cos(angle)))
+                path.append(px(6.5, 12.))
+                for step in range(1, 13):   # 左凸半圆
+                    angle = math.pi * step / 12
+                    path.append(px(6.5 - 3.5 * math.sin(angle), 8.5 + 3.5 * math.cos(angle)))
+                path.append(px(15., 5.))
+                g.Polyline(dc, path)
+
+            def clock_icon(center):
+                g.Ellipse(dc, 178, round(center - 6), 190, round(center + 6))  # 12px 圆环
+                g.Polyline(dc, [(184, round(center - 3)), (184, round(center + 1)),
+                                (187, round(center + 2))])
+
             g.SelectObject(dc, self._pens['muted_foreground'])
             g.SelectObject(dc, g.GetStockObject(c.NULL_BRUSH))
-            g.Ellipse(dc, 179, 60, 188, 69)  # 航点
-            text(state.point_metric, (196, 54, 272, 77), font='metric')
-            g.Polyline(dc, [(179, 92), (182, 85), (188, 92), (191, 85)])  # 航线
-            text(state.route_metric, (196, 79, 272, 102), font='metric')
+            flag_icon(65.0 + lift)
+            g.SelectObject(dc, g.GetStockObject(c.NULL_BRUSH))
+            text(state.point_metric, (196, 52 + lift, 272, 78 + lift), font='metric')
+            route_icon(91.0 + lift)   # S 形连线与空心圆共用同一支 1px muted 画笔
+            text(state.route_metric, (196, 78 + lift, 272, 104 + lift), font='metric')
             if not state.recording_id:
-                g.Ellipse(dc, 178, 112, 191, 125)  # 时间
-                g.Polyline(dc, [(184, 114), (184, 119), (188, 121)])
-                text(state.task_eta, (196, 106, 272, 132), font='body')
+                clock_icon(117.0 + lift)
+                # task_eta 是剩余时间粗估；「剩余约X分钟」较宽，用 small 字号并放宽右界避免省略号。
+                text(state.task_eta, (196, 104 + lift, 279, 130 + lift), font='small')
         finally:
             g.RestoreDC(dc, saved)
             g.EndPaint(hwnd, paint)

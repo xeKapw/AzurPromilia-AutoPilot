@@ -554,6 +554,7 @@ def detect_world_marker(frame, *, world_visible=True):
 
     raw_hits = []
     tpls = []
+    cnn_available = _get_world_buoy_cnn() is not None
     if rx1 - rx0 >= 40 and ry1 - ry0 >= 40:
         roi_full = frame[ry0:ry1, rx0:rx1, :3]
         fh, fw = roi_full.shape[:2]
@@ -583,56 +584,43 @@ def detect_world_marker(frame, *, world_visible=True):
                 uniq_cands.append((gx_h, gy_h))
             if len(uniq_cands) >= 28:
                 break
-        # 阶段二：3D 浮标 CNN 批量初判 + 原分辨率局部多尺度带掩码模板匹配（互补增强远距/逆光/半透明召回）
+        # 阶段二：3D 浮标 CNN 主导判定（HSV 仅作初筛；仅当 CNN 模型不可用时回退旧模板匹配）
         cnn_centers = [(gx_h * 2.0 + rx0, gy_h * 2.0 + ry0) for gx_h, gy_h in uniq_cands]
         cnn_preds = _predict_world_buoy_batch(frame, cnn_centers, sy)
-        patch_r = max(32, int(round(40 * sy)))
-        tpls = [t for t in (_get_special_world_template(sy * s) for s in (1.00, 0.92, 1.08, 0.84)) if t is not None]
-        for cand_i, (gx_h, gy_h) in enumerate(uniq_cands):
-            gx_f, gy_f = gx_h * 2.0, gy_h * 2.0
-            px0 = max(0, int(round(gx_f)) - patch_r)
-            py0 = max(0, int(round(gy_f)) - patch_r)
-            px1 = min(fw, int(round(gx_f)) + patch_r)
-            py1 = min(fh, int(round(gy_f)) + patch_r)
-            patch = roi_full[py0:py1, px0:px1]
-            best_score, best_xy, best_th, best_tw = -1.0, None, 31, 25
-            for s_idx, (tpl_bgr, tpl_mask) in enumerate(tpls):
-                th, tw = tpl_bgr.shape[:2]
-                if patch.shape[0] < th + 1 or patch.shape[1] < tw + 1:
-                    continue
-                res = cv2.matchTemplate(patch, tpl_bgr, cv2.TM_CCOEFF_NORMED, mask=tpl_mask)
-                res = np.where(np.isfinite(res), res, -1.0)
-                _, mx, _, loc = cv2.minMaxLoc(res)
-                if np.isfinite(mx) and mx > best_score:
-                    best_score = float(mx)
-                    best_xy = (float(px0 + loc[0] + tw / 2.0 + rx0),
-                               float(py0 + loc[1] + th / 2.0 + ry0))
-                    best_th, best_tw = th, tw
-                if s_idx == 0 and (best_score >= 0.80 or best_score < 0.38):
-                    break
-            cpred = cnn_preds[cand_i] if cand_i < len(cnn_preds) else None
-            # CNN 明确否决：若 4 分类 3D 浮标 CNN 判定为非特殊奇波（background/other_icon/egg），仅极高模板分 (>=0.84) 才允许放行
-            if cpred is not None and cpred.label != "special_kibo" and best_score < 0.84:
-                continue
-            cnn_sp_ok = (cpred is not None and cpred.label == "special_kibo"
-                         and cpred.confidence >= 0.90 and cpred.margin >= 0.65)
-            hit_xy = best_xy if best_xy is not None else cnn_centers[cand_i]
-            if hit_xy is not None and not _in_ui_excl(hit_xy[0], hit_xy[1]):
-                if best_score >= 0.74:
+        if cnn_available:
+            for cand_i, hit_xy in enumerate(cnn_centers):
+                cpred = cnn_preds[cand_i] if cand_i < len(cnn_preds) else None
+                if (cpred is not None and cpred.label == "special_kibo"
+                        and cpred.confidence >= 0.80 and cpred.margin >= 0.40
+                        and not _in_ui_excl(hit_xy[0], hit_xy[1])):
+                    raw_hits.append((hit_xy, round(float(cpred.confidence), 4)))
+        else:
+            patch_r = max(32, int(round(40 * sy)))
+            tpls = [t for t in (_get_special_world_template(sy * s) for s in (1.00, 0.92, 1.08, 0.84)) if t is not None]
+            for cand_i, (gx_h, gy_h) in enumerate(uniq_cands):
+                gx_f, gy_f = gx_h * 2.0, gy_h * 2.0
+                px0 = max(0, int(round(gx_f)) - patch_r)
+                py0 = max(0, int(round(gy_f)) - patch_r)
+                px1 = min(fw, int(round(gx_f)) + patch_r)
+                py1 = min(fh, int(round(gy_f)) + patch_r)
+                patch = roi_full[py0:py1, px0:px1]
+                best_score, best_xy = -1.0, None
+                for s_idx, (tpl_bgr, tpl_mask) in enumerate(tpls):
+                    th, tw = tpl_bgr.shape[:2]
+                    if patch.shape[0] < th + 1 or patch.shape[1] < tw + 1:
+                        continue
+                    res = cv2.matchTemplate(patch, tpl_bgr, cv2.TM_CCOEFF_NORMED, mask=tpl_mask)
+                    res = np.where(np.isfinite(res), res, -1.0)
+                    _, mx, _, loc = cv2.minMaxLoc(res)
+                    if np.isfinite(mx) and mx > best_score:
+                        best_score = float(mx)
+                        best_xy = (float(px0 + loc[0] + tw / 2.0 + rx0),
+                                   float(py0 + loc[1] + th / 2.0 + ry0))
+                    if s_idx == 0 and (best_score >= 0.80 or best_score < 0.38):
+                        break
+                hit_xy = best_xy if best_xy is not None else cnn_centers[cand_i]
+                if hit_xy is not None and not _in_ui_excl(hit_xy[0], hit_xy[1]) and best_score >= 0.74:
                     raw_hits.append((hit_xy, round(best_score, 4)))
-                elif cnn_sp_ok and best_score >= 0.66:
-                    # 模板达到 0.66+ 且高置信 CNN 确认时，还需下方存在适度白色距离文字带（排除暗草地 wcnt=0 与大面积白天空 wcnt>420）
-                    cx_b, cy_b = hit_xy
-                    by0 = min(height, int(cy_b + best_th * 0.45) + int(4 * sy))
-                    by1 = min(height, int(cy_b + best_th * 0.45) + int(46 * sy))
-                    bx0 = max(0, int(cx_b - best_tw * 0.7) - int(14 * sx))
-                    bx1 = min(width, int(cx_b + best_tw * 0.7) + int(14 * sx))
-                    band_bgr = frame[by0:by1, bx0:bx1, :3]
-                    if band_bgr.size > 0:
-                        bhsv = cv2.cvtColor(band_bgr, cv2.COLOR_BGR2HSV)
-                        wcnt = int(((bhsv[:, :, 2] >= 220) & (bhsv[:, :, 1] <= 70)).sum())
-                        if 14 * sy * sx <= wcnt <= 420 * sy * sx:
-                            raw_hits.append((hit_xy, round(max(best_score, 0.70), 4)))
     if raw_hits:
         raw_hits.sort(key=lambda item: item[1], reverse=True)
         out = []
@@ -643,8 +631,8 @@ def detect_world_marker(frame, *, world_visible=True):
             if len(out) >= 4:
                 break
         return out
-    # 仅在模板资源缺失时才启用旧纯颜色结构兜底，避免正常情况下背景误报漏入
-    if tpls or rx1 - rx0 < 40 or ry1 - ry0 < 40:
+    # 仅在 CNN 与模板资源都缺失时才启用旧纯颜色结构兜底，避免正常情况下背景误报漏入
+    if cnn_available or tpls or rx1 - rx0 < 40 or ry1 - ry0 < 40:
         return []
     purple_strict = ((hsv_half[:, :, 0] >= 108) & (hsv_half[:, :, 0] <= 142) &
                      (hsv_half[:, :, 1] >= 75) & (hsv_half[:, :, 2] >= 100))
@@ -913,50 +901,45 @@ def detect_egg_world(frame, *, world_visible=True):
                 uniq_ec.append((gx_h, gy_h))
             if len(uniq_ec) >= 24:
                 break
-        patch_r = max(32, int(round(40 * sy)))
-        etpls = [t for t in (_get_egg_world_template(sy * s) for s in (1.00, 0.92, 1.08, 0.84)) if t is not None]
         ecnn_centers = [(gx_h * 2.0 + rx0, gy_h * 2.0 + ry0) for gx_h, gy_h in uniq_ec]
         ecnn_preds = _predict_world_buoy_batch(frame, ecnn_centers, sy)
+        ecnn_available = any(p is not None for p in ecnn_preds)
         tpl_hits = []
-        for cand_i, (gx_h, gy_h) in enumerate(uniq_ec):
-            gx_f, gy_f = gx_h * 2.0, gy_h * 2.0
-            px0 = max(0, int(round(gx_f)) - patch_r)
-            py0 = max(0, int(round(gy_f)) - patch_r)
-            px1 = min(fw, int(round(gx_f)) + patch_r)
-            py1 = min(fh, int(round(gy_f)) + patch_r)
-            patch = roi_full[py0:py1, px0:px1]
-            best_score, best_xy, best_th, best_tw = -1.0, None, 31, 25
-            for s_idx, (tb, tm) in enumerate(etpls):
-                th, tw = tb.shape[:2]
-                if patch.shape[0] < th + 1 or patch.shape[1] < tw + 1:
-                    continue
-                res = cv2.matchTemplate(patch, tb, cv2.TM_CCOEFF_NORMED, mask=tm)
-                res = np.where(np.isfinite(res), res, -1.0)
-                _, mx, _, loc = cv2.minMaxLoc(res)
-                if np.isfinite(mx) and mx > best_score:
-                    best_score = float(mx)
-                    best_xy = (float(px0 + loc[0] + tw / 2.0 + rx0),
-                               float(py0 + loc[1] + th / 2.0 + ry0))
-                    best_th, best_tw = th, tw
-                if s_idx == 0 and (best_score >= 0.80 or best_score < 0.38):
-                    break
-            epred = ecnn_preds[cand_i] if cand_i < len(ecnn_preds) else None
-            # CNN 明确否决：若 4 分类 3D 浮标 CNN 判定为 other_icon/background/special_kibo，仅极高模板分 (>=0.85) 才放行
-            if epred is not None and epred.label != "egg" and best_score < 0.85:
-                continue
-            cnn_egg_ok = (epred is not None and epred.label == "egg"
-                          and epred.confidence >= 0.90 and epred.margin >= 0.65)
-            hit_xy = best_xy if best_xy is not None else ecnn_centers[cand_i]
-            if hit_xy is not None and (best_score >= 0.74 or (cnn_egg_ok and best_score >= 0.65)):
-                cx, cy = hit_xy
-                if best_score >= 0.78 or (cnn_egg_ok and best_score >= 0.68):
-                    tpl_hits.append(((round(cx), round(cy)), round(max(best_score, 0.70), 4)))
-                else:
-                    band = white[min(height, int(cy + best_th * 0.5) + int(4 * sy)):min(height, int(cy + best_th * 0.5) + int(48 * sy)),
-                                 max(0, int(cx - best_tw * 0.6) - int(12 * sx)):min(width, int(cx + best_tw * 0.6) + int(12 * sx))]
-                    wcnt = int(band.sum())
-                    if 14 * sy * sx <= wcnt <= 420 * sy * sx:
-                        tpl_hits.append(((round(cx), round(cy)), round(best_score, 4)))
+        if ecnn_available:
+            for cand_i, hit_xy in enumerate(ecnn_centers):
+                epred = ecnn_preds[cand_i] if cand_i < len(ecnn_preds) else None
+                if (epred is not None and epred.label == "egg"
+                        and epred.confidence >= 0.80 and epred.margin >= 0.40):
+                    cx, cy = hit_xy
+                    tpl_hits.append(((round(cx), round(cy)), round(float(epred.confidence), 4)))
+        else:
+            patch_r = max(32, int(round(40 * sy)))
+            etpls = [t for t in (_get_egg_world_template(sy * s) for s in (1.00, 0.92, 1.08, 0.84)) if t is not None]
+            for cand_i, (gx_h, gy_h) in enumerate(uniq_ec):
+                gx_f, gy_f = gx_h * 2.0, gy_h * 2.0
+                px0 = max(0, int(round(gx_f)) - patch_r)
+                py0 = max(0, int(round(gy_f)) - patch_r)
+                px1 = min(fw, int(round(gx_f)) + patch_r)
+                py1 = min(fh, int(round(gy_f)) + patch_r)
+                patch = roi_full[py0:py1, px0:px1]
+                best_score, best_xy = -1.0, None
+                for s_idx, (tb, tm) in enumerate(etpls):
+                    th, tw = tb.shape[:2]
+                    if patch.shape[0] < th + 1 or patch.shape[1] < tw + 1:
+                        continue
+                    res = cv2.matchTemplate(patch, tb, cv2.TM_CCOEFF_NORMED, mask=tm)
+                    res = np.where(np.isfinite(res), res, -1.0)
+                    _, mx, _, loc = cv2.minMaxLoc(res)
+                    if np.isfinite(mx) and mx > best_score:
+                        best_score = float(mx)
+                        best_xy = (float(px0 + loc[0] + tw / 2.0 + rx0),
+                                   float(py0 + loc[1] + th / 2.0 + ry0))
+                    if s_idx == 0 and (best_score >= 0.80 or best_score < 0.38):
+                        break
+                hit_xy = best_xy if best_xy is not None else ecnn_centers[cand_i]
+                if hit_xy is not None and best_score >= 0.74:
+                    cx, cy = hit_xy
+                    tpl_hits.append(((round(cx), round(cy)), round(best_score, 4)))
         tpl_hits.sort(key=lambda item: item[1], reverse=True)
         for center, _score in tpl_hits:
             ecx, ecy = float(center[0]), float(center[1])
@@ -964,8 +947,8 @@ def detect_egg_world(frame, *, world_visible=True):
                 continue
             if all(math.hypot(center[0] - oc[0], center[1] - oc[1]) > 24.0 * sy for oc, _, _ in out):
                 out.append((center, int(180 * sy * sx), int(60 * sy * sx)))
-    # 2. 形态学白壳+金核+下方文字带结构兜底：仅在模板资源缺失时启用，且限定在裁切区内（避免全屏 1080p 白耗 ~56ms）
-    if not etpls and rx1 - rx0 >= 40 and ry1 - ry0 >= 40:
+    # 2. 形态学白壳+金核+下方文字带结构兜底：仅在 CNN 与模板资源都缺失时启用
+    if not ecnn_available and not etpls and rx1 - rx0 >= 40 and ry1 - ry0 >= 40:
         for (gx_l, gy_l), area, inner, (bx_l, by_l, bw, bh) in _egg_shells(roi_full, scale, world=True):
             gx, gy = gx_l + rx0, gy_l + ry0
             bx, by = bx_l + rx0, by_l + ry0

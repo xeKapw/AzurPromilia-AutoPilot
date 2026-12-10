@@ -12,7 +12,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .tiny_model import ARCHITECTURE, TinyIconClassifier, probabilities
+from .tiny_model import ARCHITECTURE, CONV3_ARCHITECTURE, TinyIconClassifier, probabilities
+
+SUPPORTED_ARCHITECTURES = (ARCHITECTURE, CONV3_ARCHITECTURE)
 
 CLASSES_4 = ("egg", "special_kibo", "other_icon", "background")
 PATCH_SIZE = 32
@@ -58,8 +60,8 @@ class IconCnn4Classifier:
         self.classes = tuple(classes)
 
     @classmethod
-    def initialize(cls, *, seed: int = 76, classes: tuple[str, ...] = CLASSES_4) -> "IconCnn4Classifier":
-        return cls(TinyIconClassifier.initialize(len(classes), seed=seed, architecture=ARCHITECTURE), classes)
+    def initialize(cls, *, seed: int = 76, classes: tuple[str, ...] = CLASSES_4, architecture: str = ARCHITECTURE) -> "IconCnn4Classifier":
+        return cls(TinyIconClassifier.initialize(len(classes), seed=seed, architecture=architecture), classes)
 
     def save(self, path: str | Path) -> Path:
         target = Path(path)
@@ -80,10 +82,11 @@ class IconCnn4Classifier:
             raise ValueError("图标模型超过8MiB上限")
         with np.load(path, allow_pickle=False) as data:
             meta = json.loads(str(data["meta"].item()))
-            if (meta.get("architecture") != ARCHITECTURE or meta.get("patch_size") != PATCH_SIZE
+            arch = meta.get("architecture")
+            if (arch not in SUPPORTED_ARCHITECTURES or meta.get("patch_size") != PATCH_SIZE
                     or tuple(meta.get("classes", ())) != CLASSES_4):
                 raise ValueError("图标模型结构、类别顺序或裁片尺寸不兼容")
-            reference = TinyIconClassifier.initialize(len(CLASSES_4), architecture=ARCHITECTURE)
+            reference = TinyIconClassifier.initialize(len(CLASSES_4), architecture=arch)
             expected = {f"p_{key}" for key in reference.parameters} | {"meta"}
             if set(data.files) != expected:
                 raise ValueError("图标模型权重键不完整")
@@ -93,7 +96,7 @@ class IconCnn4Classifier:
                 if weights.shape != value.shape or not np.isfinite(weights).all():
                     raise ValueError(f"图标模型权重{key}尺寸或数值无效")
                 params[key] = weights
-        return cls(TinyIconClassifier(params, architecture=ARCHITECTURE), CLASSES_4)
+        return cls(TinyIconClassifier(params, architecture=arch), CLASSES_4)
 
     def predict_batch(self, batch_chw: np.ndarray) -> list[IconPrediction]:
         logits = self.model.forward(batch_chw.astype(np.float32), training=False)
@@ -130,6 +133,7 @@ def train_icon_cnn4(
     weight_decay: float = 2e-4,
     seed: int = 76,
     val_ratio: float = 0.15,
+    architecture: str = ARCHITECTURE,
 ) -> tuple[IconCnn4Classifier, dict]:
     """使用 Adam + 余弦退火训练 4 分类微型图标 CNN。"""
     rng = np.random.default_rng(seed)
@@ -139,7 +143,7 @@ def train_icon_cnn4(
     val_idx = idx[:n_val]
     tr_idx = idx[n_val:] if n_val else idx
 
-    clf = IconCnn4Classifier.initialize(seed=seed, classes=classes)
+    clf = IconCnn4Classifier.initialize(seed=seed, classes=classes, architecture=architecture)
     params = clf.model.parameters
     m = {k: np.zeros_like(v) for k, v in params.items()}
     v = {k: np.zeros_like(v) for k, v in params.items()}

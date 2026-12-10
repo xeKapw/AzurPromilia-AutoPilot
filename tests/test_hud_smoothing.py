@@ -6,8 +6,9 @@ import unittest
 from unittest.mock import Mock, patch
 
 from skibo import patrol_hud
-from skibo.hud_model import HudState, HUD_WIDTH, HUD_HEIGHT
-from skibo.hud_render import render_hud, FONT_SIZES
+from skibo.hud_model import HudState, HUD_WIDTH, HUD_HEIGHT, project_snapshot
+from skibo.hud_render import (FONT_SIZES, METRIC_ICON_INK_LEFT, METRIC_ICON_INK_RIGHT,
+                              METRIC_TEXT_LEFT, render_hud)
 
 
 class HudSmoothingTests(unittest.TestCase):
@@ -26,6 +27,31 @@ class HudSmoothingTests(unittest.TestCase):
             state = replace(HudState(), theme=theme, palette='neutral',
                             route_name='很长的航线名称需要省略而不是撑大窗口', info='起飞被中断：具体原因')
             self.assertEqual(render_hud(state).size, (HUD_WIDTH, HUD_HEIGHT))
+
+    def test_metric_rows_share_icon_slot_text_start_and_centerline(self):
+        """三枚图标按墨迹 bbox 对齐：左缘 178、右缘 190，垂直中心对齐同行文字墨迹中心。"""
+        state = project_snapshot({'running': True, 'patrol': {
+            'route_id': '125', 'route_name': '临风驿道', 'points': [[0, 0], [100, 100]],
+            'position': [30, 20], 'cursor': 0, 'remaining_routes': 8, 'total_routes': 9,
+            'passed_waypoints': 1, 'total_waypoints': 9, 'task_eta_seconds': 2040}})
+        image = render_hud(state)
+        pixels = image.load()
+
+        def ink(x0, x1, y0, y1):
+            found = [(x, y) for y in range(y0, y1) for x in range(x0, x1)
+                     if pixels[x, y][3] > 128 and sum(pixels[x, y][:3]) / 3 > 55]
+            xs, ys = zip(*found)
+            return min(xs), min(ys), max(xs), max(ys)
+
+        # 行带按三行文字框切分；对齐基准是同行的文字墨迹，而不是槽位中线。
+        for y0, y1 in ((48, 80), (80, 105), (105, 136)):
+            left, top, right, bottom = ink(170, 195, y0, y1)
+            _, text_top, _, text_bottom = ink(196, 280, y0, y1)
+            self.assertEqual(left, METRIC_ICON_INK_LEFT)                 # 图标墨迹左缘一致
+            self.assertEqual(right, METRIC_ICON_INK_RIGHT)               # 图标墨迹右缘一致
+            self.assertEqual(METRIC_TEXT_LEFT - right, 6)                # 右缘到文字框左缘 6px
+            self.assertLessEqual(abs((top + bottom) / 2 - (text_top + text_bottom) / 2), 1)  # 垂直中心
+            self.assertIn(ink(196, 280, y0, y1)[0], (196, 197, 198))     # 文字墨迹左缘 = 框左 + 字形侧距
 
     def test_suspend_waits_for_actual_hide_and_nested_scope(self):
         token = object()

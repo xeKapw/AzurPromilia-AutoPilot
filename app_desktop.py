@@ -374,15 +374,24 @@ def main(args, startup):
     if args.real and not is_admin():
         notify_error('真实引擎需要管理员权限。请显式使用管理员入口并添加 --real；默认入口始终为无游戏输入的演示模式。')
         return 1
-    if not args.serve_only and not use_browser and not webview2_version():
-        notify_error(f'未检测到 Microsoft Edge WebView2 Runtime。\n请安装官方 Evergreen Runtime 后重试：\n{WEBVIEW2_DOWNLOAD}\n也可显式使用 --browser 备用入口。')
-        return 1
-    if not args.dev and not child_worker and not (DIST / 'index.html').is_file():
-        notify_error('前端构建缺失。请运行 tools/frontend.ps1 run build 或重新解压完整目录包。', show_dialog=not args.serve_only)
-        return 1
+    native_host = ROOT / 'native' / 'apap_desktop_host.exe'
+    use_native_host = False
+    if not args.serve_only and not use_browser:
+        from skibo.runtime_requirements import ensure_runtime_requirements, runtime_requirements
+        dependencies = runtime_requirements()
+        dotnet_available = any(row['id'] == 'dotnet_desktop8' and row['available'] for row in dependencies)
+        use_native_host = (not args.smoke_test
+                           and os.environ.get('APAP_NATIVE_DESKTOP', '1').strip() != '0'
+                           and native_host.is_file() and dotnet_available)
+        required = ['webview2', 'dotnet_desktop8' if use_native_host else 'net_framework']
+        if any(not row['available'] for row in dependencies if row['id'] in required):
+            feedback.close()
+        if not ensure_runtime_requirements(required):
+            return 1
     if not args.serve_only and not use_browser:
         from skibo.desktop_network import configure_loopback_proxy_bypass
         configure_loopback_proxy_bypass()
+    if not args.serve_only and not use_browser and not use_native_host:
         from skibo.desktop_clr import prepare_desktop_clr
         feedback.update('APAP 正在准备原生桌面组件…')
         try:
@@ -392,6 +401,9 @@ def main(args, startup):
         except Exception as exc:
             notify_error(f'桌面窗口初始化失败，尚未启动引擎：{exc}')
             return 1
+    if not args.dev and not child_worker and not (DIST / 'index.html').is_file():
+        notify_error('前端构建缺失。请运行 tools/frontend.ps1 run build 或重新解压完整目录包。', show_dialog=not args.serve_only)
+        return 1
     manager = None
     worker = None
     if child_worker:
@@ -402,6 +414,11 @@ def main(args, startup):
     elif args.real and not args.smoke_test:
         from skibo.child_session import ChildSessionManager
         manager = ChildSessionManager(root, ROOT, force_child=getattr(args, 'child_session', False))
+        if manager.mode == 'child' and not args.serve_only and not use_browser:
+            if not any(row['id'] == 'dotnet_desktop8' and row['available'] for row in runtime_requirements()):
+                feedback.close()
+            if not ensure_runtime_requirements(['dotnet_desktop8']):
+                return 1
 
     if args.port:
         port = args.port
@@ -530,12 +547,6 @@ def main(args, startup):
             icon = ROOT / 'assets/brand/apap.ico'
             webview_storage = root / 'desktop-profile' / 'webview2'
             webview_storage.mkdir(parents=True, exist_ok=True)
-            native_host = ROOT / 'native' / 'apap_desktop_host.exe'
-            use_native_host = (
-                not args.smoke_test
-                and os.environ.get('APAP_NATIVE_DESKTOP', '1').strip() != '0'
-                and native_host.is_file()
-            )
             if use_native_host:
                 import subprocess
                 feedback.update('APAP 正在打开原生 C# 桌面窗口…')
@@ -571,7 +582,7 @@ def main(args, startup):
                 set_desktop_chrome(NativeDesktopChrome(proc, hwnd))
                 feedback.close()
                 try:
-                    proc.wait()
+                    exit_code = proc.wait()
                 finally:
                     set_desktop_chrome(None)
                     if proc.poll() is None:
@@ -584,6 +595,9 @@ def main(args, startup):
                             except Exception:
                                 pass
                 trace.event('native_desktop_host', 'end')
+                if exit_code:
+                    notify_error('桌面宿主未能启动或异常退出（退出码：' + str(exit_code) + '）。请检查运行环境或本次日志。')
+                    return 1
                 return 0
             feedback.update('APAP 正在打开桌面窗口…')
             with trace.phase('webview_create'):

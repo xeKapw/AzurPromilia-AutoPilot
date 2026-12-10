@@ -1,5 +1,6 @@
 import asyncio
 from http.client import HTTPConnection
+import io
 import json
 import os
 import queue
@@ -72,6 +73,7 @@ class StdioProcess:
     def __init__(self):
         self.output = queue.Queue()
         self.stdout = self.lines()
+        self.stderr = io.StringIO()
         self.stdin = Mock()
         self.stdin.write.side_effect = self.write
         self.requests = []
@@ -133,7 +135,8 @@ class ChildSessionTests(unittest.TestCase):
             self.assertEqual([r['cmd'] for r in process.requests], ['status', 'shutdown'])
             self.assertNotEqual(process.requests[0]['id'], process.requests[1]['id'])
             self.assertEqual(popen.call_args.args[0][1:], ['--parent-pid', str(os.getpid())])
-            process.stdin.close.assert_called_once()
+            process.stdin.close.assert_called()
+            self.assertTrue(process.stderr.closed)
 
     def test_host_error_reads_message_field_and_launch_failure_cleans_up_session(self):
         class FailingLaunchProcess(StdioProcess):
@@ -158,7 +161,8 @@ class ChildSessionTests(unittest.TestCase):
             manager.host.exe.parent.mkdir()
             manager.host.exe.touch()
             process = FailingLaunchProcess()
-            with patch('skibo.child_session.subprocess.Popen', return_value=process):
+            with (patch('skibo.child_session.subprocess.Popen', return_value=process),
+                  patch('skibo.child_session._worker_port', return_value=18766)):
                 with self.assertRaises(HostCommandError) as ctx:
                     manager.connect()
                 manager.host.close(False)

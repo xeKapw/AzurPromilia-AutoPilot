@@ -42,9 +42,9 @@ CATEGORIES = [
                               '镜头转向死区(度)', '镜头单次转向上限(像素)', '停键点按S刹车', '刹车点按时长(秒)',
                               '终点允许小地图确认', '镜头弧线过点', 'A大角快速转向', 'A跟随宽容恢复', 'B大角两阶段转向', 'B预测偏航恢复', 'B实测航迹镜头纠正', PIVOT_TAP_SCALE_CONFIG_KEY, '起飞方式',
                               'TP落地朝向覆盖']),
-    ('cruise', '巡航与标定', ['飞行速度(单位)', '地面速度(单位)', '米↔单位换算', '大地图校准间隔(秒)',
+    ('cruise', '巡航与标定', ['飞行速度(单位)', '地面速度(单位)', '大地图校准间隔(秒)',
                               '冲刺加速', '冲刺时长(秒)', '冲刺冷却(秒)',
-                              '速度采样间隔(秒)', '饱食度采样间隔(秒)']),
+                              '速度采样间隔(秒)', '饱食度采样间隔(秒)', '追踪距离Z校正']),
     ('minimap', '小地图识别', ['小地图可信分数', '小地图警戒分数', '小地图watch融合权重',
                                '小地图低分连击上限', '小地图图标遮挡掩膜', '盲推额度倍率', '小地图朝向算法', '小地图定位方案']),
     ('test', '测试与诊断', ['巡航测试按键时长(秒)', '失败截图调试', '诊断模式', '超级诊断模式', '识别框叠加显示', '快速扫描刷新', '快速扫描间隔(秒)', '快速扫描角色键']),
@@ -59,19 +59,19 @@ CATEGORIES = [
 
 # 图层定义（与 reviewer/helpers.py 的 LAYERS 对齐）
 LAYERS = [
-    ('diagnostics', 'TP 缓存 / 定位误差', '#ffffff', False, 'solid'),
+    ('diagnostics', 'TP 实际落点', '#ffffff', False, 'solid'),
     ('bounds', '地图边界 / 禁区', '#f59e0b', True, 'solid'),
     ('target', '当前 / 记录目标', '#ffe6a0', True, 'solid'),
-    ('coverage',    '航线覆盖 · 两侧各 45m',                     '#2ee6ff', True,  'solid'),
-    ('estimated',   '实际航线 · 运行轨迹',                       '#ff5964', True,  'solid'),
+    ('coverage',    '计划覆盖 · 两侧各 45m',                     '#2ee6ff', True,  'solid'),
+    ('estimated',   '实际线路 · 运行轨迹',                       '#ff5964', True,  'solid'),
     ('trajectoryRaw', '原始散点对照 · 不去齿',                   '#c084fc', False, 'solid'),
     ('estCoverage', '实际覆盖 · 实际扫掠带',                     '#ff5964', True,  'solid'),
-    ('otherRoutes', '其他航线覆盖 · 每条一色半透明带（默认关）', '#c99bff', False, 'rainbow'),
+    ('otherRoutes', '其他线路覆盖 · 每条一色半透明带（默认关）', '#c99bff', False, 'rainbow'),
     ('visited',     '今日已访问奇波 · 实际覆盖扫过（04:00 刷新）', '#22c55e', True,  'solid'),
     ('spawns',      '待访问奇波 · 奇波栖息地刷新点',               '#00edff', True,  'solid'),
     ('names',       '奇波名称',                                  '#00edff', False, 'solid'),
     ('tp',          '传送点 / Boss',                             '#78c8ff', True,  'solid'),
-    ('planned',     '规划航线',                                  '#63b6ff', True,  'solid'),
+    ('planned',     '计划线路',                                  '#63b6ff', True,  'solid'),
     ('sightings',   '特殊奇波发现 · 实时识别',                   '#ff91ce', True,  'rainbow'),
     ('eggs',        '奇波蛋发现 · 实时识别',                     '#f5e6b8', True,  'solid'),
 ]
@@ -81,7 +81,6 @@ DESKTOP_LAYERS = [
     ('origin', '世界原点 · 底图中心(0,0)', '#e2e8f0', True, 'solid'),
     *LAYERS,
     ('weakSignals', '候选弱信号 · 低置信度小点（默认关）', '#a1a1aa', False, 'solid'),
-    ('macroPlan', '录制参考线（奇波与蛋短段）', '#38bdf8', False, 'rainbow'),
     ('officialEggs', '待访问奇波蛋 · 已知蛋点位与蛋巢',            '#fbbf24', False, 'solid'),
     ('visitedEggs',  '今日已访问奇波蛋 · 实际覆盖扫过（04:00 刷新）', '#a3e635', False, 'solid'),
     ('colBerry', '浆果', '#fb7185', False, 'solid'),
@@ -193,7 +192,7 @@ class Api:
             with self._lock:
                 preferences = self._preferences.patch(patch)
                 self._manual_preference_generation += 1
-                any_manual = bool(preferences.get('persistent_coordinates') or preferences.get('persistent_scan'))
+                any_manual = bool(preferences.get('persistent_coordinates') or preferences.get('persistent_scan') or preferences.get('persistent_auto_refresh'))
                 if (not any_manual
                         or self._manual.map_id not in (None, preferences['last_map_id'])):
                     self._manual.stop()
@@ -319,7 +318,7 @@ class Api:
             scan_on = bool(prefs.get('persistent_scan'))
             auto_refresh_on = bool(prefs.get('persistent_auto_refresh'))
             coverage_mode = str(prefs.get('persistent_coverage') or '60m')
-            if (not (hud_on or scan_on)
+            if (not (hud_on or scan_on or auto_refresh_on)
                     or getattr(self.runtime, 'simulate', True)
                     or self._resource_busy() or self._start_resources_busy()
                     or not callable(getattr(self.runtime, 'acquire_manual_observation', None))):
@@ -331,7 +330,7 @@ class Api:
                 world = viewer.maps[mid]
                 task = self._task()
                 config = self._current_config(task, getattr(task, 'default_config', {}) or {})
-                units = float(config.get('米↔单位换算', 3.2768))
+                from src.map.terrain import resolve_map_units_per_meter; units = resolve_map_units_per_meter(mid, self.root)
                 if not math.isfinite(units) or units <= 0:
                     raise ValueError('米与地图单位的换算无效')
                 try:
@@ -420,7 +419,7 @@ class Api:
                 raise ValueError('所选录制地图不存在')
             world = viewer.maps[map_id]
             config = self._current_config(self._task(), {})
-            units = float(config.get('米↔单位换算', 3.2768))
+            from src.map.terrain import resolve_map_units_per_meter; units = resolve_map_units_per_meter(map_id, self.root)
             if not math.isfinite(units) or units <= 0:
                 raise ValueError('米与地图单位的换算无效')
             preference = self._exploration_preference(config, map_id)
@@ -944,6 +943,7 @@ class Api:
             '快速扫描间隔(秒)': '快速扫描轮切角色时间间隔（默认 4.5s，最低 1.8s）',
             '快速扫描角色键': '快速扫描轮切的角色键位（默认 1,2，可设 1,2,3）',
             '识别框叠加显示': '游戏画面防截屏透明识别框叠加 + 软件发现截图预览叠加框（排查用）',
+            '追踪距离Z校正': 'AAPatrolRunner 追踪距离探针 / TerrainAltitudeLoop.observe_absolute_z',
         }
         if key in common:
             return projection(True, common[key], '当前巡航共享；开关关闭时不执行对应可选动作')
@@ -2015,7 +2015,7 @@ class Api:
         url = f'https://ap.88480721.xyz/api/routes/{rid}'
         try:
             req = urllib.request.Request(url, headers={'User-Agent': 'APAP-Client/1.0', 'Accept': 'application/json'})
-            with urllib.request.urlopen(req, timeout=4.0) as resp:
+            with urllib.request.urlopen(req, timeout=2.0) as resp:
                 raw = json.loads(resp.read().decode('utf-8', 'replace'))
             item = raw.get('item') if isinstance(raw, dict) else None
             if not isinstance(item, dict):

@@ -79,18 +79,22 @@ def sample(map_id: str, identity: str, *, camera_id: str = 'manual-fixed-camera'
     xy = _parse_identity(identity)
     if xy is not None:
         doc = _load_official()
-        tps = doc.get('maps', {}).get(map_id, {}).get('teleports', [])
+        map_doc = doc.get('maps', {}).get(map_id, {})
+        tps = list(map_doc.get('teleports', []) or []) + list(map_doc.get('boss_teleports', []) or [])
         best = None
-        best_dist = 35.0  # 实测官方图标坐标与目录点偏差 <= 0.1px，35 单位留足容差且绝不跨点
+        best_dist = 45.0  # 覆盖图标坐标与落点坐标匹配，留足容差且绝不跨点
         for tp in tps:
             if tp.get('cross_map'):
                 continue
             ix, iy = tp.get('icon_map_x'), tp.get('icon_map_y')
             lx, ly = tp.get('landing_map_x'), tp.get('landing_map_y')
             yaw = tp.get('landing_yaw_deg')
-            if None in (ix, iy, lx, ly, yaw):
+            if None in (lx, ly, yaw):
                 continue
-            d = math.hypot(float(ix) - xy[0], float(iy) - xy[1])
+            dists = [math.hypot(float(lx) - xy[0], float(ly) - xy[1])]
+            if ix is not None and iy is not None:
+                dists.append(math.hypot(float(ix) - xy[0], float(iy) - xy[1]))
+            d = min(dists)
             if d < best_dist:
                 best_dist = d
                 best = tp
@@ -128,6 +132,25 @@ def sample(map_id: str, identity: str, *, camera_id: str = 'manual-fixed-camera'
 
 # 兼容历史模块直接导入 SAMPLES（如记录页/诊断回溯）
 SAMPLES = _FALLBACK_SAMPLES
+
+
+def official_heading(map_id: str, tp_xy) -> float | None:
+    """按 (map_id, tp_xy) 查官方固定 TP/Boss TP 默认落地朝向（精确到 0.01°），未命中返回 None。"""
+    if not map_id or tp_xy is None:
+        return None
+    try:
+        identity = f'{float(tp_xy[0]):.1f},{float(tp_xy[1]):.1f}'
+    except (TypeError, ValueError, IndexError):
+        return None
+    entry = sample(str(map_id), identity)
+    if not isinstance(entry, dict):
+        return None
+    if (entry.get('heading_quality') or {}).get('source') != 'official_table':
+        return None
+    heading = entry.get('heading_deg')
+    if isinstance(heading, (int, float)) and not isinstance(heading, bool) and math.isfinite(float(heading)):
+        return float(heading)
+    return None
 
 
 def official_heading_for_departure_ref(departure_ref: dict | None) -> float | None:

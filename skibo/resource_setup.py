@@ -250,6 +250,8 @@ class ResourceSetup:
         except OSError:return False
 
     def status(self):
+        from skibo.runtime_requirements import runtime_requirements
+        runtime_dependencies = runtime_requirements()
         with self._lock:
             packages=[]
             for item in self._packages:
@@ -261,6 +263,7 @@ class ResourceSetup:
                     'reason':'' if available else '安装目录中缺少对应资源，且没有可用下载项。'})
             return dict(readonly=self.readonly,busy=bool(self.is_busy()),catalog_status=self._catalog_state,hint=self._hint,
                 status=self._state,error=self._error,packages=packages,progress=deepcopy(self._progress),checks=self._checks(),
+                runtime_dependencies=runtime_dependencies,
                 sources=[dict(s) for s in MAP_DOWNLOAD_SOURCES],default_source='bwiki',active_source=self._source)
 
     def local_package_ids(self):

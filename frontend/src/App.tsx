@@ -1,4 +1,6 @@
-import { Component, type CSSProperties, type ReactNode, lazy, Suspense } from 'react'
+import { useEngine } from '@/stores/engine'
+import { useQueryClient } from '@tanstack/react-query'
+import { Component, useEffect, type CSSProperties, type ReactNode, lazy, Suspense } from 'react'
 import { PanelRightOpen } from 'lucide-react'
 import { DesktopTitleBar } from '@/components/shell/DesktopTitleBar'
 import { Rail } from '@/components/shell/Rail'
@@ -69,7 +71,14 @@ export default function App() {
   useDesktopCloseGuard()
   useAppearanceSync()
   useUiPreferencesSync()
-  const { page, panelOpen, setPanelOpen, navCollapsed } = useUi()
+  const qc = useQueryClient()
+  const patrolMapId = useEngine((s) => ((s.snapshot.running || s.snapshot.paused || s.snapshot.enabled || s.snapshot.preparing) ? s.snapshot.patrol?.active_plan?.map_id ?? null : null))
+  const { page, panelOpen, setPanelOpen, navCollapsed, mapId, syncPatrolMapId } = useUi()
+  useEffect(() => {
+    if (!patrolMapId || patrolMapId === mapId) return
+    syncPatrolMapId(patrolMapId)
+    void qc.invalidateQueries({ queryKey: ['config'] })
+  }, [patrolMapId, mapId, syncPatrolMapId, qc])
   const onMap = MAP_PAGES.includes(page)
 
   return (

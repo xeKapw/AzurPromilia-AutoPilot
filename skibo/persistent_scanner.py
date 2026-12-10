@@ -68,7 +68,11 @@ class PersistentScanner:
         self.world = world
         self.map_id = map_identity(world)
         self.units = float(units_per_meter or 3.2768)
-        self.radius_m = float(getattr(getattr(world, 'minimap', None), 'radius_m', 60.0) or 60.0)
+        try:
+            from src.map.terrain import resolve_map_minimap_radius_m
+            self.radius_m = float(resolve_map_minimap_radius_m(self.map_id, units_per_meter=self.units, root=self.root))
+        except Exception:
+            self.radius_m = float(getattr(getattr(world, 'minimap', None), 'radius_m', 60.0) or 60.0)
         self._load_active_eggs = load_active_eggs
         self._last_scan = 0.0
         self._last_flush = 0.0

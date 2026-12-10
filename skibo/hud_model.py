@@ -8,6 +8,8 @@ import time
 
 CONFIG_KEY = '游戏内巡航HUD'
 HUD_WIDTH, HUD_HEIGHT, HUD_MARGIN = 280, 140, 12
+# 实时 XYZ 行占用标题与状态行之间的 22px：整体增高、下方内容统一下移，底部留白保持不变。
+HUD_XYZ_HEIGHT, HUD_XYZ_SHIFT = 162, 22
 MINIMAP_RECT = (8, 32, 164, 100)
 GUIDED_MINIMAP_RECT = (8, 32, 164, 72)
 BUTTON_RECT = (228, 8, 44, 20)
@@ -47,6 +49,17 @@ def _point(value) -> Point | None:
     return x, y
 
 
+def _patrol_z(patrol) -> float | None:
+    """Z 只取自显式 z 或有三个分量的 xyz；缺失/非有限值一律视为未知。"""
+    z = _number(patrol.get('z'))
+    if z is not None:
+        return z
+    xyz = patrol.get('xyz')
+    if isinstance(xyz, (list, tuple)) and len(xyz) == 3:
+        return _number(xyz[2])
+    return None
+
+
 def _text(value) -> str:
     if isinstance(value, str):
         return ' '.join(value.split())[:160] or MISSING
@@ -67,11 +80,12 @@ def duration_text(value, *, remaining=False) -> str:
 
 
 def task_eta_text(value) -> str:
-    """仅把任务级粗估转成整数分钟；未知不降级为本线 ETA 或 elapsed 外推。"""
+    """任务级粗估是剩余时间（秒），转成「剩余约 X 分钟」；未知不降级为本线 ETA 或 elapsed 外推。"""
     seconds = _number(value)
     if seconds is None or seconds < 0:
         return ESTIMATING
-    return '不足 1 分' if seconds < 60 else f'约 {math.ceil(seconds / 60)} 分'
+    # 不留空格：HUD 时间行宽度有限，无空格形式在 12px 字号下整行不超过可用宽度。
+    return '剩余不足1分钟' if seconds < 60 else f'剩余约{math.ceil(seconds / 60)}分钟'
 
 
 def _notice(info) -> str:
@@ -102,10 +116,15 @@ class HudState:
     task_eta: str = ESTIMATING
     remaining_routes: str = MISSING
     total_routes: str = MISSING
+    # 由 remaining/total 派生的正向进度（正在飞第几条），随源字段一并参与比较即可。
+    done_routes: str = field(default=MISSING, compare=False)
     passed_waypoints: str = MISSING
     total_waypoints: str = MISSING
     points: tuple[Point | None, ...] = ()
     position: Point | None = None
+    # 实时 XYZ 行：show_xyz 由配置开关发布；pos_z 未知时渲染为「Z —」。
+    pos_z: float | None = None
+    show_xyz: bool = False
     cursor: int | None = None
     recording_id: str = ''
     heading: float | None = None
@@ -148,11 +167,13 @@ class HudState:
 
     @property
     def route_metric(self):
-        return f'{self.remaining_routes} 动作' if self.recording_id else f'{self.remaining_routes}/{self.total_routes}'
+        # remaining_routes 是「含当前航线在内的剩余条数」，直接显示会从 4/4 倒数；
+        # 巡航态换算成正向进度（第 1 条时 1/总数），录制态仍是动作计数。
+        return f'{self.remaining_routes} 动作' if self.recording_id else f'{self.done_routes}/{self.total_routes}'
 
     @property
     def height(self) -> int:
-        return HUD_HEIGHT
+        return HUD_XYZ_HEIGHT if self.show_xyz else HUD_HEIGHT
 
     @property
     def coordinate_text(self):
@@ -160,7 +181,10 @@ class HudState:
 
     @property
     def minimap_rect(self):
-        return GUIDED_MINIMAP_RECT if self.recording_id or self.coordinates_only else MINIMAP_RECT
+        # 小地图与状态行/三行指标同步下移，避免新增 XYZ 行压住地图卡片。
+        left, top, width, height = (GUIDED_MINIMAP_RECT if self.recording_id or self.coordinates_only
+                                    else MINIMAP_RECT)
+        return (left, top + HUD_XYZ_SHIFT, width, height) if self.show_xyz else (left, top, width, height)
 
 
 def _current_pose(value):
@@ -196,6 +220,9 @@ def project_snapshot(snapshot) -> HudState:
         total = None
     if total is not None and remaining is not None and remaining > total:
         remaining = None
+    # remaining 含当前航线：第 1 条飞行中显示 remaining=total；换算第 N 条 = total - remaining + 1。
+    done_routes = (str(total - remaining + 1)
+                   if total is not None and remaining is not None else MISSING)
     passed_waypoints = _count(patrol.get('passed_waypoints'))
     total_waypoints = _count(patrol.get('total_waypoints'))
     if total_waypoints == 0:
@@ -233,6 +260,14 @@ def project_snapshot(snapshot) -> HudState:
                         task_eta=duration_text(recording.get('elapsed')), points=tuple(trace),
                         position=position, heading=heading, guide=_text(guide.get('text')) if guide else '',
                         guide_phase=str(guide.get('phase') or ''), guide_substep=str(guide.get('substep') or ''))
+    position = _point(patrol.get('position'))
+    if position is None:
+        xyz = patrol.get('xyz')
+        if isinstance(xyz, (list, tuple)) and len(xyz) == 3:
+            position = _point(xyz[:2])
+    pos_z = _patrol_z(patrol)
+    # 显式 show_xyz 优先（控制线程按配置发布）；旧快照只带 z/xyz 时按已有高度值显示。
+    show_xyz = patrol.get('show_xyz') is True if 'show_xyz' in patrol else pos_z is not None
     return HudState(
         theme='light' if appearance.get('theme') == 'light' else 'dark',
         palette='neutral' if appearance.get('palette') == 'neutral' else 'sprout',
@@ -243,9 +278,11 @@ def project_snapshot(snapshot) -> HudState:
         task_eta=task_eta_text(patrol.get('task_eta_seconds')) if running and not paused else ESTIMATING,
         remaining_routes=str(remaining) if remaining is not None else MISSING,
         total_routes=str(total) if total is not None else MISSING,
+        done_routes=done_routes,
         passed_waypoints=str(passed_waypoints) if passed_waypoints is not None else MISSING,
         total_waypoints=str(total_waypoints) if total_waypoints is not None else MISSING,
-        points=points, position=_point(patrol.get('position')), cursor=cursor, heading=_number(patrol.get('heading')),
+        points=points, position=position, pos_z=pos_z, show_xyz=show_xyz,
+        cursor=cursor, heading=_number(patrol.get('heading')),
     )
 
 
@@ -302,6 +339,8 @@ class Minimap:
     paths: tuple[tuple[tuple[int, int], ...], ...] = ()
     position: tuple[int, int] | None = None
     target: tuple[int, int] | None = None
+    # 与 state.points 一一对应的投影坐标（缺失点为 None），供渲染器画编号/标记。
+    waypoints: tuple[tuple[int, int] | None, ...] = ()
 
 
 def heading_chevron(position, heading):
@@ -347,5 +386,7 @@ def project_minimap(state: HudState, rect: Rect = MINIMAP_RECT) -> Minimap:
             current.append(project(point))
     if current:
         paths.append(tuple(current))
+    waypoints = tuple(project(point) if point is not None else None for point in state.points)
     target = project(state.points[state.cursor]) if state.cursor is not None else None
-    return Minimap(tuple(paths), project(state.position) if state.position is not None else None, target)
+    return Minimap(tuple(paths), project(state.position) if state.position is not None else None, target,
+                   waypoints)

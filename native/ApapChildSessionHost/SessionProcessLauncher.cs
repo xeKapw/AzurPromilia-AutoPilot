@@ -58,6 +58,7 @@ internal static class SessionProcessLauncher
     public static async Task<LaunchResult> LaunchAsync(LaunchRequest request, CancellationToken cancellation)
     {
         request = Normalize(request);
+        WorkerProcess.EnsureLaunchHostIntegrity();
         using var self = Process.GetCurrentProcess();
         using var identity = WindowsIdentity.GetCurrent();
         bool canLaunchDirectly = identity.IsSystem || ((uint)self.SessionId == request.SessionId && !request.Elevated);
@@ -139,6 +140,7 @@ internal static class SessionProcessLauncher
     public static LaunchResult RunSystemTask(string currentExe, LaunchRequest request, CancellationToken cancellation)
     {
         request = Normalize(request);
+        WorkerProcess.EnsureLaunchHostIntegrity(currentExe);
         using var identity = WindowsIdentity.GetCurrent();
         if (!EnvironmentService.IsAdministrator() && !identity.IsSystem)
             return new(false, 0, "Task registration requires administrator approval.");
@@ -165,40 +167,79 @@ internal static class SessionProcessLauncher
             definition.Settings.ExecutionTimeLimit = "PT45S";
             dynamic action = definition.Actions.Create(0); // TASK_ACTION_EXEC
             action.Path = currentExe;
+            action.WorkingDirectory = Path.GetDirectoryName(Path.GetFullPath(currentExe))!;
             action.Arguments = string.Join(" ", request.WorkerArguments("--launch-in-session")
                 .Append("--result").Append(resultFile).Select(WorkerProcess.Quote));
             dynamic task = folder.RegisterTaskDefinition(name, definition, 2, "SYSTEM", null, 5, null);
             registered = true;
+            DateTime previousRun = (DateTime)task.LastRunTime;
             cancellation.ThrowIfCancellationRequested();
             running = task.Run(null);
             var elapsed = Stopwatch.StartNew();
+            bool observedRun = false;
+            int state = 0, exitCode = 0x00041303; // SCHED_S_TASK_HAS_NOT_RUN
+            LaunchResult? ReadResult() => File.Exists(resultFile)
+                ? JsonSerializer.Deserialize<LaunchResult>(File.ReadAllText(resultFile), WorkerProcess.Json)
+                    ?? new(false, 0, "Launch worker returned an empty result.")
+                : null;
             while (elapsed.Elapsed < TimeSpan.FromSeconds(40))
             {
-                if (File.Exists(resultFile))
-                    return JsonSerializer.Deserialize<LaunchResult>(File.ReadAllText(resultFile), WorkerProcess.Json)
-                        ?? new(false, 0, "Launch worker returned no result.");
+                cancellation.ThrowIfCancellationRequested();
+                if (ReadResult() is { } result) return result;
+                // Reacquire the registered task: the running-instance object can be stale after exit.
+                dynamic latest = folder.GetTask(name);
+                state = (int)latest.State;
+                exitCode = (int)latest.LastTaskResult;
+                observedRun |= state is 2 or 4 || (DateTime)latest.LastRunTime > previousRun;
+                if (TaskHasFinished(state, exitCode, observedRun))
+                {
+                    // The worker may have published its result between the first read and the state read.
+                    return ReadResult() ?? MissingTaskResult(state, exitCode);
+                }
                 if (cancellation.WaitHandle.WaitOne(100)) cancellation.ThrowIfCancellationRequested();
             }
 
-            return new(false, 0, "The SYSTEM launch task timed out.");
+            return ReadResult() ?? new(false, 0,
+                $"The SYSTEM launch task timed out; state={TaskStateName(state)} ({state}), " +
+                $"last_task_result=0x{unchecked((uint)exitCode):X8}, result file missing.");
         }
         finally
         {
-            try
+            WorkerProcess.TryCleanup("Stop SYSTEM launch task", () =>
             {
                 if (!File.Exists(resultFile) && running is not null) running.Stop();
-            }
-            finally
+            });
+            WorkerProcess.TryCleanup("Delete SYSTEM launch task", () =>
             {
-                try { if (registered) folder!.DeleteTask(name, 0); }
-                finally
-                {
-                    try { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
-                    catch { /* Best-effort temp cleanup. */ }
-                }
-            }
+                if (registered) folder!.DeleteTask(name, 0);
+            });
+            WorkerProcess.TryCleanup("Delete SYSTEM launch result directory", () =>
+            {
+                if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+            });
         }
     }
+
+    internal static bool TaskHasFinished(int state, int exitCode, bool observedRun) =>
+        state is not (2 or 4) &&
+        (observedRun || exitCode is not (0x00041303 or 0x00041301 or 0x00041325));
+
+    internal static LaunchResult MissingTaskResult(int state, int exitCode)
+    {
+        string detail = exitCode switch
+        {
+            WorkerProcess.LowIntegrityExitCode => WorkerProcess.LowIntegrityMessage,
+            WorkerProcess.ResultWriteFailureExitCode => "The worker could not write its result file; check the result directory permissions.",
+            _ => "The worker exited without publishing a result. Run the worker diagnostic to check startup and result-file access."
+        };
+        return new(false, 0, $"SYSTEM launch task ended; state={TaskStateName(state)} ({state}), " +
+            $"last_task_result=0x{unchecked((uint)exitCode):X8}, result file missing. {detail}");
+    }
+
+    private static string TaskStateName(int state) => state switch
+    {
+        1 => "Disabled", 2 => "Queued", 3 => "Ready", 4 => "Running", _ => "Unknown"
+    };
 
     private static LaunchResult StartFromAnchor(LaunchRequest request)
     {

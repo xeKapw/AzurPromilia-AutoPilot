@@ -177,6 +177,26 @@
 .leaflet-popup-tip {
   background: var(--popover);
 }
+
+/* 点位详情 popup「下翻」形态：锚点在点位下方时，箭头要镜像到气泡顶部朝上指。
+   显式声明全部定位属性，不依赖 Leaflet 默认值（防止叠加顺序或继承差异导致镜像失效）。 */
+.point-popup-flipped .leaflet-popup-tip-container {
+  position: absolute;
+  left: 50%;
+  margin-left: -20px;
+  top: -19px;
+  bottom: auto;
+  margin-top: 0;
+  width: 40px;
+  height: 20px;
+  overflow: hidden;
+  transform: rotate(180deg);
+}
+.point-popup-flipped .leaflet-popup-tip {
+  margin: -10px auto 0;
+  transform: rotate(45deg);
+}
+
 .leaflet-container a.leaflet-popup-close-button {
   color: var(--muted-foreground);
 }

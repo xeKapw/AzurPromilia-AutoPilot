@@ -271,6 +271,32 @@ def _ensure_dismounted(task, flight, frame) -> None:
         pass
 
 
+def _accept_arrow_heading(
+    raw_hdg: float,
+    prev_hdg: float,
+    *,
+    has_history: bool,
+    pending_hdg: float | None,
+    in_turn_window: bool = False,
+    jump_thresh_deg: float = 55.0,
+) -> tuple[bool, float, float | None]:
+    """小地图箭头单帧跳变过滤：
+    非大转向期间若单帧角度相对上一可信朝向突变超过 jump_thresh_deg，先暂存为待复核角并保留旧朝向；
+    仅当下一帧连续落在待复核角 30° 内才采纳，否则直接丢弃该单帧误读（正常行进 0 延迟）。
+    """
+    ang = float(raw_hdg) % 360.0
+    if (not has_history) or in_turn_window:
+        return True, ang, None
+    jump = abs(((ang - float(prev_hdg) + 180.0) % 360.0) - 180.0)
+    if jump <= jump_thresh_deg:
+        return True, ang, None
+    if pending_hdg is not None:
+        confirm_diff = abs(((ang - float(pending_hdg) + 180.0) % 360.0) - 180.0)
+        if confirm_diff <= 30.0:
+            return True, ang, None
+    return False, float(prev_hdg), ang
+
+
 def _turn_toward_bearing(
     task,
     cur_heading_deg: float,
@@ -311,6 +337,23 @@ def _dispatch_mmb(task, *, screen_guard=None) -> bool:
         return False
 
 
+def _filter_farm_hp_bars(hp_bars, lock_stars):
+    """刷闪/刷怪血条过滤：
+    1. 未检测到米字星锁定时，低于 10% 血量的血条判定为环境误识别（非怪），直接剔除，防止打空气；
+    2. 存在米字星锁定时，优先匹配位于米字星上方（血条在上、米字星在下）的血条并按水平对齐排序。
+    """
+    if not hp_bars:
+        return []
+    if not lock_stars:
+        return [b for b in hp_bars if float(getattr(b, "hp_ratio", 0.0)) >= 0.10]
+    star = lock_stars[0]
+    above = [b for b in hp_bars if float(b.cy) <= float(star.cy) + 12.0]
+    if above:
+        above.sort(key=lambda b: (abs(float(b.cy) - float(star.cx)), -int(b.total_width)))
+        return above
+    return [b for b in hp_bars if float(getattr(b, "hp_ratio", 0.0)) >= 0.10]
+
+
 def _detect_combat_target(frame, *, target_name: str = "", ocr=None) -> dict[str, Any] | None:
     """基于「鼠标中键锁定米字星 + 进战红血条 + 高精奇波环」的零 OCR 索敌（已剔除高误检的敌对红名检测）。"""
     if frame is None or getattr(frame, "ndim", 0) != 3:
@@ -324,7 +367,7 @@ def _detect_combat_target(frame, *, target_name: str = "", ocr=None) -> dict[str
 
     fw = float(frame.shape[1])
     lock_stars = detect_lockon_star(frame)
-    hp_bars = detect_enemy_hp_bars(frame)
+    hp_bars = _filter_farm_hp_bars(detect_enemy_hp_bars(frame), lock_stars)
     plates = detect_kibo_nameplates(frame)
     try:
         from src.perception.debug_overlay import COLOR_CYAN, COLOR_RED, COLOR_YELLOW, OverlayBox, get_debug_overlay
@@ -783,13 +826,26 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
         now = time.perf_counter()
         got_arrow_hdg = False
         # 停步刚转镜头后角色身体尚未起步，小地图箭头仍停在旧朝向，0.55s 内禁止用旧箭头覆盖已转好的镜头角
-        arrow_locked = (not is_walking) and (now < getattr(_update_pose, "_turn_lock_until", 0.0))
+        arrow_locked = now < getattr(_update_pose, "_turn_lock_until", 0.0)
         if heading_reader is not None and not arrow_locked:
             try:
                 ch = heading_reader.read(frame, source="minimap_arrow")
                 if ch is not None and ch.heading is not None and math.isfinite(float(ch.heading)):
-                    cur_heading = float(ch.heading) % 360.0
-                    got_arrow_hdg = True
+                    has_hist = bool(getattr(_update_pose, "_has_arrow_hist", False))
+                    pend_hdg = getattr(_update_pose, "_pending_arrow_hdg", None)
+                    in_turn_win = now < getattr(_update_pose, "_expected_turn_until", 0.0)
+                    accepted_h, next_h, next_pend = _accept_arrow_heading(
+                        float(ch.heading),
+                        cur_heading,
+                        has_history=has_hist,
+                        pending_hdg=pend_hdg,
+                        in_turn_window=in_turn_win,
+                    )
+                    setattr(_update_pose, "_pending_arrow_hdg", next_pend)
+                    if accepted_h:
+                        cur_heading = next_h
+                        setattr(_update_pose, "_has_arrow_hist", True)
+                        got_arrow_hdg = True
             except Exception:
                 pass
         if localizer is not None:
@@ -854,10 +910,12 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
             f_sh = _grab_world()
             if f_sh is not None:
                 from src.perception.combat_target import detect_enemy_hp_bars, detect_lockon_star
-                if detect_lockon_star(f_sh):
+                stars_sh = detect_lockon_star(f_sh)
+                if stars_sh:
                     _dispatch_mmb(task, screen_guard=world_guard)
                     time.sleep(0.14)
-                if detect_enemy_hp_bars(f_sh):
+                    stars_sh = []
+                if _filter_farm_hp_bars(detect_enemy_hp_bars(f_sh), stars_sh):
                     task.log_info("【遇闪保护】当前处于战斗状态，已停手解锁并后撤尝试脱战…")
                     _tap_key("s", 1.15)
                     time.sleep(0.15)
@@ -910,8 +968,9 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
         """极速战斗存活复检（<0.6ms，只查米字星与红血条，不跑 CNN/蓝环，避免打轴卡顿发呆）。"""
         if frame is None:
             return False
-        from src.perception.combat_target import detect_enemy_hp_bars
-        return bool(detect_enemy_hp_bars(frame))
+        from src.perception.combat_target import detect_enemy_hp_bars, detect_lockon_star
+        stars_f = detect_lockon_star(frame)
+        return bool(_filter_farm_hp_bars(detect_enemy_hp_bars(frame), stars_f))
 
     def _run_rotation_cycle(*, on_far=None, min_hp_width: int = 92, is_out_of_fence=None) -> bool:
         """执行一轮打轴；每 3 步极速复检（<0.8ms）：
@@ -1028,7 +1087,7 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                         if callable(is_out_of_fence) and is_out_of_fence():
                             return False
                     stars_sm = detect_lockon_star(f_sm)
-                    hps_sm = detect_enemy_hp_bars(f_sm)
+                    hps_sm = _filter_farm_hp_bars(detect_enemy_hp_bars(f_sm), stars_sm)
                     party_sm = read_party_status(f_sm) if (auto_ult_switch or low_hp_switch or bool(getattr(task, "config", {}).get("识别框叠加显示", False))) else []
                     rd_sm = read_skill_readiness(f_sm)
                     publish_combat_ui_overlay(f_sm, party=party_sm or None, skill_rd=rd_sm, include_targets=True)
@@ -1222,7 +1281,7 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                     last_hud_frame = f_mid
                     last_hud_t = now_t
                     stars_m = detect_lockon_star(f_mid)
-                    hps_m = detect_enemy_hp_bars(f_mid)
+                    hps_m = _filter_farm_hp_bars(detect_enemy_hp_bars(f_mid), stars_m)
                     c_obs = combo_tracker.observe(f_mid, now_t)
                     party_m = read_party_status(f_mid) if (auto_ult_switch or low_hp_switch or bool(getattr(task, "config", {}).get("识别框叠加显示", False))) else []
                     rd_m = read_skill_readiness(f_mid) if bool(getattr(task, "config", {}).get("识别框叠加显示", False)) else None
@@ -1502,6 +1561,8 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                     for _t_i in range(6):
                         cur_heading = _turn_toward_bearing(task, cur_heading, bearing, px_per_deg=px_per_deg, deadband_deg=2.0)
                         setattr(_update_pose, "_turn_lock_until", time.perf_counter() + 0.35)
+                        setattr(_update_pose, "_expected_turn_until", time.perf_counter() + 0.55)
+                        setattr(_update_pose, "_pending_arrow_hdg", None)
                         time.sleep(0.025)
                         if abs(((bearing - cur_heading + 180.0) % 360.0) - 180.0) <= 18.0:
                             break
@@ -1532,7 +1593,7 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
         finally:
             _stop_walking()
 
-    def _farm_inside_zone(st: dict[str, Any]) -> str:
+    def _farm_inside_zone(st: dict[str, Any], *, return_to_center: bool = True) -> str:
         """电子围栏内严格闭环状态机：
         1. 仅在「中键锁定米字星」或「红血条进战」时开打（绝不对误报蓝环乱放技能）；
         2. 锁定后按 W 靠近（血条总宽 >= 130px 或箭头快转停步）-> 打轴（目标消失立刻中断停手）；
@@ -2100,6 +2161,8 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                         was_locked_any = bool(det_cur and det_cur.get("locked"))
                         seen_hp_bar = bool(det_cur and det_cur.get("in_combat"))
                         continue
+                    if time.perf_counter() >= zone_end:
+                        return "cleared"
                     melee_ok = False
                     tried_ranged_pull = False
                     det_cur = _try_mmb_lock(attempts=3)
@@ -2358,6 +2421,8 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                     for _turn_step in range(3):
                         cur_heading = _turn_toward_bearing(task, cur_heading, bearing_g, px_per_deg=px_per_deg, deadband_deg=2.0)
                         setattr(_update_pose, "_turn_lock_until", time.perf_counter() + 0.35)
+                        setattr(_update_pose, "_expected_turn_until", time.perf_counter() + 0.55)
+                        setattr(_update_pose, "_pending_arrow_hdg", None)
                         time.sleep(0.02)
                         if abs(((bearing_g - cur_heading + 180.0) % 360.0) - 180.0) <= 35.0:
                             break
@@ -2376,8 +2441,11 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
             _stop_walking()
             _ensure_unlocked()
 
-        # 一圈绕完或驻留时间到：先回到当前据点中心，再前往下一个点
+        # 一圈绕完或驻留时间到：若后续仍有据点/下一轮则先回中心；末站收尾直接结束不再折返
         if _alive() and time.perf_counter() < deadline:
+            if not return_to_center:
+                task.log_info(f"据点「{st['name']}」已清完（{clean_pts_done}/{len(ring_pts)}），末站收尾直接结束不回中心")
+                return "done"
             _set_farm_state(f"{st['name']} · 清圈回中心")
             if clean_pts_done >= len(ring_pts):
                 task.log_info(f"据点「{st['name']}」50% 环线已完整绕清（{clean_pts_done}/{len(ring_pts)}），返回据点中心后前往下一点")
@@ -2397,7 +2465,7 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
         while _alive() and rounds_done < max_rounds and time.perf_counter() < deadline:
             _publish_zone_cds()
             ready_zones = [s for s in stations if s["is_zone"] and _zone_cd_remaining(s) <= 0.0]
-            for st in stations:
+            for st_idx, st in enumerate(stations):
                 if not _alive() or time.perf_counter() >= deadline:
                     break
                 if st["is_zone"]:
@@ -2412,7 +2480,8 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                     shiny_stopped = True
                     break
                 if st["is_zone"]:
-                    res_z = _farm_inside_zone(st)
+                    is_final_station = (st_idx == len(stations) - 1) and (loop_mode == "once" or (rounds_done + 1) >= max_rounds)
+                    res_z = _farm_inside_zone(st, return_to_center=not is_final_station)
                     if res_z == "shiny_stop":
                         shiny_stopped = True
                         break

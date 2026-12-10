@@ -28,7 +28,6 @@ const base: LayerFlags = {
   sightings: false,
   eggs: false,
   weakSignals: false,
-  macroPlan: false,
   officialEggs: false,
   visitedEggs: false,
   colTrees: false,
@@ -106,7 +105,7 @@ const kiboPoints: LayerGroupDef = {
 }
 const flight: LayerGroupDef = {
   title: '航线与飞行',
-  keys: ['planned', 'target', 'coverage', 'estimated', 'estCoverage', 'otherRoutes', 'macroPlan', 'diagnostics'],
+  keys: ['planned', 'coverage', 'estimated', 'estCoverage', 'otherRoutes', 'diagnostics', 'target'],
   collapsible: true,
   defaultOpen: true,
 }

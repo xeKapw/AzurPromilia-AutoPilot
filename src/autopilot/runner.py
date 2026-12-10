@@ -8,6 +8,7 @@ HUD（守卫缓存），定位线程做走廊定位。阻塞动作（开大地�
 
 from __future__ import annotations
 
+import logging
 import math
 from pathlib import Path
 import re
@@ -42,6 +43,9 @@ from .recorder import Recorder, jsonable
 from .two_stage_candidate import TwoStageBrain, TwoStageConfig
 from .predictive_recovery import PredictiveRecoveryBrain, PredictiveRecoveryConfig
 from .settled_course import SettledCourseBrain, SettledCourseConfig
+from .z_from_range import solve_player_z
+
+logger = logging.getLogger(__name__)
 
 IMPLEMENTATION = "autopilot-b3-endpoint-margin"
 
@@ -87,6 +91,55 @@ def _number(value, name, low, high):
     return min(high, max(low, float(value)))
 
 
+def _finite_number(value):
+    """非数值（含 Mock/None）与非有限值返回 None；可选增强的输入/日志防御。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    return value if math.isfinite(value) else None
+
+
+def _estimator_history_seconds(est):
+    """定位滤波器历史窗口（秒）；未知时按 EstimatorConfig 默认 4s。"""
+    for source in (getattr(est, 'pos', None), est):
+        cfg = getattr(source, 'cfg', None)
+        value = _finite_number(getattr(cfg, 'history_seconds', None))
+        if value is not None and value > 0.0:
+            return value
+    return 4.0
+
+
+def _tracked_range_position(est, st, captured_at, age, meters_per_unit):
+    """取距离采集时刻的 XY 与位置 σ（米）；不可用则退化当前状态并膨胀 σ_r。
+
+    返回 ``(xy, sigma_r_m, capture_sigma_units, source)``。``source`` 为
+    ``'capture'`` 时 XY/σ 来自定位滤波器在 ``captured_at`` 的状态；为
+    ``'current'`` 时用当前 ``st.position``，σ_r 按 ``speed*age + 2m`` 膨胀，
+    避免把旧距离套到新位置上却不加不确定度。
+    """
+    upm = 1.0 / meters_per_unit
+    speed_units = _finite_number(getattr(st, 'speed', None))
+    fallback_sigma_r = max(
+        0.5, (abs(speed_units) if speed_units is not None else 0.0)
+        * meters_per_unit * max(0.0, age) + 2.0)
+    pos_filter = getattr(est, 'pos', None)
+    state_at = getattr(pos_filter, 'state_at', None)
+    if callable(state_at):
+        try:
+            x, P = state_at(float(captured_at))
+            xy = (float(x[0]), float(x[1]))
+            capture_sigma_units = math.sqrt(max(float(P[0][0]), float(P[1][1]), 0.0))
+        except Exception:  # noqa: BLE001 - 历史状态不可用就退化当前状态
+            pass
+        else:
+            if (all(math.isfinite(v) for v in xy) and math.isfinite(capture_sigma_units)
+                    and math.isfinite(age)
+                    and age <= _estimator_history_seconds(est) + 1e-6):
+                return (xy, max(0.5, capture_sigma_units / upm),
+                        capture_sigma_units, 'capture')
+    return tuple(st.position), fallback_sigma_r, None, 'current'
+
+
 def _flag(task, key, default):
     value = task.config.get(key, default)
     if type(value) is not bool:
@@ -126,6 +179,107 @@ class _DiscoveryFixResult:
     source: dict
 
 
+#: 追踪距离读数间隔（秒）：单次 read_tracked_distance 约 1s（1080p 世界 ROI 分块 OCR），
+#: 2s 间隔既留足 1 次在途余量，又能在 250m 内以 ~7m 位移粒度更新 Z。
+TRACKED_RANGE_INTERVAL = 2.0
+#: 读数新鲜度上限（秒）：超过即丢弃，绝不把旧距离套到新位置上。
+TRACKED_RANGE_MAX_AGE = 3.0
+#: 定位质量门控（地图单位）：felis upm=3.2768 时约 2.4m。追踪距离只显示整数米，
+#: 位置误差会被水平半径放大进 Z 反解，超过该值宁可不校正。
+MAX_POSITION_SIGMA_UNITS = 8.0
+
+
+class _TrackedRangeProbe:
+    """追踪距离异步探针：一在途、结果最新覆盖、独立 OCR，控制线程只读 slot。
+
+    与 ``WorldRangeProbe`` 相同的线程/节流模式：控制线程把当前帧交给后台
+    worker，由独立 OCR 实例执行 ``read_tracked_distance``；结果写入线程安全
+    slot，控制线程 ``take`` 后清空，保证一次读数只被消费一次。
+    """
+
+    def __init__(self, ocr, *, clock=time, interval=TRACKED_RANGE_INTERVAL,
+                 max_age=TRACKED_RANGE_MAX_AGE, worker_factory=LatestWorker):
+        self.ocr, self.clock = ocr, clock
+        self.interval = float(interval)
+        self.max_age = float(max_age)
+        self.worker = worker_factory('tracked-range')
+        self.next_at = -math.inf
+        self.closed = False
+        self.stats = dict(submitted=0, skipped_busy=0, empty=0, readings=0, failed=0, stale=0)
+        self._generation = 0
+        self._init_logged = False
+        self._lock = threading.Lock()
+        self._slot = None  # (distance_m, confidence, captured_at)
+
+    def submit(self, frame, captured_at):
+        """提交当前控制帧；间隔未到 / worker 忙 / 帧过期时返回 False。"""
+        now = self.clock.perf_counter()
+        if self.closed or now < self.next_at:
+            return False
+        if not self.worker.idle:
+            self.stats['skipped_busy'] += 1
+            return False
+        if (frame is None or not math.isfinite(captured_at)
+                or not 0.0 <= now - captured_at <= self.max_age):
+            return False
+        self.next_at = now + self.interval
+        if self.worker.submit(self._run, frame, float(captured_at), self._generation):
+            self.stats['submitted'] += 1
+            return True
+        return False
+
+    def _run(self, frame, captured_at, generation):
+        if self.closed or generation != self._generation:
+            return None
+        if self.clock.perf_counter() - captured_at > self.max_age:
+            return None
+        try:
+            initialize = getattr(self.ocr, 'initialize', None)
+            if callable(initialize):
+                if not self._init_logged:
+                    # 专属引擎首次载入约 1s；只在 worker 线程发生，控制线程不等锁。
+                    logger.info('tracked_range: 专属 OCR 引擎首次惰性载入（约 1s，不与导航 OCR 争锁）')
+                    self._init_logged = True
+                if not initialize():
+                    return None
+            if self.clock.perf_counter() - captured_at > self.max_age:
+                return None  # 初次模型载入不把旧帧结果伪装成新鲜证据。
+            from src.perception.tracked_distance import read_tracked_distance
+            reading = read_tracked_distance(frame, self.ocr)
+        except Exception:
+            self.stats['failed'] += 1
+            return None
+        if self.closed or generation != self._generation:
+            return None
+        if self.clock.perf_counter() - captured_at > self.max_age:
+            return None
+        if reading is None:
+            self.stats['empty'] += 1
+            return None
+        with self._lock:
+            self._slot = (int(reading.distance_m), float(reading.confidence), float(captured_at))
+            self.stats['readings'] += 1
+        return None
+
+    def take(self, now):
+        """取走最新读数（返回后 slot 立即清空）；过期读数丢弃并返回 None。"""
+        with self._lock:
+            slot, self._slot = self._slot, None
+        if slot is None:
+            return None
+        if not 0.0 <= now - slot[2] <= self.max_age:
+            self.stats['stale'] += 1
+            return None
+        return slot
+
+    def close(self, timeout=3.0):
+        self.closed = True
+        self._generation += 1
+        with self._lock:
+            self._slot = None
+        return self.worker.stop(timeout)
+
+
 class AutopilotPatrolRunner:
     SUPPORTED_SCHEMES = (SCHEME_B, SCHEME_C)
     SCHEME_BACKENDS = BACKENDS
@@ -157,8 +311,14 @@ class AutopilotPatrolRunner:
 
     def __init__(self, task, controller, route, origin, error, *, start_counter, clock=None,
                  localizer=None, reader=None, odometry=None, pipeline_factory=None,
-                 recorder_factory=None, flight_status=None, input_allowed=None, pointer_io=None):
+                 recorder_factory=None, flight_status=None, input_allowed=None, pointer_io=None,
+                 tracked_anchor=None, tracked_anchor_key="", meters_per_unit=None):
         self.task, self.controller = task, controller
+        # 追踪资源点锚点：由扫描任务在跑线前选中；None 表示本线不启用距离 Z 校正。
+        self._tracked_anchor = self._normalize_tracked_anchor(tracked_anchor)
+        self._tracked_anchor_key = str(tracked_anchor_key or "")
+        self._meters_per_unit = self._normalize_meters_per_unit(meters_per_unit)
+        self._tracked_range_probe = None
         self.route = [dict(entry) for entry in route]
         for entry in self.route:
             actions = entry.get('actions', ())
@@ -421,6 +581,182 @@ class AutopilotPatrolRunner:
         if base is None or shape is None or tuple(base.shape[:2]) != tuple(shape):
             return None
         return base
+
+    @staticmethod
+    def _normalize_tracked_anchor(value):
+        """只接受 3 个有限数；任何异常输入按未启用处理，绝不阻断构造。"""
+        if value is None:
+            return None
+        try:
+            anchor = tuple(float(item) for item in value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if len(anchor) != 3 or not all(math.isfinite(item) for item in anchor):
+            return None
+        return anchor
+
+    @staticmethod
+    def _normalize_meters_per_unit(value):
+        if value is None:
+            return None
+        try:
+            meters = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return meters if math.isfinite(meters) and meters > 0.0 else None
+
+    def _tracked_range_requested(self):
+        cfg = getattr(self.task, 'config', None) or {}
+        return bool(cfg.get('追踪距离Z校正', False))
+
+    def _submit_tracked_range(self, frame, stamp):
+        """控制线程：把当前帧交给异步距离探针；只在世界画面且启用时提交。
+
+        可选增强自身异常不得影响导航主链。
+        """
+        try:
+            if (frame is None or self._tracked_anchor is None
+                    or getattr(self, '_terrain_alt', None) is None):
+                return
+            if not self._tracked_range_requested():
+                return
+            verdict = self.guard.verdict() if getattr(self, 'guard', None) is not None else None
+            if verdict is None or verdict.screen != 'world' or not getattr(verdict, 'fresh', False):
+                return
+            # 守卫结论必须对应当前提交帧：源帧时间差超过 0.2s 的“新鲜”结论不算数。
+            guard_stamp = getattr(verdict, 'stamp', None)
+            if guard_stamp is not None:
+                guard_stamp = _finite_number(guard_stamp)
+                frame_stamp = _finite_number(stamp)
+                if (guard_stamp is None or frame_stamp is None
+                        or abs(frame_stamp - guard_stamp) > 0.2):
+                    return
+            probe = self._tracked_range_probe
+            if probe is None:
+                root = getattr(self.task, 'storage_root', None)
+                if root is None:
+                    return
+                # 探针专属 OCR 引擎：不复用全局单例/RLock，避免与导航 OCR 争锁；
+                # 模型在 worker 内首次 initialize 时载入（约 1s）。
+                from src.core.ocr import OCREngine
+                ocr = OCREngine(assets_dir=Path(root) / 'assets',
+                                model_dir=Path(root) / 'local-ocr')
+                probe = self._tracked_range_probe = _TrackedRangeProbe(ocr, clock=self.clock)
+            probe.submit(frame, stamp)
+        except Exception as exc:  # noqa: BLE001 - 可选探针不得影响控制
+            logger.debug('tracked_range submit skipped: %s: %s', type(exc).__name__, exc)
+
+    def _fuse_tracked_range(self, now, st):
+        """控制线程：消费一次新鲜追踪距离，反解并融合绝对 Z。
+
+        门控（任一不满足只记 debug，不影响导航主链）：开关与锚点存在、
+        高度环可用、读数新鲜且未被消费、位置 sigma 不超过
+        ``MAX_POSITION_SIGMA_UNITS``、桥接诊断仍在上限内。
+
+        XY 用读数采集时刻 ``captured_at`` 的位姿反解，不把 0.5–3s 前的距离
+        套到当前移动位置上；采集位姿不可用时退化当前 XY，并按 ``speed*age+2m``
+        膨胀水平 σ_r。位置协方差（地图单位）折算成米后并入观测 σ。
+        """
+        anchor = self._tracked_anchor
+        terrain_alt = getattr(self, '_terrain_alt', None)
+        if anchor is None or terrain_alt is None or not self._tracked_range_requested():
+            return
+        probe = self._tracked_range_probe
+        if probe is None:
+            return
+        reading = probe.take(now)
+        if reading is None:
+            return
+        distance_m, confidence, captured_at = reading
+        age = now - captured_at
+        if not 0.0 <= age <= TRACKED_RANGE_MAX_AGE:
+            logger.debug('tracked_range skip: stale reading age=%.2fs', age)
+            return
+        sigma = float(getattr(st, 'position_sigma', math.inf))
+        if not math.isfinite(sigma) or sigma > MAX_POSITION_SIGMA_UNITS:
+            logger.debug('tracked_range skip: position_sigma=%s over gate %.1f units',
+                         sigma, MAX_POSITION_SIGMA_UNITS)
+            return
+        bridge = getattr(self.est, 'bridge_quality', None)
+        try:
+            if not callable(bridge):
+                quality = {}
+            else:
+                try:
+                    quality = bridge()
+                except TypeError:
+                    quality = bridge(st.t)  # 兼容只接受显式时刻的诊断实现
+        except Exception as exc:  # noqa: BLE001 - 诊断快照失败不得影响控制
+            quality = {}
+            logger.debug('tracked_range skip: bridge_quality failed %s', type(exc).__name__)
+        if not isinstance(quality, dict) or not quality.get('within_original_age_limit'):
+            logger.debug('tracked_range skip: bridge_quality over age limit')
+            return
+        player_xy, sigma_r_m, capture_sigma_units, pos_source = _tracked_range_position(
+            self.est, st, captured_at, age, self._meters_per_unit or 1.0)
+        # observe 之前取先验 σ：符号歧义门控与融合权重都基于同一份先验。
+        prev_sigma = _finite_number(getattr(terrain_alt, 'z_sigma', None))
+        prev_sigma_text = 'None' if prev_sigma is None else f'{prev_sigma:.2f}'
+        capture_sigma_text = ('None' if capture_sigma_units is None
+                              else f'{capture_sigma_units:.2f}')
+        obs = solve_player_z(
+            anchor, player_xy, distance_m,
+            prev_z=terrain_alt.live_est_z(now),
+            prev_sigma=prev_sigma,
+            meters_per_unit=self._meters_per_unit or 1.0,
+            sigma_r_m=sigma_r_m,
+            anchor_key=self._tracked_anchor_key,
+        )
+        if obs is None:
+            logger.debug(
+                'tracked_range reject: solve_player_z=None distance=%sm age=%.2fs '
+                'capture_sigma_units=%s sigma_r=%.2fm prev_sigma=%s pos=%s',
+                distance_m, age, capture_sigma_text, sigma_r_m, prev_sigma_text, pos_source)
+            return
+        est_before = terrain_alt.live_est_z(now)
+        sigma_before = prev_sigma
+        accepted = terrain_alt.observe_absolute_z(
+            obs.z, xy=player_xy, at=now, sigma=obs.sigma, source='tracked_range')
+        if accepted:
+            from .terrain_altitude import ABS_Z_SIGMA_UNKNOWN_M
+
+            def _finite(value):
+                """把 Mock/非数值防御成 None，保证日志百分号格式化不抛错。"""
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    return None
+                value = float(value)
+                return value if math.isfinite(value) else None
+
+            def _fmt(value, digits):
+                value = _finite(value)
+                return f'{value:.{digits}f}' if value is not None else 'None'
+
+            sigma_obs_for_weight = _finite(obs.sigma)
+            if sigma_obs_for_weight is None:
+                sigma_obs_for_weight = ABS_Z_SIGMA_UNKNOWN_M
+            sigma_before_v = _finite(sigma_before)
+            if sigma_before_v is None:
+                weight_obs = 1.0  # 无先验 σ：观测直接被采纳
+            else:
+                w_e = 1.0 / max(sigma_before_v, 1e-9) ** 2
+                w_o = 1.0 / sigma_obs_for_weight ** 2
+                weight_obs = w_o / (w_e + w_o)
+            # T5 真机取证：修正前后的 est/σ 与观测权重一行可 grep。
+            logger.info(
+                'tracked_range z_obs=%.1f est_before=%s est_after=%s sigma_obs=%s '
+                'sigma_est=%s weight=%.2f distance=%dm age=%.2fs conf=%.2f '
+                'capture_sigma_units=%s sigma_r=%.2f prev_sigma=%s pos=%s anchor=%s',
+                obs.z, _fmt(est_before, 1), _fmt(terrain_alt.live_est_z(now), 1),
+                _fmt(obs.sigma, 2), _fmt(getattr(terrain_alt, 'z_sigma', None), 2),
+                weight_obs, distance_m, age, confidence,
+                capture_sigma_text, sigma_r_m, prev_sigma_text, pos_source,
+                self._tracked_anchor_key)
+        else:
+            logger.debug('tracked_range reject: observe_absolute_z z=%.1f sigma=%.2f '
+                         'distance=%sm age=%.2fs capture_sigma_units=%s sigma_r=%.2fm '
+                         'prev_sigma=%s pos=%s',
+                         obs.z, obs.sigma, distance_m, age, capture_sigma_text,
+                         sigma_r_m, prev_sigma_text, pos_source)
 
     @staticmethod
     def _default_flight_status(frame):
@@ -1008,6 +1344,7 @@ class AutopilotPatrolRunner:
         self._control_frame_stamp = stamp if frame is not None else None
         if frame is not None:
             self._perceive(frame, stamp)
+            self._submit_tracked_range(frame, stamp)
         self._timed("collect", self._collect)
         now = self.clock.perf_counter()
         self._guard_check(now)
@@ -1015,6 +1352,10 @@ class AutopilotPatrolRunner:
         if self.brain.phase == 'cruise' and self.act.holding and self.guard.fresh_positive():
             self.est.sync_camera_course(now)
         st = self.est.state(now)
+        try:
+            self._fuse_tracked_range(now, st)
+        except Exception as exc:  # noqa: BLE001 - 可选 Z 校正不得影响控制
+            logger.debug('tracked_range fusion skipped: %s: %s', type(exc).__name__, exc)
         cmd = self._timed("brain", self._decide, now, st)
         cmd = self._timed("safety", self._safety, now, st, cmd)
         self._timed("actuate", self._actuate, now, st, cmd)
@@ -2167,6 +2508,13 @@ class AutopilotPatrolRunner:
         task._special_pose = st.position
         task._special_pose_error = st.position_sigma
         task._special_pose_verified = False
+        # HUD 实时 XYZ：开关随配置发布；Z 取高度环的实时插值（未知时为 None）。
+        # 渲染线程只读 task 字段，不直接触碰 _terrain_alt。
+        cfg = getattr(task, 'config', None) or {}
+        task._hud_xyz = bool(cfg.get('追踪距离Z校正', False))
+        terrain_alt = getattr(self, '_terrain_alt', None)
+        live_z = terrain_alt.live_est_z(now) if terrain_alt is not None else None
+        task._hud_z = float(live_z) if live_z is not None else None
         self.controller.heading = st.camera_yaw
         if not force and now - self._last_publish_at < self.PUBLISH_INTERVAL:
             return
@@ -2562,6 +2910,15 @@ class AutopilotPatrolRunner:
                         rep['world_range_stopped'] = bool(probe.close())
                     except Exception:
                         rep['world_range_stopped'] = False
+                tracked = getattr(self, '_tracked_range_probe', None)
+                if tracked is not None:
+                    started_workers.append('tracked_range')
+                    try:
+                        rep['tracked_range_stopped'] = bool(tracked.close(timeout=3.0))
+                    except TypeError:
+                        rep['tracked_range_stopped'] = bool(tracked.close())
+                    except Exception:
+                        rep['tracked_range_stopped'] = False
                 rep['started_workers'] = started_workers
                 if None not in (self.pipeline, self.act, self.est, self.brain):
                     now = self.clock.perf_counter()

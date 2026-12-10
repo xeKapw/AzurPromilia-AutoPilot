@@ -11,14 +11,29 @@ import { pill } from './overlay-style'
 import { SpeciesPortrait } from './portraits'
 import { probabilityText } from './habitat-species'
 
-const kindNames = {
+export const kindNames = {
   spawn: '刷新点',
   teleport: '传送点',
   boss: 'Boss',
   'tp-observation': 'TP缓存观测',
   'motion-error': '报告实测端点',
   'egg-site': '蛋巢穴目录参考（非实测）',
+  poi: '地图点位',
 }
+/** 详情卡坐标行：X/Y/Z 轴字母加粗，与地图 tooltip 样式一致。 */
+const AxisXYZ = ({ x, y, z }: { x: number; y: number; z: number | null }) => (
+  <span className="font-mono">
+    <b className="font-bold">X</b>{' '}{x.toFixed(1)}{' '}
+    <b className="ml-2 font-bold">Y</b>{' '}{y.toFixed(1)}
+    {z !== null && (
+      <>
+        {' '}
+        <b className="ml-2 font-bold">Z</b>{' '}{z.toFixed(1)}
+      </>
+    )}
+  </span>
+)
+
 export function MapSearch() {
   const { mapId, mapPoint, mapSearchOpen, setMapSearchOpen, selectMapPoint } = useUi()
   const geometry = useGeometry(mapId)
@@ -27,8 +42,7 @@ export function MapSearch() {
   const points = useMemo(() => (geometry.data ? searchableMapPoints(geometry.data) : []), [geometry.data])
   const results = useMemo(() => filterMapPoints(points, query), [points, query])
   const point = mapPoint?.mapId === mapId ? mapPoint : null
-  return (
-    <Popover open={mapSearchOpen} onOpenChange={setMapSearchOpen}>
+  return (    <Popover open={mapSearchOpen} onOpenChange={setMapSearchOpen}>
       <PopoverTrigger asChild>
         <Button aria-label="搜索地图" variant="ghost" size="sm" className={`h-10 px-4 ${pill}`}>
           <Search />
@@ -84,10 +98,7 @@ export function MapSearch() {
                       <dt className="text-muted-foreground">类型</dt>
                       <dd>{kindNames[point.kind]}</dd>
                       <dt className="text-muted-foreground">坐标</dt>
-                      <dd className="font-mono">
-                        {point.x.toFixed(1)}, {point.y.toFixed(1)}
-                        {zCoord !== null ? `, ${zCoord.toFixed(1)}` : ''}
-                      </dd>
+                      <dd><AxisXYZ x={point.x} y={point.y} z={zCoord} /></dd>
                       {typeof zM === 'number' && (
                         <>
                           <dt className="text-muted-foreground">地平面高度</dt>
@@ -118,11 +129,12 @@ export function MapSearch() {
                 <dt>分类</dt>
                 <dd>{point.category || '未提供'}</dd>
                 <dt>坐标</dt>
-                <dd className="font-mono">
-                  {point.x.toFixed(1)}, {point.y.toFixed(1)}
-                  {typeof point.z === 'number'
-                    ? `, ${(point.z * (geometry.data?.units_per_meter || 3.2768)).toFixed(1)}`
-                    : ''}
+                <dd>
+                  <AxisXYZ
+                    x={point.x}
+                    y={point.y}
+                    z={typeof point.z === 'number' ? point.z * (geometry.data?.units_per_meter || 3.2768) : null}
+                  />
                 </dd>
                 {typeof point.z === 'number' && (
                   <>
@@ -168,7 +180,7 @@ export function MapSearch() {
         )}
         {!query.trim() && !point && (
           <p className="mt-2 text-xs text-muted-foreground">
-            输入名称搜索，或点击地图上的刷新点、传送点、Boss查看详情。
+            输入名称搜索，或点击地图上的刷新点、传送点、Boss、蛋巢、宝箱与采集物查看详情。
           </p>
         )}
       </PopoverContent>

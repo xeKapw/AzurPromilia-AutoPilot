@@ -91,6 +91,7 @@ internal sealed class StdioController(CancellationToken lifetime)
 
     private async Task<SessionState> ConnectAsync(JsonElement command)
     {
+        WorkerProcess.EnsureLaunchHostIntegrity();
         int width = Dimension(command, "width", 1920);
         int height = Dimension(command, "height", 1080);
         bool preview = Flag(command, "show_preview");
@@ -263,7 +264,7 @@ internal sealed class StdioController(CancellationToken lifetime)
             else
             {
                 var elapsed = Stopwatch.StartNew();
-                while (EnvironmentService.TryGetChildSessionId() == id && elapsed.Elapsed < TimeSpan.FromSeconds(3))
+                while (EnvironmentService.TryGetChildSessionId() == id && elapsed.Elapsed < TimeSpan.FromSeconds(10))
                     await Task.Delay(100);
                 if (EnvironmentService.TryGetChildSessionId() == id)
                     errors.Add("Child session logoff has not completed.");

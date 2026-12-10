@@ -12,7 +12,7 @@ def inspect_source(root):
     root=Path(root).resolve()
     failures=[]
     for relative in ('app_desktop.py','pyproject.toml','uv.lock','requirements.txt','frontend/package.json',
-        'frontend/package-lock.json','frontend/src/App.tsx','AGENTS.md','docs/PROJECT_RELEASE_PLAN.md',
+        'frontend/package-lock.json','frontend/src/App.tsx','README.md','docs/DEVELOPMENT.md',
         'skibo/server/api.py','skibo/server/contract.py','skibo/server/mock_runtime.py'):
         if not (root/relative).is_file():failures.append('缺少开发输入：'+relative)
     for relative in ('app.py','app_web.py','skibo/ui','skibo/webui','src/icons.py'):
@@ -33,7 +33,8 @@ def inspect_source(root):
                 for node in ast.walk(tree):
                     names=([alias.name for alias in node.names] if isinstance(node,ast.Import) else
                            [node.module or ''] if isinstance(node,ast.ImportFrom) else [])
-                    if any(name.startswith(('PySide6','shiboken6','skibo.webui','skibo.ui','src.icons')) for name in names):
+                    if any(name == prefix or name.startswith(prefix + '.')
+                           for name in names for prefix in ('PySide6','shiboken6','skibo.webui','skibo.ui','src.icons')):
                         failures.append('活跃代码引用旧UI：'+path.relative_to(root).as_posix())
     package=json.loads((root/'frontend/package.json').read_text(encoding='utf-8'))
     package_lock=json.loads((root/'frontend/package-lock.json').read_text(encoding='utf-8'))

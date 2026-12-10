@@ -84,6 +84,58 @@ def recorded_follow_stop_reason(row):
     return reason.strip()[:300] if isinstance(reason, str) and reason.strip() else None
 
 
+# 扫刷走廊半宽（米）：与 src/autopilot/scan_pulse.py 的 QUICK_SCAN_RADIUS_M 保持一致。
+# 被跳过但实际已进入该半径的航点，探索覆盖已达成，不再是真正的漏扫。
+_SCAN_RADIUS_M = 78.0
+
+
+def _skip_is_covered(point, covered_ids):
+    """被跳过的航点是否已被扫刷走廊实际覆盖。
+
+    只有拿到明确覆盖证据（航点 ID 命中轨迹最近距离）才降级；证据不全时宁可保守报失败，
+    也不把真的漏扫算成完成。
+    """
+    if not isinstance(point, dict):
+        return False
+    radius = point.get('scan_radius_m')
+    radius = radius if isinstance(radius, (int, float)) and not isinstance(radius, bool) else _SCAN_RADIUS_M
+    for key in ('closest_approach_m', 'nearest_m', 'distance_m'):
+        value = point.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+            return value <= radius
+    pid = point.get('point_id') or point.get('waypoint_id')
+    return bool(pid) and str(pid) in covered_ids
+
+
+def _covered_waypoints(report):
+    """用已记录的轨迹与规划点算出“已进入扫刷走廊”的航点集合。
+
+    只读报告里的数据，不重新识别；任一环节缺字段就返回空集，不影响原判定。
+    """
+    planned = {}
+    for route in _items(report.get('planned_routes')):
+        for point in _items(route.get('waypoints')):
+            pid = point.get('point_id') or point.get('waypoint_id') or point.get('id')
+            x, y = point.get('x'), point.get('y')
+            if pid and isinstance(x, (int, float)) and isinstance(y, (int, float)):
+                planned[str(pid)] = (float(x), float(y))
+    if not planned:
+        return set()
+    unit = report.get('units_per_meter')
+    unit = unit if isinstance(unit, (int, float)) and unit > 0 else 3.2768
+    radius = _SCAN_RADIUS_M * unit
+    best = {}
+    for row in _items(report.get('trajectory')):
+        x, y = row.get('x'), row.get('y')
+        if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+            continue
+        for pid, (px, py) in planned.items():
+            dist = math.hypot(x - px, y - py)
+            if dist < best.get(pid, math.inf):
+                best[pid] = dist
+    return {pid for pid, dist in best.items() if dist <= radius}
+
+
 def _time(value):
     if not isinstance(value, str):
         return None
@@ -140,6 +192,9 @@ def project_result(report, *, run_id, map_id, map_name, modified, route_ids):
             if isinstance(error, str) and error.strip():
                 reasons.append(f'{label}: {error.strip()[:300]}')
     route_kinds = []
+    # 被跳过但已被扫刷走廊覆盖的航点：不影响本次探索的覆盖结论，只降为 bounded。
+    covered_ids = _covered_waypoints(report)
+    covered_skips = 0
     for route in _items(report.get('routes_completed')) + _items(report.get('routes_failed')):
         route_status = str(route.get('status') or '')
         route_kind = _kind(route_status)
@@ -148,9 +203,15 @@ def project_result(report, *, run_id, map_id, map_name, modified, route_ids):
             reasons.append(f"航线 {route.get('route_id', '?')}: {route_status or '结果未确认'}")
         for point in _items(route.get('passed')):
             if point.get('status') == 'skipped' or 'skipped' in str(point.get('kind', '')) or 'unreachable' in str(point.get('kind', '')):
+                if _skip_is_covered(point, covered_ids):
+                    covered_skips += 1
+                    continue
                 reasons.append(str(point.get('reason') or point.get('skip_reason') or '存在跳过航点'))
     for point in _items(report.get('run_passed')):
         if point.get('status') == 'skipped' or 'skipped' in str(point.get('kind', '')) or 'unreachable' in str(point.get('kind', '')):
+            if _skip_is_covered(point, covered_ids):
+                covered_skips += 1
+                continue
             reasons.append(str(point.get('reason') or point.get('skip_reason') or '存在跳过航点'))
     for key, label in (('skipped_routes', '跳过航线'), ('skipped', '跳过航点')):
         values = report.get(key)
@@ -158,7 +219,9 @@ def project_result(report, *, run_id, map_id, map_name, modified, route_ids):
             reasons.append(label + ': ' + '; '.join(str(v.get('reason') or v.get('status') or v.get('route_id') or label)
                                                    if isinstance(v, dict) else str(v) for v in values))
     if kind == 'success' and reasons:
-        kind = 'bounded' if 'bounded' in route_kinds else 'failure'
+        kind = 'bounded' if ('bounded' in route_kinds or covered_skips) else 'failure'
+    elif kind == 'success' and covered_skips:
+        kind = 'bounded'
     elapsed = report.get('elapsed_seconds')
     if isinstance(elapsed, bool) or not isinstance(elapsed, (int, float)) or not math.isfinite(elapsed) or elapsed < 0:
         elapsed = None

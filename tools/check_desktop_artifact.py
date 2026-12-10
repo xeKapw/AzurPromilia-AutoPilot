@@ -1,4 +1,4 @@
-"""目录包静态检查、原生窗口及可选双data-root验收；仅默认Mock，不启动管理员入口。"""
+"""目录包静态验收；仅legacy支持自动窗口及data-root检查，不启动当前管理员入口。"""
 from __future__ import annotations
 
 import argparse
@@ -20,7 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if not __package__:
     import sys
     sys.path.insert(0, str(ROOT))
-from tools.build_desktop import (PRODUCT_NAME, LEGACY_PRODUCT_NAME, forbidden_payload,
+from tools.build_desktop import (PRODUCT_NAME, LEGACY_PRODUCT_NAME, NATIVE_HOSTS, OCR_MODEL_FILES,
+                                 PROGRAM_MAP_ASSETS, BUILTIN_RESOURCE_FILES, forbidden_payload,
                                  resource_failures, validate_stage)
 
 
@@ -57,6 +58,21 @@ def local_path(root, relative):
     return target
 
 
+def ocr_failures(root, relatives):
+    present = {relative for relative in relatives if relative.casefold().startswith('local-ocr/')}
+    if not present:
+        return []
+    failures = ['OCR包含非合同文件：' + relative for relative in sorted(present - set(OCR_MODEL_FILES))]
+    for relative in OCR_MODEL_FILES:
+        try:
+            path = local_path(root, relative)
+            if relative not in present or not path.is_file() or path.stat().st_size == 0:
+                failures.append('OCR文件缺失或为空：' + relative)
+        except (OSError, ValueError) as exc:
+            failures.append(str(exc))
+    return failures
+
+
 def inspect_bundle(bundle, manifest, *, legacy=False, local_brand=False):
     product = LEGACY_PRODUCT_NAME if legacy else PRODUCT_NAME
     payload = json.loads(manifest.read_text(encoding='utf-8'))
@@ -77,34 +93,43 @@ def inspect_bundle(bundle, manifest, *, legacy=False, local_brand=False):
     actual = {path.relative_to(bundle).as_posix() for path in bundle.rglob('*') if path.is_file()}
     if actual - listed:
         failures.append('存在清单外文件：' + ', '.join(sorted(actual - listed)[:10]))
-    names = (product + '.exe', product + '-Admin.exe')
+    names = (product + '.exe', product + '-Admin.exe') if legacy else ('APAP-实机.exe',)
     levels = {}
     for name in names:
+        if name not in actual or name not in listed:
+            failures.append('入口缺失或未列入清单：' + name)
         try:
             levels[name] = manifest_level(bundle / name) if (bundle / name).is_file() else None
         except Exception as exc:
             levels[name] = None
             failures.append('EXE权限清单无法读取：' + name + '：' + str(exc))
-    if levels[names[0]] != 'asInvoker' or levels[names[1]] != 'requireAdministrator':
-        failures.append('EXE权限清单不符合普通/管理员分离约定')
-    if not legacy and 'APAP-实机.exe' in actual:
-        try:
-            levels['APAP-实机.exe'] = manifest_level(bundle / 'APAP-实机.exe')
-            if levels['APAP-实机.exe'] != 'requireAdministrator':
-                failures.append('实机入口必须声明管理员权限')
-        except Exception as exc:
-            failures.append('实机入口权限清单无法读取：' + str(exc))
+    if legacy:
+        if levels[names[0]] != 'asInvoker' or levels[names[1]] != 'requireAdministrator':
+            failures.append('EXE权限清单不符合普通/管理员分离约定')
+    else:
+        if levels[names[0]] != 'requireAdministrator':
+            failures.append('实机入口必须声明管理员权限')
+        for relative in NATIVE_HOSTS:
+            name = '_internal/' + relative
+            if name not in actual or name not in listed:
+                failures.append('原生宿主缺失或未列入清单：' + name)
+        failures += ocr_failures(bundle, actual | listed)
+        misplaced = sorted(relative for relative in actual | listed
+                           if relative.casefold().startswith('_internal/local-ocr/'))
+        if misplaced:
+            failures.append('OCR必须位于包根local-ocr：' + ', '.join(misplaced))
     other = PRODUCT_NAME if legacy else LEGACY_PRODUCT_NAME
     if any((bundle / (other + suffix)).exists() for suffix in ('.exe', '-Admin.exe')):
         failures.append('目录混入另一产品命名的EXE，不能作为当前身份验收')
     banned = sorted(relative for relative in actual if forbidden_payload(relative))
     if banned:
         failures.append('目录包含禁止内容：' + ', '.join(banned[:10]))
-    # 前端素材必须与已核对的staging资源一致；不能靠files哈希将无权素材合法化。
-    resources = [relative.removeprefix('_internal/') for relative in actual
-                 if relative.startswith(('_internal/frontend/dist/', '_internal/assets/', 'assets/'))]
+    # 分别读取包根通用资源与_internal模块资源，权利记录仍来自_internal。
     if not legacy:
-        failures += resource_failures(bundle / '_internal', resources, local_brand=local_brand)
+        for root, prefix in ((bundle / '_internal', '_internal/'), (bundle, '')):
+            resources = [relative.removeprefix(prefix) for relative in actual
+                         if relative.startswith((prefix + 'frontend/dist/', prefix + 'assets/'))]
+            failures += resource_failures(root, resources, policy_root=bundle / '_internal', local_brand=local_brand)
     if payload.get('local_brand') and (not local_brand or payload.get('brand_redistribution') != 'not_approved'):
         failures.append('本机品牌包须显式按local-brand核对，且保持not_approved')
     if payload.get('commercial_status') != 'unapproved':
@@ -117,7 +142,8 @@ def inspect_bundle(bundle, manifest, *, legacy=False, local_brand=False):
 def inspect_sources(build, project_root=ROOT, *, legacy=False, local_brand=False):
     """当前包强制最小真实输入合同；旧包只作显式历史核对，不证明当前源码。"""
     product = LEGACY_PRODUCT_NAME if legacy else PRODUCT_NAME
-    embedded = build / 'dist' / product / '_internal'
+    bundle = build / 'dist' / product
+    embedded = bundle / '_internal'
     payload = json.loads((build / 'artifact-manifest.json').read_text(encoding='utf-8'))
     sources = payload.get('source_files', [])
     failures = []
@@ -126,19 +152,55 @@ def inspect_sources(build, project_root=ROOT, *, legacy=False, local_brand=False
     source_paths = [item['path'] for item in sources]
     staged_paths = {path.relative_to(build / 'staging').as_posix()
                     for path in (build / 'staging').rglob('*') if path.is_file()}
-    if len(source_paths) != len(set(source_paths)) or set(source_paths) != staged_paths:
+    if len(source_paths) != len({value.casefold() for value in source_paths}) or set(source_paths) != staged_paths:
         failures.append('构建输入清单不完整或包含重复路径')
+    allowed_inputs = set(OCR_MODEL_FILES) | BUILTIN_RESOURCE_FILES
+    input_paths = {}
+    for field in ('external_inputs', 'builtin_resource_files'):
+        values = payload.get(field, [])
+        if not isinstance(values, list) or any(not isinstance(value, str) for value in values):
+            failures.append(field + '必须是路径字符串列表')
+            values = []
+        paths = set(values)
+        if len(values) != len(paths):
+            failures.append(field + '包含重复路径')
+        unknown = paths - allowed_inputs
+        if unknown:
+            failures.append(field + '包含非资源合同路径：' + ', '.join(sorted(unknown)))
+        missing = paths - set(source_paths)
+        if missing:
+            failures.append(field + '未列入source_files：' + ', '.join(sorted(missing)))
+        input_paths[field] = paths & allowed_inputs & set(source_paths)
+    # 仅精确OCR/通用资源可跳过工作区；包根副本按本次构建声明逐项核对。
+    external_paths = input_paths['external_inputs']
+    builtin_paths = input_paths['builtin_resource_files']
     if not legacy:
         try:
             validate_stage(build / 'staging', source_paths, local_brand=local_brand)
         except (OSError, ValueError, RuntimeError) as exc:
             failures.append(str(exc))
+        failures += ocr_failures(build / 'staging', source_paths)
+        bundled_ocr = {path.relative_to(bundle).as_posix()
+                       for path in (bundle / 'local-ocr').rglob('*') if path.is_file()}
+        if bundled_ocr - set(source_paths):
+            failures.append('包内OCR缺少构建输入记录：' + ', '.join(sorted(bundled_ocr - set(source_paths))))
         if 'build_info' not in payload:
             failures.append('当前制品缺少构建身份，请重新构建')
     for item in sources:
-        roots = [('staging', build / 'staging'), ('工作区', project_root)]
-        if item['path'].startswith('frontend/dist/'):
+        relative = item['path']
+        roots = [('staging', build / 'staging')]
+        if relative not in external_paths:
+            roots.append(('工作区', project_root))
+        if relative.startswith('frontend/dist/'):
             roots.append(('包内前端', embedded))
+        if not legacy:
+            if (relative in NATIVE_HOSTS or relative in PROGRAM_MAP_ASSETS
+                    or relative == 'special_kibo_outputs/patrol_routes_baseline.json'):
+                roots.append(('包内程序资源', embedded))
+        if relative in builtin_paths and relative not in OCR_MODEL_FILES:
+            roots.append(('包根通用资源', bundle))
+        if relative in OCR_MODEL_FILES:
+            roots.append(('包内OCR', bundle))
         for label, root in roots:
             try:
                 path = local_path(root, item['path'])
@@ -355,11 +417,13 @@ def check_data_roots(executable, extracted, work):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--build', required=True, type=Path)
-    parser.add_argument('--smoke', action='store_true', help='干净解压后的基础原生窗口验收')
-    parser.add_argument('--data-roots', action='store_true', help='含G9原生关闭、默认/双中文目录和资源诱饵隔离检查')
+    parser.add_argument('--smoke', action='store_true', help='仅legacy：干净解压后的基础原生窗口验收')
+    parser.add_argument('--data-roots', action='store_true', help='仅legacy：含G9原生关闭、默认/双中文目录和资源诱饵隔离检查')
     parser.add_argument('--legacy', action='store_true', help='仅核对旧SPECIAL包，不作为当前APAP验收')
     parser.add_argument('--local-brand', action='store_true', help='核对仅本机not_approved品牌素材，不能作为分发放行')
     args = parser.parse_args()
+    if not args.legacy and (args.smoke or args.data_roots):
+        parser.error('当前包仅有管理员入口APAP-实机.exe，拒绝自动窗口选项--smoke/--data-roots；仅--legacy支持，请省略这两个选项执行静态验收。')
     build = args.build.resolve()
     product = LEGACY_PRODUCT_NAME if args.legacy else PRODUCT_NAME
     bundle = build / 'dist' / product

@@ -116,11 +116,12 @@ export function DiscoveriesPanel() {
     setSelectedExportKeys((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]))
   }
 
-  const handleBatchExport = async (items: EvidenceTarget[]) => {
+  const handleBatchExport = async (items: EvidenceTarget[], overrideKeys?: string[]) => {
     if (exportingProgress) return
+    const targetKeys = overrideKeys ?? selectedExportKeys
     const runIds = [...new Set(
       items
-        .filter(({ item, kind }) => selectedExportKeys.includes(`${kind}:${item.group_id ?? item.ref}`))
+        .filter(({ item, kind }) => targetKeys.includes(`${kind}:${item.group_id ?? item.ref}`))
         .map(({ item }) => String(item.evidence_run_id ?? item.run_id ?? '').trim())
         .filter(Boolean),
     )]
@@ -470,6 +471,15 @@ export function DiscoveriesPanel() {
       .filter(({ item }) => Boolean(String(item.evidence_run_id ?? item.run_id ?? '').trim()))
       .map(({ item, kind }) => `${kind}:${item.group_id ?? item.ref}`),
   )]
+  const falsePositiveExportKeys = [...new Set(
+    displayed
+      .filter(({ item, kind }) => {
+        const key = `${kind}:${item.group_id ?? item.ref}`
+        const runTag = String(item.evidence_run_id ?? item.run_id ?? '').trim()
+        return Boolean(runTag) && reviews[key]?.status === 'false_positive'
+      })
+      .map(({ item, kind }) => `${kind}:${item.group_id ?? item.ref}`),
+  )]
   const selectedRunCount = new Set(
     displayed
       .filter(({ item, kind }) => selectedExportKeys.includes(`${kind}:${item.group_id ?? item.ref}`))
@@ -544,6 +554,27 @@ export function DiscoveriesPanel() {
               }}
             >
               取消
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 px-2 text-[11px]"
+              disabled={!falsePositiveExportKeys.length || Boolean(exportingProgress)}
+              title="仅勾选已归档为误报的记录（可接着导出本地或上传线路库）"
+              onClick={() => setSelectedExportKeys(falsePositiveExportKeys)}
+            >
+              只选误报 ({falsePositiveExportKeys.length})
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 gap-1 px-2.5 text-[11px]"
+              disabled={!falsePositiveExportKeys.length || Boolean(exportingProgress)}
+              title="直接导出所有已归档为误报的识别证据包到本地"
+              onClick={() => void handleBatchExport(displayed, falsePositiveExportKeys)}
+            >
+              <Download className="size-3" />
+              只导出误报 ({falsePositiveExportKeys.length})
             </Button>
             <Button
               size="sm"
@@ -874,24 +905,44 @@ export function DiscoveriesPanel() {
               const rev = reviews[key]
               const isCaptured = rev?.status === 'captured'
               const pos = located(item) ? (item.position as [number, number]) : estimatedPoint(item)
+              const runTag = String(item.evidence_run_id ?? item.run_id ?? '').trim()
+              const isChecked = selectedExportKeys.includes(key)
+              const toggleOrFocus = () => {
+                if (exportMode && runTag) {
+                  toggleExportKey(key)
+                  return
+                }
+                setSelected(key)
+                if (pos) mapController.flyTo(pos[0], pos[1])
+              }
               return (
                 <div
                   key={key}
                   role="button"
                   tabIndex={0}
-                  onClick={() => {
-                    setSelected(key)
-                    if (pos) mapController.flyTo(pos[0], pos[1])
-                  }}
+                  onClick={toggleOrFocus}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault()
-                      setSelected(key)
-                      if (pos) mapController.flyTo(pos[0], pos[1])
+                      toggleOrFocus()
                     }
                   }}
-                  className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-border/50 bg-background/70 px-2 py-1.5 transition-colors hover:bg-muted/45"
+                  className={cn(
+                    'flex cursor-pointer items-center gap-1.5 rounded-lg border px-2 py-1.5 transition-colors hover:bg-muted/45',
+                    exportMode && isChecked
+                      ? 'border-primary/65 bg-primary/[0.08]'
+                      : 'border-border/50 bg-background/70',
+                  )}
                 >
+                  {exportMode && runTag && (
+                    <span onClick={(e) => e.stopPropagation()} className="flex shrink-0 items-center">
+                      <Checkbox
+                        checked={isChecked}
+                        onCheckedChange={() => toggleExportKey(key)}
+                        aria-label={`选择导出已归档任务 #${runTag.slice(0, 8)}`}
+                      />
+                    </span>
+                  )}
                   <SpeciesPortrait
                     icon={kind === 'eggs' ? 'egg' : 'special'}
                     name={kind === 'eggs' ? '奇波蛋' : '特殊奇波'}

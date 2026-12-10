@@ -8,6 +8,7 @@ import time
 import numpy as np
 
 ARCHITECTURE = 'skibo-icon-tinyconv-v1'
+CONV3_ARCHITECTURE = 'skibo-icon-conv3-v2'
 LINEAR_ARCHITECTURE = 'skibo-icon-linear-v1'
 
 
@@ -66,6 +67,13 @@ class TinyIconClassifier:
             params = dict(w1=weight((8, 3, 3, 3), 27), b1=np.zeros(8, np.float32),
                           w2=weight((12, 8, 3, 3), 72), b2=np.zeros(12, np.float32),
                           w3=weight((classes, 108), 108), b3=np.zeros(classes, np.float32))
+        elif architecture == CONV3_ARCHITECTURE:
+            params = dict(
+                w1=weight((16, 3, 3, 3), 27), b1=np.zeros(16, np.float32),
+                w2=weight((24, 16, 3, 3), 144), b2=np.zeros(24, np.float32),
+                w3c=weight((32, 24, 3, 3), 216), b3c=np.zeros(32, np.float32),
+                w3=weight((classes, 288), 288), b3=np.zeros(classes, np.float32),
+            )
         elif architecture == LINEAR_ARCHITECTURE:
             params = dict(w3=weight((classes, 192), 192), b3=np.zeros(classes, np.float32))
         else:
@@ -82,6 +90,14 @@ class TinyIconClassifier:
         if self.architecture == LINEAR_ARCHITECTURE:
             features = images.reshape(len(images), 3, 8, 4, 8, 4).mean(axis=(3, 5)).reshape(len(images), -1)
             cache = features
+        elif self.architecture == CONV3_ARCHITECTURE:
+            first, c1 = _conv(images, p['w1'], p['b1'], 2)
+            r1 = np.maximum(first, 0)
+            second, c2 = _conv(r1, p['w2'], p['b2'], 2)
+            r2 = np.maximum(second, 0)
+            third, c3 = _conv(r2, p['w3c'], p['b3c'], 2)
+            features = np.maximum(third, 0).reshape(len(images), -1)
+            cache = (first, c1, second, c2, third, c3, features)
         else:
             first, c1 = _conv(images, p['w1'], p['b1'], 2)
             relu1 = np.maximum(first, 0)
@@ -111,6 +127,14 @@ class TinyIconClassifier:
             dpool, gradients['w2'], gradients['b2'] = _conv_backward(dsecond, self.parameters['w2'], c2)
             dfirst = np.repeat(np.repeat(dpool, 3, axis=2), 3, axis=3)/9.
             dfirst *= first > 0
+            _, gradients['w1'], gradients['b1'] = _conv_backward(dfirst, self.parameters['w1'], c1)
+        elif self.architecture == CONV3_ARCHITECTURE:
+            first, c1, second, c2, third, c3, _ = cache
+            dthird = (delta@self.parameters['w3']).reshape(third.shape)*(third > 0)
+            dr2, gradients['w3c'], gradients['b3c'] = _conv_backward(dthird, self.parameters['w3c'], c3)
+            dsecond = dr2 * (second > 0)
+            dr1, gradients['w2'], gradients['b2'] = _conv_backward(dsecond, self.parameters['w2'], c2)
+            dfirst = dr1 * (first > 0)
             _, gradients['w1'], gradients['b1'] = _conv_backward(dfirst, self.parameters['w1'], c1)
         for key, value in self.parameters.items():
             if key.startswith('w'):
@@ -179,6 +203,10 @@ def to_openvino(model):
             value = ops.relu(ops.add(value, ops.constant(p[f'b{index}'].reshape(1, -1, 1, 1))))
             if index == 1:
                 value = ops.avg_pool(value, [3, 3], [0, 0], [0, 0], [3, 3], True, 'floor', 'explicit')
+    elif model.architecture == CONV3_ARCHITECTURE:
+        for wkey, bkey in (('w1', 'b1'), ('w2', 'b2'), ('w3c', 'b3c')):
+            value = ops.convolution(value, ops.constant(p[wkey]), [2, 2], [0, 0], [0, 0], [1, 1])
+            value = ops.relu(ops.add(value, ops.constant(p[bkey].reshape(1, -1, 1, 1))))
     else:
         value = ops.avg_pool(value, [4, 4], [0, 0], [0, 0], [4, 4], True, 'floor', 'explicit')
     value = ops.reshape(value, ops.constant(np.array([1, -1], np.int64)), False)

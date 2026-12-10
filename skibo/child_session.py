@@ -1,12 +1,15 @@
 """Windows child-session host protocol and worker lifetime."""
 from __future__ import annotations
 
+import base64
 import csv
 import ctypes
 import http.client
 import json
+import logging
 import os
 import queue
+import re
 import secrets
 import socket
 import subprocess
@@ -31,6 +34,93 @@ DEFAULT_CONFIG = {
 GAME_CANDIDATE = Path(r'E:\AzurPromilia\1.0.2.2\launcher.exe')
 TOKEN_HEADER = 'X-Kibo-Token'
 ACTIVE_KEYS = ('running', 'enabled', 'paused', 'recording_active')
+logger = logging.getLogger(__name__)
+DIAGNOSTIC_LIMIT = 2048
+STDERR_READ_LIMIT = 8192
+_SENSITIVE_KEY = re.compile(r'(?i)(?:[\w-]*token|password|passwd|pwd|secret|authorization|args(?:[-_]b64)?)$')
+_SECRET_ARGUMENT = re.compile(
+    r'''(?i)--(?:[\w-]*token|password|passwd|pwd|secret|args-b64)(?:=|\s+)'''
+    r'''(?:"((?:\\.|[^"\\])*)"|'([^']*)'|([^\s]+))''')
+_SENSITIVE_LABEL = re.compile(
+    r'''(?i)(--(?:[\w-]*token|password|passwd|pwd|secret|args-b64)(?:=|\s+)'''
+    r'''|\b(?:[\w-]*token|password|passwd|pwd|secret|authorization|args[-_]b64)["']?\s*[:=]\s*)[^\r\n]*''')
+_PRIVATE_CONTEXT = re.compile(r'(?i)\b(?:request|command(?:[-_ ]?line)?|arguments|args)\s*[:=]')
+
+
+def _safe_diagnostic(message, sensitive=()):
+    text = str(message)
+    # Never truncate a raw secret, or retain pieces of an oversized line.
+    if len(text) > STDERR_READ_LIMIT:
+        return '[诊断内容过长，已省略]'
+    if re.search(r'''["'](?:cmd|args|request)["']\s*:''', text):
+        return '[宿主请求内容已省略]'
+    if re.search(r'--(?:child-worker|parent-pid|args-b64)\b', text, re.IGNORECASE):
+        return '[宿主命令行已省略]'
+    context = _PRIVATE_CONTEXT.search(text)
+    if context:
+        text = text[:context.start()] + '[宿主命令或请求内容已省略]'
+    for value in sorted((value for value in sensitive if value), key=len, reverse=True):
+        for variant in (value, json.dumps(value, ensure_ascii=False)[1:-1], json.dumps(value)[1:-1]):
+            text = text.replace(variant, '[已脱敏]')
+    text = _SENSITIVE_LABEL.sub(lambda match: match[1] + '[已脱敏]', text)
+    text = ' '.join(text.split())
+    return text if len(text) <= DIAGNOSTIC_LIMIT else text[:DIAGNOSTIC_LIMIT - 1] + '…'
+
+
+def _persist_log(level, message):
+    try:
+        logger.log({'debug': logging.DEBUG, 'info': logging.INFO, 'warning': logging.WARNING,
+                    'error': logging.ERROR}.get(level, logging.INFO), '%s', message)
+    except Exception:
+        # A broken handler must not interrupt host readers or process cleanup.
+        pass
+
+
+class _HostDiagnostics:
+    def __init__(self):
+        self.lines = deque(maxlen=20)
+        self.sensitive = set()
+        self.sensitive_size = 0
+        self.omitted = False
+        self.exit_error = ''
+        self.lock = threading.Lock()
+
+    def remember(self, fields):
+        # Keep only values needed for redaction, never the request or command log.
+        with self.lock:
+            for key, value in fields.items():
+                if not isinstance(value, str) or not value or not _SENSITIVE_KEY.fullmatch(key):
+                    continue
+                values = [value]
+                if key == 'args':
+                    values.append(base64.b64encode(value.encode('utf-8')).decode('ascii'))
+                    values.extend(next(part for part in match.groups() if part is not None).replace('\\"', '"')
+                                  for match in _SECRET_ARGUMENT.finditer(value))
+                for secret in values:
+                    if secret in self.sensitive:
+                        continue
+                    if self.sensitive_size + len(secret) > 65536:
+                        self.omitted = True
+                        return
+                    self.sensitive.add(secret)
+                    self.sensitive_size += len(secret)
+
+    def redact(self, message):
+        with self.lock:
+            if self.omitted:
+                return '[诊断内容已省略：敏感参数超出缓存上限]'
+            return _safe_diagnostic(message, self.sensitive)
+
+    def record(self, message):
+        safe = self.redact(message)
+        if safe:
+            with self.lock:
+                self.lines.append(safe)
+        return safe
+
+    def summary(self):
+        with self.lock:
+            return ' | '.join(list(self.lines)[-3:])[:DIAGNOSTIC_LIMIT]
 
 
 def begin_runtime_shutdown(runtime, *, require_idle):
@@ -50,6 +140,15 @@ class SessionError(RuntimeError):
 
 class HostCommandError(SessionError):
     pass
+
+
+def require_child_session_runtime():
+    if sys.platform != 'win32':
+        return
+    from skibo.runtime_requirements import runtime_requirements
+    desktop_runtime = next(row for row in runtime_requirements() if row['id'] == 'dotnet_desktop8')
+    if not desktop_runtime['available']:
+        raise SessionError('缺少 .NET 8 Desktop Runtime x64。请在“设置 → 运行资源”点击官方下载安装，完成后重启 APAP。')
 
 
 def validate_config(values):
@@ -89,6 +188,9 @@ class NativeHost:
         self.on_event = on_event
         self.process = None
         self.reader = None
+        self.stderr_reader = None
+        self._readers = []
+        self._diagnostics = None
         self.closed = False
         self.pending = {}
         self.lock = threading.Lock()
@@ -96,6 +198,7 @@ class NativeHost:
     def request(self, cmd, *, timeout=20, **fields):
         request_id = uuid.uuid4().hex
         reply = queue.Queue()
+        write_failed = False
         with self.lock:
             if self.closed and cmd != 'shutdown':
                 raise SessionError('子会话宿主正在关闭')
@@ -104,38 +207,108 @@ class NativeHost:
                     return {}
                 if not self.exe.is_file():
                     raise SessionError(f'找不到子会话宿主：{self.exe}')
+                require_child_session_runtime()
+                diagnostics = _HostDiagnostics()
+                diagnostics.remember(fields)
                 self.process = subprocess.Popen(
                     [str(self.exe), '--parent-pid', str(os.getpid())],
-                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                     encoding='utf-8', errors='replace', bufsize=1,
                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
                 )
-                self.reader = threading.Thread(target=self._read, args=(self.process,), daemon=True,
+                self._diagnostics = diagnostics
+                self.stderr_reader = threading.Thread(target=self._read_stderr,
+                                                      args=(self.process, diagnostics), daemon=True,
+                                                      name='child-session-stderr')
+                self.reader = threading.Thread(target=self._read,
+                                               args=(self.process, diagnostics, self.stderr_reader), daemon=True,
                                                name='child-session-stdio')
+                self._readers = [entry for entry in self._readers if any(t.is_alive() for t in entry[1:])]
+                self._readers.append((self.process, self.reader, self.stderr_reader))
+                self.stderr_reader.start()
                 self.reader.start()
+            else:
+                diagnostics = self._diagnostics
+                diagnostics.remember(fields)
+            if diagnostics.exit_error:
+                raise SessionError(diagnostics.exit_error)
             process = self.process
+            stderr_reader = self.stderr_reader
             self.pending[request_id] = (process, reply)
             try:
                 process.stdin.write(json.dumps({'id': request_id, 'cmd': cmd, **fields},
                                                ensure_ascii=False) + '\n')
                 process.stdin.flush()
-            except OSError as exc:
+            except (OSError, ValueError):
                 self.pending.pop(request_id, None)
-                raise SessionError('子会话宿主通信失败') from exc
+                write_failed = True
+        if write_failed:
+            raise SessionError(self._exit_message(process, diagnostics, stderr_reader))
         try:
             result = reply.get(timeout=timeout)
-        except queue.Empty as exc:
-            raise SessionError(f'子会话宿主操作超时：{cmd}') from exc
+        except queue.Empty:
+            detail = diagnostics.summary()
+            raise SessionError(f'子会话宿主操作超时：{cmd}' + (f'；stderr: {detail}' if detail else '')) from None
         finally:
             with self.lock:
                 self.pending.pop(request_id, None)
         if result.get('host_exited'):
-            raise SessionError('子会话宿主已退出')
+            raise SessionError(result['error'])
         if not result.get('ok'):
             raise HostCommandError(result.get('error') or result.get('message') or f'子会话宿主操作失败：{cmd}')
         return result.get('data') or {}
 
-    def _read(self, process):
+    def _emit_event(self, event):
+        try:
+            self.on_event(event)
+        except Exception:
+            if event.get('message'):
+                _persist_log(event.get('level', 'warning'), event['message'])
+
+    @staticmethod
+    def _close_stream(stream):
+        try:
+            stream.close()
+        except Exception:
+            pass
+
+    def _read_stderr(self, process, diagnostics):
+        try:
+            while line := process.stderr.readline(STDERR_READ_LIMIT + 1):
+                if len(line) > STDERR_READ_LIMIT:
+                    # Drain the rest in bounded chunks; none of a partial secret may escape.
+                    while not line.endswith('\n'):
+                        line = process.stderr.readline(STDERR_READ_LIMIT + 1)
+                        if not line:
+                            break
+                    line = '[宿主 stderr 行过长，已省略]'
+                message = diagnostics.record(line)
+                if message:
+                    self._emit_event({'type': 'event', 'event': 'log', 'level': 'warning',
+                                      'message': '子会话宿主 stderr：' + message})
+        except Exception:
+            diagnostics.record('[宿主 stderr 读取中断]')
+        finally:
+            self._close_stream(process.stderr)
+
+    @staticmethod
+    def _exit_message(process, diagnostics, stderr_reader):
+        code = process.poll()
+        if code is None:
+            try:
+                code = process.wait(timeout=0.5)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        if stderr_reader is not threading.current_thread():
+            stderr_reader.join(0.5)
+        if code is None:
+            message = '子会话宿主 stdout 已关闭（exit code: 未知，进程尚未退出）'
+        else:
+            message = f'子会话宿主已退出（exit code: {code}）'
+        detail = diagnostics.summary()
+        return message + (f'；stderr: {detail}' if detail else '')
+
+    def _read(self, process, diagnostics, stderr_reader):
         try:
             for line in process.stdout:
                 try:
@@ -144,23 +317,35 @@ class NativeHost:
                     continue
                 if not isinstance(message, dict):
                     continue
-                if message.get('type') == 'response':
+                for key in ('message', 'error'):
+                    if message.get(key):
+                        message[key] = diagnostics.redact(message[key])
+                if message.get('type') == 'response' and isinstance(message.get('id'), str):
                     with self.lock:
-                        pending = self.pending.get(message.get('id'))
+                        pending = self.pending.get(message['id'])
                         if pending and pending[0] is process:
                             pending[1].put(message)
                 elif message.get('type') == 'event':
-                    self.on_event(message)
+                    self._emit_event(message)
+        except Exception:
+            diagnostics.record('[宿主 stdout 读取中断]')
         finally:
+            error = self._exit_message(process, diagnostics, stderr_reader)
             with self.lock:
+                diagnostics.exit_error = error
                 for owner, reply in self.pending.values():
                     if owner is process:
-                        reply.put({'ok': False, 'error': '子会话宿主已退出'})
+                        reply.put({'ok': False, 'host_exited': True, 'error': error})
+            self._close_stream(process.stdin)
+            self._close_stream(process.stdout)
+            if not self.closed:
+                self._emit_event({'type': 'event', 'event': 'log', 'level': 'error', 'message': error})
 
     def close(self, logoff):
         with self.lock:
             self.closed = True
             process = self.process
+            readers = list(self._readers)
         if process is None:
             return
         try:
@@ -168,14 +353,26 @@ class NativeHost:
                 try:
                     self.request('shutdown', logoff=logoff, timeout=8)
                     process.wait(timeout=5)
-                except (SessionError, subprocess.TimeoutExpired):
+                except (SessionError, OSError, subprocess.TimeoutExpired):
                     process.terminate()
-                    process.wait(timeout=5)
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=5)
         finally:
-            self.reader.join(2)
-            process.stdin.close()
-            process.stdout.close()
-            self.process = None
+            for owner, stdout_reader, stderr_reader in readers:
+                for reader in (stdout_reader, stderr_reader):
+                    if reader is not threading.current_thread():
+                        reader.join(2)
+                for stream in (owner.stdin, owner.stdout, owner.stderr):
+                    self._close_stream(stream)
+                for reader in (stdout_reader, stderr_reader):
+                    if reader is not threading.current_thread() and reader.is_alive():
+                        reader.join(2)
+            with self.lock:
+                self.process = self.reader = self.stderr_reader = None
+                self._readers.clear()
 
 
 def _game_sessions():
@@ -268,11 +465,18 @@ class ChildSessionManager:
         self.host = NativeHost(self.repo_root / 'native' / 'apap_child_session_host.exe', self._event)
         self.cancel_connect = threading.Event()
 
+    def _diagnostic(self, message):
+        return _safe_diagnostic(message, (self.worker_token,))
+
     def _log(self, level, message):
+        message = self._diagnostic(message)
+        level = level if level in ('debug', 'info', 'warning', 'error') else 'info'
         with self.lock:
             self.logs.append({'ts': datetime.now().strftime('%H:%M:%S'), 'level': level, 'message': message})
+        _persist_log(level, message)
 
     def _event(self, event):
+        message = self._diagnostic(event['message']) if event.get('message') else ''
         if event.get('event') == 'state_changed':
             with self.lock:
                 self.session_id = event.get('session_id')
@@ -282,9 +486,9 @@ class ChildSessionManager:
                 if (self.state == 'ready' and
                         event.get('state') in ('disconnected', 'error', 'disconnecting')):
                     self.state = 'error'
-                    self.last_error = event.get('message') or '子会话连接已断开'
-        if event.get('message'):
-            self._log(event.get('level', 'info'), event['message'])
+                    self.last_error = message or '子会话连接已断开'
+        if message:
+            self._log(event.get('level', 'info'), message)
 
     @property
     def worker_ready(self):
@@ -377,9 +581,10 @@ class ChildSessionManager:
                 result = self.host.request('launch', timeout=60, session_id=self.session_id, exe=sys.executable,
                                            args=subprocess.list2cmdline(args), no_window=True, elevated=True,
                                            cwd=str(Path(sys.executable).parent if frozen else self.repo_root))
-            except HostCommandError:
+            except HostCommandError as exc:
+                error = self._diagnostic(exc)
                 self.worker_port = self.worker_token = None
-                raise
+                raise HostCommandError(error) from None
             pid = result.get('pid') or result.get('process_id')
             if pid and sys.platform == 'win32':
                 self.worker_process = ProcessWatch(pid)
@@ -400,7 +605,7 @@ class ChildSessionManager:
                 raise SessionError('子会话工作进程未就绪')
             self.state = 'ready'
         except (SessionError, OSError) as exc:
-            original_error = str(exc)
+            original_error = self._diagnostic(exc)
             self.last_error = original_error
             self._log('error', original_error)
             self.state = 'error'
@@ -410,7 +615,8 @@ class ChildSessionManager:
                 self._log('error', str(cleanup))
             self.last_error = original_error
             self.state = 'error'
-            raise
+            error_type = HostCommandError if isinstance(exc, HostCommandError) else SessionError
+            raise error_type(original_error) from None
         launch_game = config['auto_launch_game'] if auto_launch_game is None else auto_launch_game
         if launch_game:
             self.launch_game()
@@ -427,7 +633,7 @@ class ChildSessionManager:
                 except (SessionError, OSError) as exc:
                     if not force_cleanup:
                         raise
-                    worker_error = exc
+                    worker_error = SessionError(self._diagnostic(exc))
                     self.worker_port = self.worker_token = None
                     if self.worker_process is not None:
                         try:
@@ -442,8 +648,8 @@ class ChildSessionManager:
             raise
         except (SessionError, OSError) as exc:
             self.state = 'error'
-            self.last_error = str(exc)
-            raise
+            self.last_error = self._diagnostic(exc)
+            raise SessionError(self.last_error) from None
         self.session_id = None
         self.preview_visible = False
         self.preview_read_only = False

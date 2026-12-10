@@ -515,11 +515,15 @@ class AABrain(Brain):
                 return
             heading = raw
             evidence = dict(source='continuous_raw_arrow', arrow_captured_at=stamp)
+        desired = self._pursuit(st, self._steer_index(), st.speed)
         gap = abs(angle_diff(st.camera_yaw, heading))
         if gap > self.cfg.pivot_exit_gap_deg:
+            # 镜头已大致对准目标航向时，角色大角度转正往往需要 >1.0s；避免 0.8s 过早触发 settled_arrow 误判背离航向并急停重来。
+            cam_to_desired = abs(angle_diff(desired, st.camera_yaw))
+            min_settled_hold = 1.5 if (gap > 45.0 and cam_to_desired <= 45.0) else 0.8
             settled_arrow = (
                 raw is not None
-                and st.hold_seconds >= 0.8
+                and st.hold_seconds >= min_settled_hold
                 and len(recent) >= 3
                 and recent[-1][0] - recent[0][0] >= .25
                 and spread <= 8.0
@@ -529,7 +533,6 @@ class AABrain(Brain):
                 return  # 连续W给既有箭头+定位校正器取证；不凭单帧抖动冒充镜头真值。
             evidence['source'] = 'continuous_raw_arrow_settled'
             evidence['camera_yaw_gap'] = gap
-        desired = self._pursuit(st, self._steer_index(), st.speed)
         course_gap = abs(angle_diff(desired, heading))
         evidence.update(gap=gap, desired=desired, observed=heading, course_gap=course_gap)
         self._pivot = None

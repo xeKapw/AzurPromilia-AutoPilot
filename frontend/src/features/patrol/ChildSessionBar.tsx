@@ -1,8 +1,13 @@
-import { useState } from 'react'
+import { ChevronDown, LoaderCircle, Maximize2 } from 'lucide-react'
+import { useQueryClient } from '@tanstack/react-query'
+import { useEffect, useRef, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Segmented } from '@/components/ui/segmented'
 import { Tip } from '@/components/ui/tooltip'
+import { api } from '@/lib/api'
+import { watchPatrolResultScroll } from '@/lib/patrol-result-scroll'
+import { summarizeGates } from '@/lib/patrol-state'
 import {
   useChildSessionConnect,
   useChildSessionDisconnect,
@@ -12,8 +17,12 @@ import {
   useChildSessionRepair,
   useChildSessionSetMode,
   useChildSessionStatus,
+  useGates,
+  useHealth,
 } from '@/lib/queries'
 import type { ChildSessionStatus } from '@/lib/types'
+import { cn } from '@/lib/utils'
+import { useUi } from '@/stores/ui'
 
 const transitionLabels: Partial<Record<ChildSessionStatus['state'], string>> = {
   connecting: '正在连接子会话…',
@@ -26,11 +35,30 @@ export function useChildSessionBusy(status?: ChildSessionStatus) {
   return pending || !!(status && transitionLabels[status.state])
 }
 
+function CompactScrollingText({ text, className }: { text: string; className?: string }) {
+  const ref = useRef<HTMLSpanElement>(null)
+  const reducedMotion = useUi((s) => s.reducedMotion)
+  useEffect(() => {
+    const el = ref.current
+    if (el) return watchPatrolResultScroll(el, reducedMotion)
+  }, [text, reducedMotion])
+  return (
+    <Tip content={text} side="bottom">
+      <span
+        ref={ref}
+        className={cn('patrol-result-scroll block min-w-0 max-w-full overflow-x-auto whitespace-nowrap', className)}
+      >
+        {text}
+      </span>
+    </Tip>
+  )
+}
+
 export function ChildSessionMode({ status, disabled }: { status: ChildSessionStatus; disabled: boolean }) {
   const mode = useChildSessionSetMode()
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-1.5">
       <Segmented
         aria-label="运行环境"
         value={status.mode}
@@ -144,20 +172,117 @@ export function ChildSessionControls({
   )
 }
 
-export function ChildSessionBar({ locked }: { locked: boolean }) {
+export function ChildSessionBar({ locked, showGates = true }: { locked: boolean; showGates?: boolean }) {
   const { data: status, isError } = useChildSessionStatus()
   const busy = useChildSessionBusy(status)
   const repair = useChildSessionRepair()
-  if (!status || isError) return null
+  const modeMutation = useChildSessionSetMode()
+  const gates = useGates()
+  const health = useHealth()
+  const queryClient = useQueryClient()
+
+  const demo = health.data?.simulate === true
+  const rows = gates.data?.rows ?? []
+  const gateState = summarizeGates(gates.data?.rows, gates.isPending, gates.error)
+  const passed = gateState.status === 'passed'
+  const okCount = rows.filter((r) => r.ok).length
+  const totalCount = rows.length
+  const [choice, setChoice] = useState<{ key: string; open: boolean } | null>(null)
+  const [borderlessBusy, setBorderlessBusy] = useState(false)
+  const [borderlessMsg, setBorderlessMsg] = useState('')
+  const gateKey = `${gateState.status}:${gateState.detail}`
+  // 全通过默认收起；有异常自动展开
+  const expanded = showGates && (choice?.key === gateKey ? choice.open : !passed && gateState.status !== 'loading')
+  const gameConnected = rows.some((r) => r.name === '游戏窗口已连接' && r.ok)
+
+  const handleBorderless = async () => {
+    setBorderlessBusy(true)
+    setBorderlessMsg('')
+    try {
+      const res = await api.toggleGameBorderless()
+      setBorderlessMsg(res.ok ? (res.message || '已切换窗口模式') : (res.error || '切换失败'))
+      await queryClient.invalidateQueries({ queryKey: ['gates'] })
+    } catch (err) {
+      setBorderlessMsg(err instanceof Error ? err.message : '切换失败')
+    } finally {
+      setBorderlessBusy(false)
+    }
+  }
+
+  const hasChildBar = Boolean(status && !isError)
+  if (!hasChildBar && !showGates) return null
+
+  const gateTip = demo && passed ? '演示环境就绪（点击展开检查项）' : `${gateState.title}${gateState.detail ? ` · ${gateState.detail}` : ''}`
 
   return (
-    <section aria-label="运行环境" className="mb-3 space-y-2 rounded-xl border bg-card p-3">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <span className="text-xs font-medium text-muted-foreground">运行环境</span>
-        <ChildSessionMode status={status} disabled={locked || busy} />
+    <section
+      aria-label="运行环境与巡航前检查"
+      className={cn(
+        'mb-3 overflow-hidden rounded-xl border bg-card transition-colors',
+        showGates && !passed && gateState.status !== 'loading' ? 'border-warning/40' : 'border-border',
+      )}
+    >
+      {/* 顶栏：固定高度、严格垂直居中对齐，展开/收起位置零抖动 */}
+      <div className="flex items-center justify-between gap-2 px-2.5 py-2">
+        <div className="min-w-0">
+          {hasChildBar && status ? (
+            <Segmented
+              aria-label="运行环境"
+              value={status.mode}
+              onValueChange={(value) => {
+                if (value === 'local' || value === 'child') modeMutation.mutate({ mode: value })
+              }}
+              options={[
+                { value: 'local', label: '本机主桌面', disabled: locked || busy },
+                { value: 'child', label: '后台子会话', disabled: locked || busy },
+              ]}
+            />
+          ) : (
+            <span className="px-1 text-xs font-medium text-muted-foreground">运行环境</span>
+          )}
+        </div>
+
+        {showGates && (
+          <Tip content={gateTip} side="bottom">
+            <button
+              type="button"
+              aria-expanded={expanded}
+              aria-label="展开或收起环境检查详情"
+              onClick={() => setChoice({ key: gateKey, open: !expanded })}
+              className={cn(
+                'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors',
+                passed
+                  ? 'text-primary hover:bg-primary/10'
+                  : gateState.status === 'loading'
+                    ? 'text-muted-foreground hover:bg-muted/60'
+                    : 'bg-warning/10 text-warning hover:bg-warning/15',
+                expanded && (passed ? 'bg-muted/60' : 'bg-warning/15'),
+              )}
+            >
+              {gateState.status === 'loading' ? (
+                <LoaderCircle className="size-3.5 animate-spin" />
+              ) : (
+                <span className={cn('size-2 rounded-full', passed ? 'bg-primary' : 'bg-warning')} />
+              )}
+              <span className="tabular-nums">
+                {totalCount > 0 ? `${okCount}/${totalCount}` : (passed ? '就绪' : '检查中')}
+              </span>
+              <ChevronDown className={cn('size-3.5 opacity-70 transition-transform', expanded && 'rotate-180')} />
+            </button>
+          </Tip>
+        )}
       </div>
-      {status.mode === 'child' && (
-        <div className="space-y-2 border-t pt-2">
+
+      {/* 模式切换报错行始终保留 */}
+      {modeMutation.error && (
+        <p role="alert" className="border-t border-destructive/20 bg-destructive/5 px-3 py-1.5 text-xs text-destructive">
+          {modeMutation.error.message}
+        </p>
+      )}
+
+      {/* 后台子会话控制区：同卡片内无缝衔接 */}
+      {hasChildBar && status && status.mode === 'child' && (
+        <div className="space-y-2 border-t border-border/60 px-3 py-2">
           {status.env && !status.env.is_ready && (
             <div className="flex flex-wrap items-center gap-2 text-xs text-warning">
               <span>子会话系统环境未就绪</span>
@@ -169,6 +294,50 @@ export function ChildSessionBar({ locked }: { locked: boolean }) {
           )}
           {repair.error && <p role="alert" className="text-xs text-destructive">{repair.error.message}</p>}
           <ChildSessionControls status={status} locked={locked} busy={busy} />
+        </div>
+      )}
+
+      {/* 5 项环境明细抽屉：同卡片内平滑展开，全通过默认收起、有异常自动展开 */}
+      {expanded && (
+        <div
+          className={cn(
+            'flex flex-col border-t px-2.5 py-1.5',
+            passed ? 'border-border/60 bg-muted/25' : 'border-warning/25 bg-warning/[0.04]',
+          )}
+        >
+          {gateState.status !== 'passed' && gateState.status !== 'failed' && (
+            <p role={gateState.status === 'error' ? 'alert' : 'status'} className="px-1.5 py-1 text-xs text-warning">
+              {gateState.detail}。检查会自动重试。
+            </p>
+          )}
+          {rows.map((g) => (
+            <div key={g.name} className="flex min-w-0 items-center gap-2 px-1.5 py-1 text-xs">
+              <span className={cn('size-1.5 shrink-0 rounded-full', g.ok ? 'bg-primary' : 'bg-destructive')} />
+              <span className="shrink-0 text-foreground">{g.name}</span>
+              <CompactScrollingText
+                text={g.text}
+                className={cn('ml-auto flex-1 text-right text-[11px]', g.ok ? 'text-muted-foreground' : 'text-destructive')}
+              />
+            </div>
+          ))}
+          {!demo && gameConnected && (
+            <div className="mt-1 flex items-center justify-between gap-2 border-t border-border/50 px-1.5 pt-1.5 pb-0.5">
+              <span className="truncate text-[11px] text-muted-foreground">
+                {borderlessMsg || '1080p 屏窗口化被遮挡时可一键去边框'}
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-6 shrink-0 gap-1 px-2 text-[11px]"
+                disabled={borderlessBusy}
+                onClick={() => void handleBorderless()}
+              >
+                <Maximize2 className="size-3" />
+                {borderlessBusy ? '切换中…' : '伪无边框 / 窗口化'}
+              </Button>
+            </div>
+          )}
         </div>
       )}
     </section>

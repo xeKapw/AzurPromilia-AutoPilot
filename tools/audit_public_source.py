@@ -18,8 +18,8 @@ REQUIRED_FILES=('resources/setup-catalog.json','special_kibo_outputs/patrol_rout
 DIRECTORIES=('src','skibo','viewer','tools','tests','frontend','packaging','LICENSES','.github','docs')
 ROOT_FILES=('app_desktop.py','README.md','AGENTS.md','LICENSE','NOTICE','LICENSE_SCOPE.md','CONTRIBUTING.md','SECURITY.md',
     'pyproject.toml','requirements.txt','uv.lock','.gitignore','.gitattributes','release-policy.json','MAP_POLICY.md')
-PUBLIC_DOCS=('ASSET_SOURCES.md','RELEASE_READINESS.md','GITHUB_RELEASE_CHECKLIST.md',
-    'ALPHA_RELEASE_NOTES.md','PUBLIC_SOURCE_QUICKSTART.md')
+PUBLIC_DOCS=('ASSET_SOURCES.md','THIRD_PARTY.md','COMMERCIAL_RELEASE.md',
+    'DEVELOPMENT.md','ZH_TW_ADAPTATION.md')
 SKIP={'node_modules','dist','__pycache__','.git','.venv','out','cache'}
 IMAGE_SUFFIXES={'.png','.jpg','.jpeg','.webp','.gif','.ico','.bmp','.onnx','.pt','.pth','.svg'}
 PRIVATE_NAME=re.compile(r'^(?:token\.txt|\.env(?:\..*)?|credentials\.json|id_rsa|id_ed25519)$',re.I)

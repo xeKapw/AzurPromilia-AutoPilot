@@ -16,7 +16,8 @@ from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Stream
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, WebSocketException
 
-from skibo.child_session import TOKEN_HEADER, SessionConflict, SessionError, begin_runtime_shutdown
+from skibo.child_session import (TOKEN_HEADER, SessionConflict, SessionError,
+                                 begin_runtime_shutdown, require_child_session_runtime)
 
 WAITING = '等待启动后台子会话'
 UNAVAILABLE = '后台子会话未连接，请先点击启动子会话'
@@ -312,6 +313,8 @@ class ApapHostDispatcher:
         self.manager.cancel_connect.set()
 
     async def _switch(self, mode):
+        if mode == 'child':
+            require_child_session_runtime()
         if mode == self.manager.mode:
             if self.manager.config.values['mode'] != mode:
                 self.manager.config.save({'mode': mode})

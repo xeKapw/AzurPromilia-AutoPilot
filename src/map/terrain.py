@@ -36,6 +36,38 @@ def _load_transform(root: Path, map_id: str) -> dict:
     return dict(_DEFAULT_WORLD_MAP_TRANSFORMS.get(map_id, {'scale': 1.0, 'ox': 0.0, 'oz': 0.0}))
 
 
+DEFAULT_UNITS_PER_METER = 3.2768
+DEFAULT_MINIMAP_SPAN_UNITS = 60.0 * DEFAULT_UNITS_PER_METER  # 196.608 (8192 底图实测恒定小地图视野半径像素)
+
+
+def resolve_map_units_per_meter(map_id: str | None, root: Path | str | None = None) -> float:
+    """按地图自动查表返回真实「单位(8192底图像素)/米」：新芽 3.900952，弗利斯 3.2768。"""
+    mid = str(map_id or '').strip()
+    if not mid:
+        return DEFAULT_UNITS_PER_METER
+    base = Path(root) if root else Path(__file__).resolve().parents[2]
+    tf = _load_transform(base, mid)
+    sc = float(tf.get('scale', 0.0) or 0.0)
+    if sc > 0.5 and mid in _DEFAULT_WORLD_MAP_TRANSFORMS:
+        return sc
+    if sc > 1.5:
+        return sc
+    return DEFAULT_UNITS_PER_METER
+
+
+def resolve_map_minimap_radius_m(
+    map_id: str | None,
+    units_per_meter: float | None = None,
+    *,
+    raw_radius_m: float = 60.0,
+    root: Path | str | None = None,
+) -> float:
+    """返回该地图小地图对应的真实视野半径(米)，同时严格保持小地图纹理缩放比(px_per_unit)与历史实测 100% 一致。"""
+    upm = float(units_per_meter) if (units_per_meter and float(units_per_meter) > 0) else resolve_map_units_per_meter(map_id, root)
+    span_u = float(raw_radius_m or 60.0) * DEFAULT_UNITS_PER_METER
+    return span_u / upm
+
+
 def _find_nav_dir(root: Path, filename: str) -> Path | None:
     for base in (root, Path(__file__).resolve().parents[2]):
         d = base / 'assets' / 'map' / 'nav_exp'

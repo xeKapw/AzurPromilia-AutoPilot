@@ -9,12 +9,13 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        var utf8 = new UTF8Encoding(false);
-        using var output = TextWriter.Synchronized(new StreamWriter(Console.OpenStandardOutput(), utf8) { AutoFlush = true });
-        Console.SetOut(output);
-
+        // File-result workers must not depend on console handles or enter control-mode initialization.
         switch (args.FirstOrDefault())
         {
+            case "--diagnose-worker":
+                return WorkerProcess.Diagnose(args);
+            case "--self-test-worker":
+                return WorkerProcess.RunPureSelfTests();
             case "--repair-env-worker":
                 return RunWorker(args, EnvironmentService.RepairInProcess, ex => new RepairResult(false, ex.Message), r => r.Ok);
             case "--launch-in-session":
@@ -29,8 +30,19 @@ internal static class Program
             case "--self-test":
                 return SelfTest();
         }
+        if (!IsControlMode(args))
+        {
+            TryWrite(new { ok = false, message = "Unknown host mode or invalid control arguments." });
+            return WorkerProcess.InvalidArgumentsExitCode;
+        }
+        var utf8 = new UTF8Encoding(false);
+        using var output = TextWriter.Synchronized(new StreamWriter(Console.OpenStandardOutput(), utf8) { AutoFlush = true });
+        Console.SetOut(output);
         return RunControlAsync(args).GetAwaiter().GetResult();
     }
+
+    internal static bool IsControlMode(string[] args) =>
+        args.Length == 0 || (args.Length == 2 && args[0] == "--parent-pid");
 
     private static LaunchRequest ParseLaunch(string[] args) => new(uint.Parse(args[1]),
         Option(args, "--exe") ?? throw new ArgumentException("--exe is required."),
@@ -56,29 +68,50 @@ internal static class Program
 
     private static int RunWorker<T>(string[] args, Func<T> run, Func<Exception, T> error, Func<T, bool> ok)
     {
-        T result;
-        try { result = run(); }
-        catch (Exception ex) { result = error(ex); }
+        string? temporary = null;
+        FileStream? resultStream = null;
+        bool created = false;
         try
         {
-            string json = JsonSerializer.Serialize(result, WorkerProcess.Json);
-            if (Option(args, "--result") is { } path)
+            string? path = Option(args, "--result");
+            if (path is not null)
             {
-                string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                try
-                {
-                    File.WriteAllText(temporary, json);
-                    File.Move(temporary, path, overwrite: true);
-                }
-                finally { File.Delete(temporary); }
+                temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                // Reserve the result channel before any repair or launch side effect is attempted.
+                resultStream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                created = true;
             }
-            else Console.WriteLine(json);
+
+            T result;
+            try
+            {
+                if ((args[0] is "--launch-in-session" or "--launch-task-worker") &&
+                    WorkerProcess.IsLowIntegrity(WorkerProcess.TryGetIntegrityRid()))
+                    throw new InvalidOperationException(WorkerProcess.LowIntegrityMessage);
+                result = run();
+            }
+            catch (Exception ex) { result = error(ex); }
+            byte[] json = JsonSerializer.SerializeToUtf8Bytes(result, WorkerProcess.Json);
+            if (resultStream is not null)
+            {
+                resultStream.Write(json);
+                resultStream.Dispose();
+                resultStream = null;
+                File.Move(temporary!, path!, overwrite: true);
+            }
+            else Console.WriteLine(Encoding.UTF8.GetString(json));
             return ok(result) ? 0 : 1;
         }
         catch (Exception ex)
         {
-            Write(error(ex));
-            return 1;
+            int? integrity = WorkerProcess.TryGetIntegrityRid();
+            TryWrite(error(new IOException(WorkerProcess.ResultWriteError(ex, integrity))));
+            return WorkerProcess.ResultWriteExitCode(integrity);
+        }
+        finally
+        {
+            WorkerProcess.TryCleanup("Close worker result", () => resultStream?.Dispose());
+            if (created) WorkerProcess.TryCleanup("Delete temporary worker result", () => File.Delete(temporary!));
         }
     }
 
@@ -170,4 +203,10 @@ internal static class Program
         Write(new { type = "event", @event = "log", level, message });
 
     internal static void Write<T>(T value) => Console.WriteLine(JsonSerializer.Serialize(value, WorkerProcess.Json));
+
+    internal static void TryWrite<T>(T value)
+    {
+        try { Write(value); }
+        catch { /* A detached worker may have no usable console; its exit code still reports failure. */ }
+    }
 }

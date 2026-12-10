@@ -210,22 +210,29 @@ class DesktopClrTests(unittest.TestCase):
             dist=root/'dist';dist.mkdir();(dist/'index.html').write_text('fixture')
             before=Path.cwd()
             try:
+                dependencies = [dict(id='webview2', available=bool(webview2_version)),
+                                dict(id='net_framework', available=True),
+                                dict(id='dotnet_desktop8', available=False)]
                 with patch.object(entry,'_parse_args',return_value=desktop_args(root)), \
-                        patch.object(entry,'DIST',dist),patch.object(entry,'webview2_version',return_value=webview2_version), \
+                        patch.object(entry,'ROOT',root),patch.object(entry,'DIST',dist), \
+                        patch('skibo.runtime_requirements.runtime_requirements',return_value=dependencies), \
+                        patch('skibo.runtime_requirements.ensure_runtime_requirements',return_value=bool(webview2_version)) as prompt, \
                         patch('skibo.desktop_clr.prepare_desktop_clr',side_effect=desktop_clr.DesktopRuntimeError('blocked')) as prepare, \
                         patch.object(entry,'notify_error') as notify, \
                         patch.object(entry,'_make_runtime',side_effect=AssertionError('原生失败不得启动引擎')) as make, \
                         patch.object(entry,'_start_server') as server, \
                         patch('webbrowser.open') as browser,patch.dict(sys.modules,{'webview':None}):
                     self.assertEqual(entry.main(),1)
-                notify.assert_called_once()
-                self.assertIn(message,notify.call_args.args[0])
+                prompt.assert_called_once_with(['webview2','net_framework'])
                 make.assert_not_called()
                 server.assert_not_called()
                 browser.assert_not_called()
                 if webview2_version:
+                    notify.assert_called_once()
+                    self.assertIn(message,notify.call_args.args[0])
                     prepare.assert_called_once_with()
                 else:
+                    notify.assert_not_called()
                     prepare.assert_not_called()
             finally:
                 os.chdir(before)

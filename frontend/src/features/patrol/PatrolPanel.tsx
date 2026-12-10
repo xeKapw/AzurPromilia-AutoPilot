@@ -42,7 +42,7 @@ import { ChildSessionBar } from './ChildSessionBar'
 import { LiveStatus } from './LiveStatus'
 import { LastResult } from './LastResult'
 import { MissingResourcesNotice } from '@/features/setup/MissingResourcesNotice'
-import { GateSummary, ModeSection, type ModeConversion } from './Preflight'
+import { ModeSection, type ModeConversion } from './Preflight'
 import { ROUTE_KEY, RouteList } from './RouteList'
 import { PatrolScheduleCard } from './PatrolScheduleCard'
 
@@ -59,7 +59,9 @@ export function PatrolPanel() {
   const mapName = maps.data?.find((m) => m.id === mapId)?.name ?? mapId
   const hud = useConfigItem('游戏内巡航HUD')
   const quickScan = useConfigItem('快速扫描刷新')
-  const quickScanOn = quickScan?.value === true
+  const lastQuickScanRef = useRef<boolean | null>(null)
+  if (quickScan !== undefined) lastQuickScanRef.current = quickScan.value === true
+  const quickScanOn = quickScan !== undefined ? quickScan.value === true : (lastQuickScanRef.current ?? false)
   const routeItem = useConfigItem(ROUTE_KEY)
   const storedRoutes = useRoutes(schema.data?.map_id ?? mapId).data?.route_store?.routes ?? []
   const hudWrite = useConfigSet(), configPending = useConfigPending()
@@ -126,7 +128,7 @@ export function PatrolPanel() {
       }
     >
       <div ref={scrollRef} className="min-w-0 max-w-full" data-patrol-panel-content>
-        <ChildSessionBar locked={locked} />
+        <ChildSessionBar locked={locked} showGates={!active} />
         {!active && mode.kind === 'real' && typeof snapshot.info?.['跟飞前台交接'] === 'string' &&
           !snapshot.info['跟飞前台交接'].startsWith('已确认') &&
           <p role="status" className="mb-3 rounded-lg border border-warning/25 px-3 py-2 text-xs">{snapshot.info['跟飞前台交接']}</p>}
@@ -144,7 +146,7 @@ export function PatrolPanel() {
           <>
             <LastResult />
             <MissingResourcesNotice />
-            {active ? <LiveStatus /> : <GateSummary />}
+            {active && <LiveStatus />}
             <ModeSection locked={locked} conversion={conversion} onConversionChange={setConversion} />
             <RouteList locked={locked || conversion?.converting === true} />
             <PatrolMapDropdown locked={locked || readonly} />

@@ -14,9 +14,9 @@ import {
   useEggs,
   useGeometry,
   useLayerDefs,
+  useChildSessionStatus,
   useMaps,
   useManualObservation,
-  useMacroPlan,
   useObservations,
   useOfficialPoints,
   useRoutes,
@@ -44,7 +44,6 @@ import {
   routeLegs,
   nearestRouteSegment,
   tpDiagnostics,
-  motionDiagnostics,
 } from './data'
 import { fitWorldToHeight, mapController } from './controller'
 import { makeWorldCrs, toLatLng, worldBounds } from './crs'
@@ -55,8 +54,9 @@ import { RecordingOverlay } from './RecordingOverlay'
 import { NameLabelLayer } from './NameLabelLayer'
 import { DisplayTiles, type BaseImageState } from './DisplayTiles'
 import { landmarkSymbol, bindLandmarkKeys } from './landmarks'
-import { displaySpawns, habitatForSpawn, selectedPortrait, speciesForDiscovery } from './habitat-species'
+import { displaySpawns, habitatForSpawn, probabilityText, selectedPortrait, speciesForDiscovery } from './habitat-species'
 import { portraitSource } from './portraits'
+import { kindNames } from './MapSearch'
 import type { CoverageSpec } from './coverage-mask'
 import { useRefreshCycle } from '@/lib/useRefreshCycle'
 
@@ -68,6 +68,32 @@ import { useRefreshCycle } from '@/lib/useRefreshCycle'
 const tooltip = (text: string) => {
   const element = document.createElement('span')
   element.textContent = text
+  return element
+}
+/** 点位 tooltip：首行描述，次行 X/Y/Z 坐标，轴字母加粗便于区分。 */
+const pointTooltip = (label: string, x: number, y: number, z?: number) => {
+  const element = document.createElement('span')
+  const title = document.createElement('span')
+  title.textContent = label
+  element.append(title)
+  const coords = document.createElement('span')
+  coords.style.cssText = 'display:block;white-space:nowrap;font-variant-numeric:tabular-nums;'
+  const values = [x, y, z]
+  ;['X', 'Y', 'Z'].forEach((axis, index) => {
+    const axisEl = document.createElement('b')
+    axisEl.style.cssText = `font-weight:700;${index ? 'margin-left:8px;' : ''}margin-right:4px;`
+    axisEl.textContent = axis
+    coords.append(axisEl)
+    // 轴字母与数值之间用真实空格文本分隔，保证 innerText 也是 "X -1646" 而不是 "X-1646"。
+    coords.append(document.createTextNode(' '))
+    const value = values[index]
+    const valEl = document.createElement('span')
+    valEl.textContent = typeof value === 'number' && Number.isFinite(value) ? String(Math.round(value)) : '—'
+    coords.append(valEl)
+    // 数值与下一个轴字母之间同样补空格文本，视觉间距不再只靠 margin。
+    if (index < values.length - 1) coords.append(document.createTextNode(' '))
+  })
+  element.append(coords)
   return element
 }
 // 标签不扩展可拖动/点击范围，也不遮住相邻航点的鼠标事件；每个独立动作各自渲染为一个白底黑字无边框大圆角胶囊。
@@ -170,8 +196,24 @@ const consumedMapEvents = new WeakSet<Event>()
 const consumeMapEvent = (event: L.LeafletMouseEvent) => {
   if (event.originalEvent) { consumedMapEvents.add(event.originalEvent); L.DomEvent.stopPropagation(event.originalEvent) }
 }
-const inspectPoint = (point: MapPointDetails) => {
-  useUi.getState().selectMapPoint(point)
+/** divIcon marker 有真实像素高度，circleMarker 的 path 高度为 0；取不到时交给 popup 用默认值。 */
+const markerIconHeight = (marker: L.Marker | L.Path) => (marker.getElement() as HTMLElement | null)?.offsetHeight || undefined
+
+/** 收集物/官方点位图层的弹窗分类名，与 skibo/server/api.py DESKTOP_LAYERS 的显示名对齐（col* 逐项一致；officialEggs 用短名「奇波蛋」）。 */
+const COLLECTIBLE_CATEGORY: Record<string, string> = {
+  officialEggs: '奇波蛋',
+  colBerry: '浆果',
+  colHerb: '药材',
+  colFlower: '花卉',
+  colFood: '食材',
+  colBuild: '建材',
+  colTrees: '树木/灌木',
+  colOther: '其他采集物',
+  colChest: '固定宝箱',
+  colDailyChest: '每日随机宝箱',
+  colCollection: '野外采集建筑',
+  colPuzzle: '奇波解谜',
+  colChallenge: '探索挑战',
 }
 
 export function MapView() {
@@ -192,6 +234,17 @@ export function MapView() {
           <Button variant="outline" size="sm" className="mt-3" onClick={() => void maps.refetch()}>
             重试地图列表
           </Button>
+        </div>
+      </div>
+    )
+  const childSession = useChildSessionStatus()
+  const childStandby = childSession.data?.mode === 'child' && !childSession.data?.worker_ready
+  if (maps.data?.length === 0 && childStandby)
+    return (
+      <div className="grid h-full place-items-center p-10 text-center text-sm text-muted-foreground">
+        <div className="max-w-sm space-y-2">
+          <p className="font-medium text-foreground">后台子会话未启动</p>
+          <p className="text-xs leading-relaxed">当前为单引擎隔离模式；点击左侧「启动子会话」后会自动加载地图与航线，本地已下载的地图并未丢失。</p>
         </div>
       </div>
     )
@@ -253,6 +306,169 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
   const [baseState, setBaseState] = useState<BaseImageState>('loading')
   const [viewportReady, setViewportReady] = useState(false)
 
+  // 点位详情以 Leaflet popup 锚定在点位旁弹出（替代旧的顶部搜索面板展示）。
+  // 卡片 DOM 全部用 createElement + textContent 填充，用户可控字符串不走 innerHTML。
+  const openPointPopup = (point: MapPointDetails, upm: number, iconH = 16) => {
+    const map = mapRef.current
+    if (!map) return
+    const card = document.createElement('div')
+    card.className = 'min-w-0 text-xs'
+    const title = document.createElement('h3')
+    title.className = 'font-semibold'
+    title.textContent = point.name || point.id
+    card.append(title)
+
+    const zM = typeof point.z === 'number' ? point.z : point.habitat?.z ?? undefined
+    const row = (label: string) => {
+      const dt = document.createElement('dt')
+      dt.className = 'text-muted-foreground'
+      dt.textContent = label
+      return dt
+    }
+    const dl = document.createElement('dl')
+    dl.className = 'mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5'
+    dl.append(row('类型'))
+    const kind = document.createElement('dd')
+    kind.textContent = kindNames[point.kind]
+    dl.append(kind)
+    dl.append(row('ID'))
+    const id = document.createElement('dd')
+    id.className = 'break-all'
+    id.textContent = point.id
+    dl.append(id)
+    if (point.category) {
+      dl.append(row('分类'))
+      const category = document.createElement('dd')
+      category.textContent = point.category
+      dl.append(category)
+    }
+    dl.append(row('坐标'))
+    const coords = document.createElement('dd')
+    coords.className = 'font-mono'
+    const axis = (label: string, value: number | null, spacing: boolean, trailingSpace: boolean) => {
+      const axisEl = document.createElement('b')
+      axisEl.className = spacing ? 'ml-2 font-bold' : 'font-bold'
+      axisEl.textContent = label
+      coords.append(axisEl)
+      coords.append(document.createTextNode(' '))
+      const valueEl = document.createElement('span')
+      valueEl.textContent = typeof value === 'number' && Number.isFinite(value) ? value.toFixed(1) : '—'
+      coords.append(valueEl)
+      // 数值与下一个轴字母之间补真实空格文本，避免 innerText 出现 "801.8Z" 这种粘连。
+      if (trailingSpace) coords.append(document.createTextNode(' '))
+    }
+    axis('X', point.x, false, true)
+    axis('Y', point.y, true, true)
+    axis('Z', typeof zM === 'number' ? zM * upm : null, true, false)
+    dl.append(coords)
+    if (typeof zM === 'number') {
+      dl.append(row('地平面高度'))
+      const altitude = document.createElement('dd')
+      altitude.className = 'font-mono'
+      altitude.textContent = `${zM.toFixed(1)} m`
+      dl.append(altitude)
+    }
+    if (point.source) {
+      dl.append(row('来源'))
+      const source = document.createElement('dd')
+      source.textContent = point.source
+      dl.append(source)
+    }
+    if (point.details) {
+      for (const [key, value] of Object.entries(point.details)) {
+        dl.append(row(key))
+        const detail = document.createElement('dd')
+        detail.className = 'break-all'
+        detail.textContent = String(value)
+        dl.append(detail)
+      }
+    }
+    card.append(dl)
+
+    if (point.habitat?.species.length) {
+      const list = document.createElement('ul')
+      list.className = 'mt-2 space-y-1.5'
+      point.habitat.species.forEach((species) => {
+        const item = document.createElement('li')
+        item.className = 'flex items-center gap-2 rounded-lg bg-muted/40 px-2 py-1.5'
+        const portrait = document.createElement('span')
+        portrait.className = 'grid size-7 shrink-0 place-items-center rounded-full bg-muted text-[10px] font-medium'
+        portrait.textContent = species.name.slice(0, 1)
+        void portraitSource(species.portrait_key).then((url) => {
+          if (!url) return
+          const image = document.createElement('img')
+          image.src = url
+          image.alt = species.name
+          image.className = 'size-7 rounded-full object-contain'
+          portrait.replaceChildren(image)
+        })
+        item.append(portrait)
+        const info = document.createElement('div')
+        info.className = 'min-w-0 flex-1'
+        const name = document.createElement('p')
+        name.className = 'font-medium leading-tight'
+        name.textContent = species.name
+        info.append(name)
+        const meta = document.createElement('p')
+        meta.className = 'mt-0.5 text-[11px] text-muted-foreground'
+        meta.textContent = `${probabilityText(species.probability_percent)} · ${species.time_label ?? '时段未知'}`
+        info.append(meta)
+        item.append(info)
+        list.append(item)
+      })
+      card.append(list)
+    }
+
+    const copyButton = document.createElement('button')
+    copyButton.type = 'button'
+    copyButton.className = 'mt-3 inline-flex h-8 items-center justify-center gap-2 rounded-md border border-input bg-background px-3 text-xs font-medium shadow-sm hover:bg-accent'
+    copyButton.textContent = '复制点位坐标'
+    const copyMessage = document.createElement('p')
+    copyMessage.setAttribute('role', 'status')
+    copyMessage.className = 'mt-2 hidden text-muted-foreground'
+    copyButton.addEventListener('click', () => {
+      void navigator.clipboard.writeText(`${point.x}, ${point.y}`).then(
+        () => {
+          copyMessage.textContent = '坐标已复制。'
+          copyMessage.classList.remove('hidden')
+        },
+        () => {
+          copyMessage.textContent = '复制失败，请选择坐标文本手动复制。'
+          copyMessage.classList.remove('hidden')
+        },
+      )
+    })
+    card.append(copyButton, copyMessage)
+
+    // autoPan: false —— 不让 Leaflet 平移地图腾空间，翻转由下面的重锚逻辑负责，行为可预测。
+    const popup = L.popup({ maxWidth: 320, maxHeight: 320, minWidth: 240, autoPan: false, closeButton: true })
+      .setLatLng(toLatLng(point.x, point.y))
+      .setContent(card)
+    map.openPopup(popup)
+    // 点位靠容器顶部放不下时翻转：把锚点下移到「图标底缘 + popup 高度」处，popup 渲染在其上方，视觉落在点位下方。
+    // 双 rAF：等布局稳定后再测量，避免与动画中途的布局竞争导致量错。
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        const element = popup.getElement()
+        if (!element) return
+        const popupHeight = element.offsetHeight
+        if (!popupHeight || popupHeight <= 0) return
+        const container = map.getContainer()
+        const mapTop = container.getBoundingClientRect().top
+        if (element.getBoundingClientRect().top >= mapTop) return
+        // 已确认下翻：给箭头（tip）加镜像样式，使其出现在气泡顶部朝上指。
+        element.classList.add('point-popup-flipped')
+        const cp = map.latLngToContainerPoint(toLatLng(point.x, point.y))
+        const anchorY = cp.y + iconH / 2 + popupHeight + 6
+        // popup 以锚点水平居中：右缘超出容器右缘时把锚点 X 夹回容器内（半宽 + 12px 边距）。
+        const halfWidth = element.offsetWidth / 2
+        const margin = 12
+        const anchorX = Math.min(Math.max(cp.x, halfWidth + margin), container.clientWidth - halfWidth - margin)
+        popup.setLatLng(map.containerPointToLatLng([anchorX, anchorY]))
+      })
+    })
+  }
+
   // ── 创建 / 销毁 ──
   useEffect(() => {
     if (!el.current) return
@@ -308,7 +524,6 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
       'eggs',
       'weakSignals',
       'eggCatalog',
-      'macroPlan',
       'officialEggs',
       'visitedEggs',
       'colTrees',
@@ -333,6 +548,28 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
 
     map.on('mousemove', (e: L.LeafletMouseEvent) => mapController.emitCursor({ x: e.latlng.lng, y: e.latlng.lat }))
     map.on('mouseout', () => mapController.emitCursor(null))
+    // 点位贴近容器顶部时，向上弹的气泡会被界面裁掉：自动翻转到点下方重排，尽量完整显示。
+    // 下翻时按标记图标实际高度给气泡让位，避免图标压住气泡内容。
+    map.on('tooltipopen', (e: L.TooltipEvent) => {
+      const tip = e.tooltip
+      if (tip.options.direction !== 'top') return
+      const el = tip.getElement()
+      if (!el) return
+      if (el.getBoundingClientRect().top < map.getContainer().getBoundingClientRect().top) {
+        const source = (tip as unknown as { _source?: { getElement?: () => HTMLElement | null } })._source
+        const iconH = source?.getElement?.()?.offsetHeight ?? 0
+        tip.options.offset = [0, Math.ceil(iconH / 2) + 4]
+        tip.options.direction = 'bottom'
+        tip.update()
+      }
+    })
+    map.on('tooltipclose', (e: L.TooltipEvent) => {
+      // 翻转与让位都是按本次打开位置临时决定的，关闭时还原，下次打开重新判定。
+      if (e.tooltip.options.direction === 'bottom') {
+        e.tooltip.options.direction = 'top'
+        e.tooltip.options.offset = [0, 0]
+      }
+    })
     // 用户手动拖动地图 = 想自己看别处 → 自动关闭"跟随玩家"。
     // dragstart 只由指针拖动触发，跟随用的 setView/panTo 不会触发。
     map.on('dragstart', () => {
@@ -414,6 +651,8 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
   }, [layers, persistentScan, persistentCoverage, editing])
   const runId = useUi((s) => s.runId)
   const hoverRoute = useUi((s) => s.hoverRoute)
+  const patrolFolderFilter = useUi((s) => s.patrolFolderFilter)
+  const routeFolderFilter = useUi((s) => s.routeFolderFilter)
   const viewer = useViewer(geometry.id, historic ? runId : null)
   const manualObservation = useManualObservation(geometry.id)
   const observations = useObservations(geometry.id, !historic && !editing && !recording)
@@ -570,7 +809,7 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
       if (!pts?.length) continue
       const baseFillColor = colors[key] ?? '#94a3b8'
       const eggVisitedColor = colors.visitedEggs ?? '#a3e635'
-      for (const [x, y, name, alt] of pts) {
+      for (const [index, [x, y, name, alt]] of pts.entries()) {
         const displayName = name || key
         if (key !== 'officialEggs' && hiddenSet.has(displayName)) continue
         const eggVisited = key === 'officialEggs' && isEggVisited(x, y)
@@ -608,55 +847,24 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
           fillColor,
           fillOpacity: 0.92,
         })
-        const zText = typeof alt === 'number' && Number.isFinite(alt) ? ` · Z ${(alt * upm).toFixed(0)}` : ''
         const visitTag = eggVisited ? ' · 今日已访问' : ''
-        marker.bindTooltip(tooltip(`${displayName}${visitTag}${zText}`), { direction: 'top', opacity: 0.94 })
+        const point = {
+          id: `${key}:${index}`,
+          mapId: geometry.id,
+          kind: 'poi' as const,
+          category: COLLECTIBLE_CATEGORY[key] ?? key,
+          name: displayName,
+          x,
+          y,
+          z: typeof alt === 'number' && Number.isFinite(alt) ? alt : undefined,
+        }
+        marker.bindTooltip(pointTooltip(`${displayName}${visitTag}`, x, y, typeof alt === 'number' && Number.isFinite(alt) ? alt * upm : undefined), { direction: 'top', opacity: 0.94 })
+          .on('click', event => { consumeMapEvent(event); openPointPopup(point, geometry.units_per_meter || 3.2768, markerIconHeight(marker)) })
         marker.addTo(targetGroup)
       }
     }
     return () => { cancelled = true }
   }, [officialPoints.data, layers, colors, officialLayerKeys, hiddenCollectibles, collectibleIcons, geometry.units_per_meter, trajectory, viewer.data?.trajectory, viewer.data?.visited, viewer.data?.persistent_scan_trail, viewer.data?.coverage?.radius_units, viewer.data?.report_coverage?.radius_units, manualObservation.scanTrail, persistentCoverage])
-  const macroPlanVisible = layers.macroPlan === true
-  const macroPlan = useMacroPlan(geometry.id, macroPlanVisible)
-  useEffect(() => {
-    const group = groups.current.macroPlan
-    if (!group) return
-    group.clearLayers()
-    if (!macroPlanVisible || !macroPlan.data?.routes?.length) return
-    const palette = ['#38bdf8', '#fbbf24', '#34d399', '#f472b6', '#a78bfa', '#fb923c', '#2dd4bf', '#f87171', '#a3e635', '#60a5fa']
-    macroPlan.data.routes.forEach((route, idx) => {
-      const color = palette[idx % palette.length]
-      const pts: L.LatLngExpression[] = [
-        toLatLng(route.tp_landing_xy[0], route.tp_landing_xy[1]),
-        ...route.waypoints.map((w) => toLatLng(w.x, w.y)),
-      ]
-      const warn = route.distance_m > 500 ? ' ⚠长段' : route.is_highland ? ' ⛰高地' : ''
-      const elev =
-        typeof route.climb_m === 'number' && typeof route.drop_m === 'number'
-          ? ` · +${Math.round(route.climb_m)}/-${Math.round(route.drop_m)}m`
-          : ''
-      const label = `[${route.id}] ${route.name} · ${route.distance_m}m${elev} (~${route.est_seconds}s) · ${route.kibos_covered}奇波/${route.eggs_covered}蛋${warn}`
-      L.polyline(pts, {
-        color,
-        weight: 2.6,
-        opacity: 0.88,
-        dashArray: route.distance_m > 500 ? '8 6' : '6 4',
-      })
-        .bindTooltip(tooltip(label), { sticky: true, opacity: 0.95 })
-        .addTo(group)
-      route.waypoints.forEach((w, wi) => {
-        L.circleMarker(toLatLng(w.x, w.y), {
-          radius: wi === route.waypoints.length - 1 ? 4.8 : 3.6,
-          color: '#0f172a',
-          weight: 1.2,
-          fillColor: color,
-          fillOpacity: 0.95,
-        })
-          .bindTooltip(tooltip(`${label} · 点${wi + 1}/${route.waypoints.length}`), { direction: 'top', opacity: 0.95 })
-          .addTo(group)
-      })
-    })
-  }, [macroPlan.data, macroPlanVisible])
 
   // 巢穴目录仍可在发现面板查看；地图只画实际检测到且允许定位的蛋。
   const portraitSelections = useUi((state) => state.portraitSpecies[geometry.id])
@@ -701,8 +909,6 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
           bubblingMouseEvents: false,
           title: `${label} · ${p.name}`,
         })
-        const upm = geometry.units_per_meter || 3.2768
-        const zText = typeof p.z === 'number' ? ` · Z ${(p.z * upm).toFixed(0)}` : ''
         const point = { id: `${kind}:${index}`, mapId: geometry.id, kind, name: p.name, x: p.x, y: p.y, z: p.z }
         let unbindKeys: (() => void) | undefined
         marker
@@ -710,22 +916,20 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
             unbindKeys?.()
             const element = marker.getElement()
             element?.setAttribute('aria-label', `${label} · ${p.name}`)
-            if (element) unbindKeys = bindLandmarkKeys(element, () => inspectPoint(point))
+            if (element) unbindKeys = bindLandmarkKeys(element, () => openPointPopup(point, geometry.units_per_meter || 3.2768, markerIconHeight(marker)))
           })
           .on('remove', () => {
             unbindKeys?.()
             unbindKeys = undefined
           })
-          .bindTooltip(tooltip(`${label} · ${p.name}${zText}`))
-          .on('click', event => { consumeMapEvent(event); inspectPoint(point) })
+          .bindTooltip(pointTooltip(`${label} · ${p.name}`, p.x, p.y, typeof p.z === 'number' ? p.z * (geometry.units_per_meter || 3.2768) : undefined))
+          .on('click', event => { consumeMapEvent(event); openPointPopup(point, geometry.units_per_meter || 3.2768, markerIconHeight(marker)) })
           .addTo(g.tp)
       }
     }
     // 不可TP的小Boss：比刷新点（3.5px）大一圈的黄点；这些坐标的图标扫描时直接屏蔽。
     for (const [index, p] of (geometry.minor_bosses ?? []).entries()) {
       if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue
-      const upm = geometry.units_per_meter || 3.2768
-      const zText = typeof p.z === 'number' ? ` · Z ${(p.z * upm).toFixed(0)}` : ''
       const point = {
         id: `minor-boss:${index}`,
         mapId: geometry.id,
@@ -743,8 +947,8 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
         fillColor: '#f5c542',
         fillOpacity: 0.95,
       })
-        .bindTooltip(tooltip(`Boss · ${p.name}${zText}`))
-        .on('click', event => { consumeMapEvent(event); inspectPoint(point) })
+        .bindTooltip(pointTooltip(`Boss · ${p.name}`, p.x, p.y, typeof p.z === 'number' ? p.z * (geometry.units_per_meter || 3.2768) : undefined))
+        .on('click', event => { consumeMapEvent(event); openPointPopup(point, geometry.units_per_meter || 3.2768) })
         .addTo(g.tp)
     }
   }, [geometry, colors])
@@ -801,12 +1005,10 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
         fillColor: statusColor, fillOpacity: 0.92,
       })
       const zVal = typeof p.z === 'number' ? p.z : typeof habitat?.z === 'number' ? habitat.z : undefined
-      const upm = geometry.units_per_meter || 3.2768
-      const zText = typeof zVal === 'number' ? ` · Z ${(zVal * upm).toFixed(0)}` : ''
       const visitTag = visited ? ' · 今日已访问' : ''
-      marker.bindTooltip(tooltip(`${name}${visitTag} · ${p.x.toFixed(0)}, ${p.y.toFixed(0)}${zText}`))
-        .on('click', event => { consumeMapEvent(event); inspectPoint({ id: p.point_id, mapId: geometry.id, name,
-          category: '奇波栖息地', kind: 'spawn', x: p.x, y: p.y, z: zVal, habitat }) })
+      marker.bindTooltip(pointTooltip(`${name}${visitTag}`, p.x, p.y, zVal !== undefined ? zVal * (geometry.units_per_meter || 3.2768) : undefined))
+        .on('click', event => { consumeMapEvent(event); openPointPopup({ id: p.point_id, mapId: geometry.id, name,
+          category: '奇波栖息地', kind: 'spawn', x: p.x, y: p.y, z: zVal, habitat }, geometry.units_per_meter || 3.2768, markerIconHeight(marker)) })
         .addTo(g[visited ? 'visited' : 'spawns'])
     }
     return () => { cancelled = true }
@@ -866,6 +1068,20 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
     // 计划覆盖默认按 78m 半径，仅转弯角度 > 90° 的急弯处平滑收窄至 55m
     const cornerRadius = !historic && radius > 0 ? radius * (55 / 78) : undefined
     const allSaved = savedStore?.routes ?? []
+    const rawFolderFilter = editing ? routeFolderFilter : onPatrolPage ? patrolFolderFilter : '__all__'
+    const knownFolders = new Set<string>([
+      ...(savedStore?.folders ?? []).map((f) => f.trim()).filter(Boolean),
+      ...allSaved.map((r) => (r.folder || '').trim()).filter(Boolean),
+    ])
+    const activeFolderFilter =
+      rawFolderFilter === '__all__' || rawFolderFilter === '__default__' || knownFolders.has(rawFolderFilter)
+        ? rawFolderFilter
+        : '__all__'
+    const matchesFolderFilter = (routeItem: { folder?: string | null }) => {
+      if (activeFolderFilter === '__all__') return true
+      const f = (routeItem.folder || '').trim()
+      return activeFolderFilter === '__default__' ? !f : f === activeFolderFilter
+    }
     const hasQsRoutes = allSaved.some((r) => r.id.startsWith('qs-'))
     const idleRoutes = hasQsRoutes
       ? allSaved.filter((r) => {
@@ -906,6 +1122,10 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
         wp && Array.isArray((wp as { actions?: { kind?: string }[] }).actions)
           ? (wp as { actions?: { kind?: string }[] }).actions!.map((a) => String(a?.kind ?? '').toLowerCase())
           : []
+      const showOtherCov = planned || matchesFolderFilter(savedMeta ?? (r as { folder?: string | null }))
+      if (!planned && !showOtherCov) {
+        // 非当前分类内的其他线路跳过渲染 otherRoutes 覆盖
+      } else
       for (const path of paths) {
         const covLayer = planned ? 'coverage' : 'otherRoutes'
         const covColor = planned
@@ -1102,19 +1322,14 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
     }
     if (editing)
       for (const [index, route] of idleRoutes.entries()) {
-        if (route.id !== draftRoute?.id) for (const path of routePaths(route))
+        if (route.id !== draftRoute?.id && matchesFolderFilter(route)) for (const path of routePaths(route))
           band(path, radius, 'otherRoutes', defs.data?.rainbow[index % (defs.data?.rainbow.length || 1)] ?? color('otherRoutes'), `other:${route.id}`, cornerRadius)
       }
     coverageRef.current?.setData(coverage, geometry)
     // 历史不叠加当前TP缓存；只从相应报告绘制已接受的实测残差。
     if (!historic && !recording)
       for (const profile of tpDiagnostics(viewer.data?.tp_profiles, geometry)) {
-        const label = document.createElement('span')
-        label.className = 'grid size-6 place-items-center rounded-full border-2 border-white bg-background text-white'
-        const arrow = document.createElement('span')
-        arrow.textContent = profile.heading === null ? '?' : '▲'
-        if (profile.heading !== null) arrow.style.transform = `rotate(${headingRotation(profile.heading)}deg)`
-        label.append(arrow)
+        const beaconHtml = makeLandingBeaconHtml(profile.heading)
         const details = {
           来源: `${profile.source}；不是当前会话的新定位证据`,
           目录坐标: `${profile.catalog.x}, ${profile.catalog.y}`,
@@ -1133,60 +1348,19 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
           源档一致性: profile.sourceConsistent ? '重复观测一致，非永久保证' : '未确认固定',
         }
         L.marker(toLatLng(profile.point.x, profile.point.y), {
-          icon: L.divIcon({ html: label, className: '', iconSize: [24, 24], iconAnchor: [12, 12] }),
+          icon: L.divIcon({ html: beaconHtml, className: '', iconSize: [44, 44], iconAnchor: [22, 22] }),
         })
-          .bindTooltip(tooltip('TP缓存实测落点（非当前证据），点击看会话/质量'))
-          .on('click', () =>
-            inspectPoint({
+          .bindTooltip(tooltip(profile.heading !== null ? `TP 实际落点 · 朝向 ${Math.round(profile.heading)}°（点击看详情）` : 'TP 实际落点（点击看详情）'))
+          .on('click', (event: L.LeafletMouseEvent) =>
+            openPointPopup({
               id: profile.id,
               mapId: geometry.id,
-              name: 'TP缓存最近实测',
+              name: 'TP 实际落点',
               kind: 'tp-observation',
               ...profile.point,
               source: `${profile.source}（历史观测，不是当前定位）`,
               details,
-            }),
-          )
-          .addTo(g.diagnostics)
-      }
-    if (!editing && !recording && (historic || !active))
-      for (const error of motionDiagnostics(viewer.data?.estimation_errors, geometry.id)) {
-        L.polyline([toLatLng(error.predicted.x, error.predicted.y), toLatLng(error.measured.x, error.measured.y)], {
-          color: '#ff91ce',
-          weight: 1.5,
-          dashArray: '3 5',
-          interactive: false,
-        }).addTo(g.diagnostics)
-        L.circleMarker(toLatLng(error.predicted.x, error.predicted.y), {
-          radius: 3,
-          color: '#ff5964',
-          weight: 1,
-          fillOpacity: 0.3,
-        })
-          .bindTooltip(tooltip('报告估计位置，非实测'))
-          .addTo(g.diagnostics)
-        L.circleMarker(toLatLng(error.measured.x, error.measured.y), {
-          radius: 5,
-          color: '#4bd2ac',
-          weight: 2,
-          fillOpacity: 0.2,
-        })
-          .bindTooltip(tooltip(`报告实测端点 · 残差${error.distance.toFixed(1)}世界单位`))
-          .on('click', () =>
-            inspectPoint({
-              id: error.id,
-              mapId: geometry.id,
-              name: '估计与实测残差',
-              kind: 'motion-error',
-              ...error.measured,
-              source: '选定报告中已接受的独立端点；非当前定位',
-              details: {
-                估计坐标: `${error.predicted.x}, ${error.predicted.y}`,
-                残差X: error.dx,
-                残差Y: error.dy,
-                '残差距离（世界单位）': error.distance,
-              },
-            }),
+            }, geometry.units_per_meter || 3.2768, markerIconHeight(event.target)),
           )
           .addTo(g.diagnostics)
       }

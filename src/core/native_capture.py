@@ -40,7 +40,12 @@ def find_native_capture_host() -> Path | None:
         return None
     here = Path(__file__).resolve()
     cand = here.parents[2] / 'native' / 'apap_capture_host.exe'
-    return cand if cand.is_file() else None
+    if not cand.is_file():
+        return None
+    from skibo.runtime_requirements import runtime_requirements
+    if not any(row['id'] == 'dotnet_desktop8' and row['available'] for row in runtime_requirements()):
+        return None
+    return cand
 
 
 class NativeWgcCapture:

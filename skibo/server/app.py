@@ -243,9 +243,9 @@ def _ok(obj: Any) -> JSONResponse:
     return JSONResponse(jsonable(obj))
 
 
-def _route_call(fn, *args):
+def _route_call(fn, *args, **kwargs):
     try:
-        return _ok(fn(*args))
+        return _ok(fn(*args, **kwargs))
     except KeyError as exc:
         raise HTTPException(404, '地图或航线不存在。') from exc
     except RouteError as exc:

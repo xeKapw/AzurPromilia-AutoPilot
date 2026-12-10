@@ -36,39 +36,73 @@ function compareNaturalRouteName(a: string, b: string): number {
 
 async function fetchHubMetaMap(items: any[]): Promise<Map<string, { folder_title: string; author: string }>> {
   const result = new Map<string, { folder_title: string; author: string }>()
-  const ids = items.map((it) => String(it?.id || '').trim()).filter((id) => /^[A-Za-z0-9_-]{1,64}$/.test(id))
+  const hasExplicitFolder = (it: any) =>
+    Boolean(
+      cleanFolderName(it?.folder_title) ||
+        cleanFolderName(it?.folder) ||
+        cleanFolderName(it?.pack_name) ||
+        cleanFolderName(it?.packName) ||
+        cleanFolderName(it?.collection) ||
+        cleanFolderName(it?.group) ||
+        cleanFolderName(it?.document?.folder) ||
+        cleanFolderName(it?.document?.route?.folder),
+    )
+  const ids = items
+    .filter((it) => !hasExplicitFolder(it))
+    .map((it) => String(it?.id || '').trim())
+    .filter((id) => /^[A-Za-z0-9_-]{1,64}$/.test(id))
   if (!ids.length) return result
+
+  const startedAt = Date.now()
+  const TOTAL_BUDGET_MS = 3500
   const queryOne = async (id: string) => {
     try {
       const meta = await api.routeHubRouteMeta(id)
       return {
+        ok: Boolean(meta?.ok),
         folder_title: cleanFolderName(meta?.folder_title || ''),
         author: cleanFolderName(meta?.author || ''),
       }
     } catch {
-      return { folder_title: '', author: '' }
+      return { ok: false, folder_title: '', author: '' }
     }
   }
+
   const firstMeta = await queryOne(ids[0])
-  result.set(ids[0], firstMeta)
-  if (ids.length === 1) return result
+  if (!firstMeta.ok) {
+    // 后端直连线路库超时或不可达时立即熔断，直接降级使用本地/批次文件夹名，避免拖死 25s 导入通信超时
+    return result
+  }
+  result.set(ids[0], { folder_title: firstMeta.folder_title, author: firstMeta.author })
+  if (ids.length === 1 || Date.now() - startedAt >= TOTAL_BUDGET_MS) return result
+
   const lastId = ids[ids.length - 1]
   const lastMeta = lastId === ids[0] ? firstMeta : await queryOne(lastId)
-  result.set(lastId, lastMeta)
-  // 若首尾属于同一原文件夹，整批直接沿用该文件夹名（仅需 2 次极快查询）；否则逐条查齐确保跨夹准确
+  if (!lastMeta.ok) return result
+  result.set(lastId, { folder_title: lastMeta.folder_title, author: lastMeta.author })
+
+  // 若首尾属于同一原文件夹，整批直接沿用该文件夹名（仅需 2 次极快查询）；否则小并发查齐并受总预算保护
   if (firstMeta.folder_title && firstMeta.folder_title === lastMeta.folder_title) {
-    for (const id of ids) result.set(id, firstMeta)
+    for (const id of ids) result.set(id, { folder_title: firstMeta.folder_title, author: firstMeta.author })
     return result
   }
   if (!firstMeta.folder_title && !lastMeta.folder_title && firstMeta.author && firstMeta.author === lastMeta.author) {
-    for (const id of ids) result.set(id, firstMeta)
+    for (const id of ids) result.set(id, { folder_title: firstMeta.folder_title, author: firstMeta.author })
     return result
   }
-  for (const id of ids) {
-    if (!result.has(id)) {
-      result.set(id, await queryOne(id))
+
+  const remaining = ids.filter((id) => !result.has(id))
+  let cursor = 0
+  const workers = Array.from({ length: Math.min(4, remaining.length) }, async () => {
+    while (cursor < remaining.length && Date.now() - startedAt < TOTAL_BUDGET_MS) {
+      const id = remaining[cursor++]
+      const meta = await queryOne(id)
+      if (meta.ok) {
+        result.set(id, { folder_title: meta.folder_title, author: meta.author })
+      }
     }
-  }
+  })
+  await Promise.all(workers)
   return result
 }
 

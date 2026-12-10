@@ -1,10 +1,13 @@
 import { ArrowRight, Download } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { useResourceSetup } from '@/lib/queries'
+import { useChildSessionStatus, useResourceSetup } from '@/lib/queries'
 import { useUi } from '@/stores/ui'
 
 export function MissingResourcesNotice() {
   const query = useResourceSetup()
+  const child = useChildSessionStatus()
+  // 切换到后台子会话但工作进程尚未就绪时，网关会返回 503 占位，不应误弹“下载地图”提醒
+  if (child.data?.mode === 'child' && !child.data?.worker_ready) return null
   const missing = query.data?.checks.filter((item) => !item.available) ?? []
   if (!query.error && !missing.length) return null
   const missingMaps = missing.some((item) => item.key === 'maps')

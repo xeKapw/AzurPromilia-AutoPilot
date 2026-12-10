@@ -93,6 +93,10 @@ interface UiState {
   /** 巡航时地图自动跟随玩家（拖动地图会临时关闭，点跟随按钮恢复） */
   followPlayer: boolean
   setFollowPlayer: (v: boolean) => void
+  patrolFolderFilter: string
+  setPatrolFolderFilter: (v: string) => void
+  routeFolderFilter: string
+  setRouteFolderFilter: (v: string) => void
   selectMapPoint: (point: MapPointDetails | null) => void
   discoverySelection: string | null
   selectDiscovery: (key: string | null) => Promise<void>
@@ -101,6 +105,7 @@ interface UiState {
   setPanelOpen: (v: boolean) => void
   setTheme: (t: Theme) => void
   setMapId: (id: string) => Promise<void>
+  syncPatrolMapId: (id: string) => void
   setRunId: (id: string | null) => void
   setLayer: (key: string, on: boolean) => void
   initLayers: (defaults: Record<string, boolean>) => void
@@ -184,6 +189,10 @@ export const useUi = create<UiState>()(
       layerDefaults: {},
       followPlayer: true,
       setFollowPlayer: (followPlayer) => set({ followPlayer }),
+      patrolFolderFilter: '__all__',
+      setPatrolFolderFilter: (patrolFolderFilter) => set({ patrolFolderFilter }),
+      routeFolderFilter: '__all__',
+      setRouteFolderFilter: (routeFolderFilter) => set({ routeFolderFilter }),
       hoverRoute: null,
       mapPoint: null,
       mapSearchOpen: false,
@@ -221,6 +230,10 @@ export const useUi = create<UiState>()(
         if (isTaskActive(useEngine.getState().snapshot) || useEngine.getState().snapshot.recording_active) return
         if (await confirmAllRouteLeave())
           set({ mapId, runId: null, mapPoint: null, mapSearchOpen: false, discoverySelection: null, recordingGuide: false })
+      },
+      syncPatrolMapId: mapId => {
+        if (!mapId || mapId === get().mapId) return
+        set({ mapId, runId: null, mapPoint: null, mapSearchOpen: false, discoverySelection: null, recordingGuide: false })
       },
       setRunId: (runId) => set({ runId }),
       setLayer: (key, on) =>

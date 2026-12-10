@@ -86,7 +86,8 @@ export function RouteList({ locked, following = false }: { locked: boolean; foll
   const folderAssign = useRoutesFolderAssign(activeMapId)
   const [purpose, setPurpose] = useState<RoutePurposeTab>('patrol')
   const [filter, setFilter] = useState<RouteFilter>('all')
-  const [activeFolder, setActiveFolder] = useState<string>('__all__')
+  const activeFolder = useUi((s) => s.patrolFolderFilter)
+  const setActiveFolder = useUi((s) => s.setPatrolFolderFilter)
   const [newFolderOpen, setNewFolderOpen] = useState(false)
   const [newFolderName, setNewFolderName] = useState('')
   const [renamingFolder, setRenamingFolder] = useState<string | null>(null)
@@ -284,8 +285,8 @@ export function RouteList({ locked, following = false }: { locked: boolean; foll
   const handleDeleteFolder = async (folderName: string, deleteRoutes: boolean) => {
     if (folderBusy) return
     const msg = deleteRoutes
-      ? `确定删除文件夹「${folderName}」及其内部的所有非默认路线？该操作不可恢复。`
-      : `确定删除文件夹「${folderName}」？文件夹内的路线会保留并移回「默认（未分组）」。`
+      ? `确定删除文件夹「${folderName}」及其内部的所有非默认线路？该操作不可恢复。`
+      : `确定删除文件夹「${folderName}」？文件夹内的线路会保留并移回「默认（未分组）」。`
     if (!(await confirmAction(msg))) return
     setFolderError('')
     try {
@@ -304,7 +305,7 @@ export function RouteList({ locked, following = false }: { locked: boolean; foll
       setMoveRouteId(null)
       setMoveNewFolder('')
     } catch (err) {
-      setFolderError(err instanceof Error ? err.message : '移动路线失败')
+      setFolderError(err instanceof Error ? err.message : '移动线路失败')
     }
   }
 
@@ -500,7 +501,7 @@ export function RouteList({ locked, following = false }: { locked: boolean; foll
             <PopoverTrigger asChild>
               <button
                 type="button"
-                title="新建路线文件夹"
+                title="新建线路文件夹"
                 className="inline-flex items-center gap-1 rounded-lg border border-dashed border-border/70 px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:border-primary/50 hover:text-primary"
               >
                 <FolderPlus className="size-3" />
@@ -508,7 +509,7 @@ export function RouteList({ locked, following = false }: { locked: boolean; foll
               </button>
             </PopoverTrigger>
             <PopoverContent align="start" className="w-60 space-y-2 p-2.5">
-              <div className="text-xs font-medium">新建路线文件夹</div>
+              <div className="text-xs font-medium">新建线路文件夹</div>
               <Input
                 value={newFolderName}
                 onChange={(e) => setNewFolderName(e.target.value)}
@@ -909,7 +910,7 @@ export function RouteList({ locked, following = false }: { locked: boolean; foll
                                 onClick={() => void handleDeleteFolder(grp.label, true)}
                               >
                                 <Trash2 className="size-3" />
-                                删除文件夹及夹内路线
+                                删除文件夹及夹内线路
                               </Button>
                             </PopoverContent>
                           </Popover>
@@ -921,7 +922,7 @@ export function RouteList({ locked, following = false }: { locked: boolean; foll
                     <div className="mt-1.5 flex flex-col gap-1.5">
                       {grp.ids.length === 0 ? (
                         <p className="rounded-lg border border-dashed border-border/50 px-2.5 py-2 text-center text-[11px] text-muted-foreground">
-                          文件夹暂无匹配路线（可在路线右侧点击移动图标加入）
+                          文件夹暂无匹配线路（可在线路右侧点击移动图标加入）
                         </p>
                       ) : (
                         grp.ids.map((id, idx) => renderRouteCard(id, idx, grp.ids))

@@ -96,7 +96,7 @@ export function MapLegend({ colors, rainbow }: { colors: Record<string, string>;
           按大类与具体材料（花、矿等）两级折叠筛选；默认圆点，可按单品或整类切换图标。
         </LegendRow>
         <LegendRow
-          title="巡航航线与航线覆盖"
+          title="计划线路与计划覆盖"
           sample={
             <span className="grid gap-1.5">
               {line(colors.planned ?? '#63b6ff')}
@@ -104,10 +104,10 @@ export function MapLegend({ colors, rainbow }: { colors: Record<string, string>;
             </span>
           }
         >
-          蓝实线为飞行段、虚线为陆行段；青色半透明带为航线覆盖范围，彩色虚线为录制参考线。
+          蓝实线为飞行段、虚线为陆行段；青色半透明带为航线覆盖范围。
         </LegendRow>
         <LegendRow
-          title="实际航线与实际覆盖"
+          title="实际线路与实际覆盖"
           sample={
             <span className="grid gap-1.5">
               {line(colors.estimated ?? '#ff5964')}

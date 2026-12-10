@@ -12,7 +12,8 @@ import sys
 import tempfile
 import threading
 from copy import deepcopy
-from dataclasses import dataclass
+from datetime import datetime
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from src.map.daily_patrol import map_identity, segment_allowed
@@ -20,13 +21,15 @@ from src.map.input_track import number as track_number, validate_input_track
 from src.map.route_actions import MAX_ACTIONS, RouteAction, validate_actions
 
 DEFAULT_PATH = Path(__file__).resolve().parents[2] / 'special_kibo_outputs/patrol_routes.json'
-#: 出厂默认航线：新芽山谷(100) 100001-100012，弗利斯城邦(101) 101001-101012（兼容旧版 101-112 / 201-212，
-#: 不可删除；可原位编辑保存，重置时从基线还原）。
+#: 发行默认航线：新芽 qs-sv-001～009、弗利斯 qs-felis-001～009，以及下列唯一刷闪 ID，共 19 条。
+#: 保留旧默认 ID 100001-100012 / 101001-101012 / 101-112 / 201-212 的兼容保护；
+#: 默认航线不可删除，可原位编辑保存；重置时从基线还原。
 MAP_CODES = {'sprout_valley': 100, 'felis': 101}
 DEFAULT_ROUTE_IDS = frozenset(
     [str(n) for n in range(100001, 100013)] + [str(n) for n in range(101001, 101013)]
     + [str(n) for n in range(201, 213)] + [str(n) for n in range(101, 113)]
-    + [f'qs-felis-{n:03d}' for n in range(1, 10)] + [f'qs-sv-{n:03d}' for n in range(1, 9)]
+    + [f'qs-felis-{n:03d}' for n in range(1, 10)] + [f'qs-sv-{n:03d}' for n in range(1, 10)]
+    + ['farm-491a45dd-e920-43ac-be55-9432a3aa50fe']
 )
 _BASELINE_PATH = DEFAULT_PATH.with_name('patrol_routes_baseline.json')
 MAX_ROUTE_DOCUMENT_BYTES = 4 * 1024 * 1024
@@ -179,6 +182,7 @@ class PatrolRoute:
     macro_track: dict | None = None
     farm_profile: dict | None = None
     folder: str = ''
+    updatetime: str | None = None
 
     @property
     def is_farm_route(self):
@@ -196,6 +200,7 @@ class PatrolRoute:
     def to_dict(self):
         return {'id': self.route_id, 'name': self.name,
                 **({'folder': self.folder} if self.folder else {}),
+                **({'updatetime': self.updatetime} if self.updatetime else {}),
                 **({'input_track': deepcopy(self.input_track)} if self.input_track is not None else {}),
                 **({'macro_track': deepcopy(self.macro_track)} if self.macro_track is not None else {}),
                 **({'farm_profile': deepcopy(self.farm_profile)} if self.farm_profile is not None else {}),
@@ -746,8 +751,14 @@ def validate_route(data, world_map=None):
             **({'char_roles': char_roles} if char_roles else {}),
             **({'skill_cooldowns': skill_cooldowns} if skill_cooldowns else {}),
         }
+    raw_updatetime = data.get('updatetime')
+    updatetime = None
+    if isinstance(raw_updatetime, str) and raw_updatetime.strip():
+        updatetime = raw_updatetime.strip()[:64]
+    elif isinstance(raw_updatetime, (int, float)) and not isinstance(raw_updatetime, bool) and math.isfinite(float(raw_updatetime)) and float(raw_updatetime) > 0:
+        updatetime = datetime.fromtimestamp(float(raw_updatetime)).astimezone().replace(microsecond=0).isoformat()
     route = PatrolRoute(identity, name, tuple(result), follow_mode, track, mode, digest,
-                        actions_version, edit, vertical, macro_track, farm_profile, folder)
+                        actions_version, edit, vertical, macro_track, farm_profile, folder, updatetime)
     if len(json.dumps(route.to_dict(), ensure_ascii=False, separators=(',', ':')).encode('utf-8')) > MAX_ROUTE_DOCUMENT_BYTES:
         fail('航线 JSON 超过 4 MiB。', 'route_size', '请按原始分段导出，不会截断输入轨。')
     if world_map is not None:
@@ -924,6 +935,8 @@ def save_route(world_map, route, *, activate=True, path=None):
             raise RouteError('原始输入轨不可改写；请保留原轨，通过派生编辑修改执行路径，或另存为新航线。')
         if parsed.route_id not in state['routes'] and len(state['routes']) >= MAX_ROUTES_PER_MAP:
             raise RouteError(f'每张地图最多 {MAX_ROUTES_PER_MAP} 条航线')
+        now_iso = datetime.now().astimezone().replace(microsecond=0).isoformat()
+        parsed = replace(parsed, updatetime=now_iso)
         state['routes'][parsed.route_id] = parsed.to_dict()
         if parsed.folder:
             folders = list(state.get('folders') or ())

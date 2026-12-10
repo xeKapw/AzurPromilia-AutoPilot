@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -14,16 +15,22 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 PRODUCT_NAME = 'AzurPromilia-AutoPilot'
 LEGACY_PRODUCT_NAME = 'SPECIAL-Kibo-Scan'
+NATIVE_HOSTS = ('native/apap_child_session_host.exe', 'native/apap_desktop_host.exe',
+                'native/apap_capture_host.exe')
+OCR_MODEL_FILES = ('local-ocr/det/det.onnx', 'local-ocr/rec/rec.onnx', 'local-ocr/ppocrv5_dict.txt')
+DOCUMENT_FILES = ('docs/THIRD_PARTY.md', 'docs/ASSET_SOURCES.md', 'docs/COMMERCIAL_RELEASE.md')
+BUILTIN_RESOURCE_FILES = frozenset(json.loads((ROOT / 'resources/bundled-runtime-files.json').read_text(encoding='utf-8')))
 # 最小启动/构建合同；其余项目Python源码仍按原有三个代码目录收集。
 REQUIRED_INPUTS = (
     'app_desktop.py', 'LICENSE', 'NOTICE', 'LICENSE_SCOPE.md',
     'LICENSES/collection-manifest.json', 'pyproject.toml', 'uv.lock', 'frontend/package.json',
     'frontend/package-lock.json', 'packaging/desktop.spec', 'tools/build_desktop.py',
-    'resources/setup-catalog.json', 'skibo/resource_setup.py', 'release-policy.json',
+    'resources/setup-catalog.json', 'resources/bundled-runtime-files.json',
+    'skibo/resource_setup.py', 'release-policy.json', *NATIVE_HOSTS, *DOCUMENT_FILES,
     'special_kibo_outputs/patrol_routes_baseline.json',
     'frontend/dist/index.html', 'skibo/desktop.py', 'skibo/desktop_network.py',
     'skibo/desktop_clr.py', 'skibo/desktop_chrome.py', 'skibo/desktop_close.py',
-    'skibo/runtime_identity.py', 'skibo/engine.py', 'skibo/live_setup.py',
+    'skibo/runtime_identity.py', 'skibo/runtime_requirements.py', 'skibo/engine.py', 'skibo/live_setup.py',
     'skibo/hud_host.py', 'skibo/hud_model.py', 'skibo/hud_render.py',
     'skibo/hud_surface.py', 'skibo/patrol_hud.py',
     'skibo/server/app.py', 'skibo/server/api.py', 'skibo/server/contract.py',
@@ -36,11 +43,18 @@ REQUIRED_INPUTS = (
     'assets/map/arrow_sprite_bgr.png', 'assets/map/arrow_sprite_alpha.png',
     'assets/map/egg_icon_rgba.png', 'assets/map/special_kibo_core8_source.png',
     'assets/map/special_world_buoy_rgba.png', 'assets/map/egg_world_buoy_rgba.png',
-    'assets/map/special_kibo_cnn.npz',
+    'assets/map/special_kibo_cnn.npz', 'assets/map/world_buoy_cnn.npz', 'models/arrow_cnn.npz',
+    'assets/map/lockon_star_tpl.png', 'assets/map/f_break_1080p.png',
+    'assets/coco_annotations.json', 'assets/images/char_button-1.png',
     'assets/map/bigmap_arrow_south.png', 'assets/map/bigmap_arrow_south_mask.png',
     'assets/map/heading_tinyconv_v1.xml', 'assets/map/heading_tinyconv_v1.bin',
     'assets/map/elevation/sprout_valley.json', 'assets/map/elevation/felis.json',
+    # 追踪锚点选点读取的官方点位表；缺失会让 load_map_points 返回空表并静默跳过本功能。
     'assets/map/official_tables/map_scale_and_tp.json',
+    'assets/map/official_tables/collectibles_felis.json',
+    'assets/map/official_tables/collectibles_sprout_valley.json',
+    'assets/map/official_tables/exploration_points.json',
+    'assets/map/official_tables/kibo_eggs.json',
     'assets/map/kibo_nameplate_ring.png',
     'assets/images/esc_menu_close_x.png',
 )
@@ -48,11 +62,17 @@ PROGRAM_MAP_ASSETS = frozenset((
     'assets/map/arrow_sprite_bgr.png', 'assets/map/arrow_sprite_alpha.png',
     'assets/map/egg_icon_rgba.png', 'assets/map/special_kibo_core8_source.png',
     'assets/map/special_world_buoy_rgba.png', 'assets/map/egg_world_buoy_rgba.png',
-    'assets/map/special_kibo_cnn.npz',
+    'assets/map/special_kibo_cnn.npz', 'assets/map/world_buoy_cnn.npz', 'models/arrow_cnn.npz',
+    'assets/map/lockon_star_tpl.png', 'assets/map/f_break_1080p.png',
+    'assets/coco_annotations.json', 'assets/images/char_button-1.png',
     'assets/map/bigmap_arrow_south.png', 'assets/map/bigmap_arrow_south_mask.png',
     'assets/map/heading_tinyconv_v1.xml', 'assets/map/heading_tinyconv_v1.bin',
     'assets/map/elevation/sprout_valley.json', 'assets/map/elevation/felis.json',
     'assets/map/official_tables/map_scale_and_tp.json',
+    'assets/map/official_tables/collectibles_felis.json',
+    'assets/map/official_tables/collectibles_sprout_valley.json',
+    'assets/map/official_tables/exploration_points.json',
+    'assets/map/official_tables/kibo_eggs.json',
     'assets/map/kibo_nameplate_ring.png',
     'assets/images/esc_menu_close_x.png',
 ))
@@ -76,8 +96,10 @@ def forbidden_payload(relative):
     if scoped == ('special_kibo_outputs', 'patrol_routes_baseline.json'):
         return False  # 只豁免随包基线，不开放同目录用户数据。
     asset_path = normalized.split('/', 1)[1] if parts[0] == '_internal' else normalized
-    if asset_path in PROGRAM_MAP_ASSETS:
-        return False  # 模块相对读取的程序资产；缺失会让起飞后箭头/蛋检测崩溃。
+    if asset_path in PROGRAM_MAP_ASSETS or asset_path in BUILTIN_RESOURCE_FILES or asset_path in OCR_MODEL_FILES:
+        return False  # 仅精确程序资产和通用资源；不开放底图或用户目录。
+    if scoped[0] in ('native', 'local-ocr', 'models'):
+        return asset_path not in NATIVE_HOSTS
     dependencies = ('pyside2', 'pyside6', 'pyqt5', 'pyqt6', 'shiboken2', 'shiboken6',
                     'qtpy', 'httpx', 'httpcore', 'certifi')
     return (any(part in {'configs', 'checkpoints', 'logs', 'cache', 'special_kibo_outputs', 'node_modules'} for part in scoped)
@@ -94,7 +116,7 @@ def resource_failures(root, relatives, *, policy_root=None, local_brand=False):
     resources = [value for value in relatives
                  if (value.startswith('assets/') and value != 'assets/brand/apap-source.json'
                      and not value.startswith('assets/lang/')
-                     and value not in PROGRAM_MAP_ASSETS)
+                     and value not in PROGRAM_MAP_ASSETS and value not in BUILTIN_RESOURCE_FILES)
                  or (value.startswith('frontend/dist/') and Path(value).suffix.casefold() in RESOURCE_SUFFIXES)]
     if not resources:
         return []
@@ -134,11 +156,14 @@ def validate_stage(root, relatives, *, local_brand=False):
     failures = ['缺少必要构建输入：' + value for value in REQUIRED_INPUTS if value not in relatives]
     failures += ['禁止构建输入：' + value for value in sorted(relatives) if forbidden_payload(value)]
     failures += resource_failures(root, relatives, local_brand=local_brand)
+    if relatives.intersection(OCR_MODEL_FILES):
+        failures += ['OCR模型不完整：' + value for value in OCR_MODEL_FILES
+                     if value not in relatives or not (root / value).is_file() or not (root / value).stat().st_size]
     if failures:
         raise RuntimeError('\n'.join(failures))
 
 
-def stage_sources(target, *, local_brand=False):
+def stage_sources(target, *, local_brand=False, runtime_resources=None):
     """先核输入与素材门，再复制；不接触用户运行数据。"""
     files = [ROOT / value for value in REQUIRED_INPUTS]
     for directory in ('src', 'skibo', 'viewer'):
@@ -159,11 +184,25 @@ def stage_sources(target, *, local_brand=False):
             if path.is_symlink() or getattr(path, 'is_junction', lambda: False)():
                 raise RuntimeError(f'不复制链接：{path}')
     validate_stage(ROOT, [source.relative_to(ROOT).as_posix() for source in files], local_brand=local_brand)
-    for source in files:
-        destination = target / source.relative_to(ROOT)
+    selected = {source.relative_to(ROOT).as_posix(): source for source in files}
+    if runtime_resources is not None:
+        runtime_resources = Path(runtime_resources).expanduser().resolve()
+        for relative in sorted(BUILTIN_RESOURCE_FILES | set(OCR_MODEL_FILES)):
+            source = ROOT / relative if (ROOT / relative).is_file() else runtime_resources / relative
+            if not source.is_file() or not source.stat().st_size:
+                raise RuntimeError('缺少通用资源：' + relative)
+            for part in (source, *source.parents):
+                if part.is_symlink() or getattr(part, 'is_junction', lambda: False)():
+                    raise RuntimeError('不复制资源链接：' + relative)
+            if forbidden_payload(relative):
+                raise RuntimeError('禁止通用资源：' + relative)
+            selected[relative] = source
+    for relative, source in sorted(selected.items()):
+        destination = target / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, destination)
-    return len(files)
+    validate_stage(target, selected, local_brand=local_brand)
+    return len(selected)
 
 
 def main():
@@ -171,7 +210,11 @@ def main():
     parser.add_argument('--output', type=Path, help='out/ 下尚不存在的新目录，默认按时间创建')
     parser.add_argument('--offline', action='store_true', help='仅使用本机已缓存的锁定依赖，不联网安装')
     parser.add_argument('--local-brand', action='store_true', help='仅本机使用已记录哈希的APAP素材；仍not_approved，禁止作为分发批准')
+    parser.add_argument('--runtime-resources', type=Path, help='仅从此目录读取精确清单内的通用资源与OCR，不复制底图或用户数据')
+    parser.add_argument('--source-commit', help='对应源码提交的40位十六进制SHA，写入制品清单')
     args = parser.parse_args()
+    if args.source_commit and (len(args.source_commit) != 40 or any(c not in '0123456789abcdef' for c in args.source_commit)):
+        parser.error('--source-commit 必须是40位小写十六进制SHA')
     out = ROOT / 'out'
     out.mkdir(exist_ok=True)
     target = (args.output or out / ('desktop-' + time.strftime('%Y%m%d-%H%M%S'))).resolve()
@@ -180,7 +223,9 @@ def main():
     target.mkdir()
     stage = target / 'staging'
     stage.mkdir()
-    stage_sources(stage, local_brand=args.local_brand)
+    stage_sources(stage, local_brand=args.local_brand, runtime_resources=args.runtime_resources)
+    external_inputs = sorted(value for value in BUILTIN_RESOURCE_FILES | set(OCR_MODEL_FILES)
+                             if (stage / value).is_file() and not (ROOT / value).is_file())
     source_files = [{'path': path.relative_to(stage).as_posix(), 'size': path.stat().st_size,
                      'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
                     for path in sorted(stage.rglob('*')) if path.is_file()]
@@ -242,17 +287,54 @@ for d in metadata.distributions():
     python_notice = ROOT / 'docs/frontend/PYTHON-licenses.json'
     if python_notice.is_file():
         shutil.copyfile(python_notice, notices / 'new-python-components.json')
-    shutil.copyfile(ROOT / 'docs/THIRD_PARTY.md', notices / 'PROJECT-THIRD-PARTY.md')
-    shutil.copyfile(ROOT / 'docs/COMMERCIAL_RELEASE.md', notices / 'COMMERCIAL-BOUNDARY.md')
-    (bundle / '工程验收说明.txt').write_text(
-        '本包仅供本地工程验收，不代表已获商业发布授权。\n'
-        '双击 AzurPromilia-AutoPilot.exe：MockRuntime 演示，不发送游戏输入。\n'
-        '双击 APAP-实机.exe：请求管理员权限，进入真实界面，选地图和航线后点开始；不自动执行航线。\n'
-        'AzurPromilia-AutoPilot-Admin.exe 为兼容入口，直接双击仍为演示。\n'
-        '未附地图、点位、游戏素材或OCR权重；OCR代码与运行依赖已包含，用户须指定私有模型目录。\n'
-        '用户可在 exe 同级 assets/map 放入自有授权地图，数据默认保存在 exe 旁；也可用 --data-root 指向可写目录。\n'
-        '需要 Windows WebView2 Evergreen Runtime，缺失时会给出官方下载提示。\n'
-        '不要把本工程验收包当成已许可的商业发行包。详见 THIRD-PARTY。\n', encoding='utf-8')
+    for relative in DOCUMENT_FILES:
+        destination = bundle / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(stage / relative, destination)
+    for relative in ('LICENSE', 'NOTICE', 'LICENSE_SCOPE.md'):
+        shutil.copyfile(stage / relative, bundle / relative)
+    shutil.copytree(stage / 'LICENSES', bundle / 'LICENSES')
+    if args.source_commit:
+        source_url = 'https://github.com/xeKapw/AzurPromilia-AutoPilot/blob/' + args.source_commit + '/'
+        for relative in (*DOCUMENT_FILES, 'LICENSES/README.md'):
+            document = bundle / relative
+            def source_link(match):
+                target = match.group(1)
+                if '://' in target or target.startswith('#'):
+                    return match.group(0)
+                path, _, anchor = target.partition('#')
+                resolved = (document.parent / path).resolve()
+                if resolved.exists() or not resolved.is_relative_to(bundle.resolve()):
+                    return match.group(0)
+                return '](' + source_url + resolved.relative_to(bundle.resolve()).as_posix() + ('#' + anchor if anchor else '') + ')'
+            document.write_text(re.sub(r'\]\(([^)]+)\)', source_link,
+                                       document.read_text(encoding='utf-8')), encoding='utf-8')
+    builtin_files = []
+    if args.runtime_resources is not None:
+        for relative in sorted(BUILTIN_RESOURCE_FILES | set(OCR_MODEL_FILES)):
+            source = stage / relative
+            destination = bundle / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, destination)
+            builtin_files.append(dict(path=relative, size=source.stat().st_size,
+                                      sha256=hashlib.sha256(source.read_bytes()).hexdigest()))
+        builtin_manifest = dict(schema=1, redistribution='not_approved', files=builtin_files)
+        (bundle / '_internal/builtin-resource-manifest.json').write_text(
+            json.dumps(builtin_manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    ocr_included = all((bundle / value).is_file() for value in OCR_MODEL_FILES)
+    (bundle / '使用说明.txt').write_text(
+        '双击 APAP-实机.exe：请求管理员权限，打开工作台；选择地图与航线后手动开始。\n'
+        'native 内含桌面窗口、截图和本机后台子会话宿主，不连接外部远程服务器。\n'
+        '包含程序CNN、识别模板及默认航线基线；不包含新芽山谷和弗利斯的大地图底图。\n'
+        + ('已包含OCR模型及通用资源，首次启动按清单部署到数据目录，不覆盖不同版本的已有文件。\n' if ocr_included
+           else 'OCR模型需由用户在 local-ocr 或 --ocr-model-dir 指定目录提供。\n')
+        + '底图可在软件内下载，或放入数据目录 assets/map；可用 --data-root 指向独立数据目录。\n'
+        '.NET 8 Desktop Runtime x64 为可选增强：后台子会话必须安装，未安装时普通功能使用备用桌面与Python截图。\n'
+        '桌面需要 WebView2 Runtime，不能用已安装的Edge浏览器代替检测。\n'
+        '缺少环境时会显示下载安装提示；也可在“设置 → 运行资源”查看状态、打开官方安装包并重新检测。\n'
+        'Windows自带的.NET Framework 4.x不能替代.NET 8；无需安装SDK，安装器由用户自行运行。\n'
+        '请完整解压到普通用户目录；若提示低完整性限制，请重新解压到“下载”等普通目录，不修改系统安全策略。\n'
+        '本包为待实机验证的发行候选，构建不代表许可批准；第三方与素材说明见 docs 和 LICENSES。\n', encoding='utf-8')
     shutil.copyfile(stage / 'release-policy.json', bundle / '_internal/release-policy.json')
     if (stage / 'assets/brand/apap-source.json').is_file():
         provenance = bundle / '_internal/assets/brand/apap-source.json'
@@ -266,7 +348,11 @@ for d in metadata.distributions():
     manifest={'schema':1,'commercial_status':'unapproved','scope':'本地工程验收目录包，不是发布批准',
               'local_brand':args.local_brand,'brand_redistribution':'not_approved' if args.local_brand else 'policy_checked',
               'build_info':build_info,'build_info_sha256':hashlib.sha256(build_info_path.read_bytes()).hexdigest(),
-              'pyinstaller':'6.22.3','source_files':source_files,'files':files,'unavailable':['未经授权游戏素材','OCR权重须用户私有目录提供','真实输入及巡航未验证']}
+              'pyinstaller':'6.22.3','source_commit':args.source_commit,
+              'source_files':source_files,'external_inputs':external_inputs,
+              'builtin_resource_files':[item['path'] for item in builtin_files],'files':files,
+              'unavailable':['大地图底图须另行下载','真实输入及巡航未验证']
+                            + ([] if ocr_included else ['OCR权重须用户私有目录提供'])}
     (target / 'artifact-manifest.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding='utf-8')
     print(json.dumps({'ok':True,'build_id':build_info['build_id'],'bundle':str(bundle),'manifest':str(target/'artifact-manifest.json'),
                       'files':len(files),'bytes':sum(f['size'] for f in files)},ensure_ascii=False),flush=True)

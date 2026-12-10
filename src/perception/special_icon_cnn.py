@@ -178,6 +178,19 @@ def ambiguous_glare_evidence(frame, center):
     return None
 
 
+
+def _has_loose_purple_pixel(patch_chw: np.ndarray) -> bool:
+    """Loose purple evidence gate (special_kibo only): >=1 purple pixel in 18x18 center.
+    Verified 0/649 miss rate on real special_kibo while blocking 0-purple glare spots.
+    """
+    if patch_chw is None or patch_chw.ndim != 3 or patch_chw.shape[0] != 3:
+        return True
+    rgb = np.clip(np.transpose(patch_chw[:, 7:25, 7:25], (1, 2, 0)) * 255.0, 0, 255).astype(np.uint8)
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    pm = (hsv[:, :, 0] >= 115) & (hsv[:, :, 0] <= 170) & (hsv[:, :, 1] >= 40) & (hsv[:, :, 2] >= 50)
+    return bool(pm.any())
+
+
 class SpecialIconCnnDetector:
     """模型由调用方一次载入；每帧最多24位置×5微移，一次批量推理。"""
 
@@ -227,7 +240,7 @@ class SpecialIconCnnDetector:
                 patch = crop_icon_patch(frame, center, radius_px=16.)
                 if patch is not None:
                     patches.append(patch)
-                    locations.append((index, center, dx == 0 and dy == 0))
+                    locations.append((index, center, dx == 0 and dy == 0, _has_loose_purple_pixel(patch)))
         self.last_diagnostics.update(candidates=len(proposals), patches=len(patches))
         if not patches:
             return []
@@ -235,22 +248,22 @@ class SpecialIconCnnDetector:
         if len(predictions) != len(patches):
             raise ValueError("特殊奇波 CNN 批量输出数量不匹配")
         grouped = [[] for _ in proposals]
-        for (index, center, central), prediction in zip(locations, predictions):
+        for (index, center, central, has_purple), prediction in zip(locations, predictions):
             if (prediction.label not in CLASSES_4
                     or not math.isfinite(prediction.confidence) or not 0 <= prediction.confidence <= 1
                     or not math.isfinite(prediction.margin) or not 0 <= prediction.margin <= 1):
                 raise ValueError("特殊奇波 CNN 输出无效")
-            grouped[index].append((center, central, prediction))
+            grouped[index].append((center, central, prediction, has_purple))
         found, suspected_raw, negative, rows = [], [], [], []
         map_center, _ = minimap_icon_geometry(frame.shape[1], frame.shape[0])
         for proposal, group in zip(proposals, grouped):
-            qualified = [(xy, p) for xy, _, p in group
-                         if p.label == "special_kibo" and p.confidence >= self.probability_threshold
+            qualified = [(xy, p) for xy, _, p, hp in group
+                         if hp and p.label == "special_kibo" and p.confidence >= self.probability_threshold
                          and p.margin >= self.margin_threshold]
-            borderline = [(xy, p) for xy, _, p in group
-                          if p.label == "special_kibo" and p.confidence >= SUSPECT_PROBABILITY_THRESHOLD
+            borderline = [(xy, p) for xy, _, p, hp in group
+                          if hp and p.label == "special_kibo" and p.confidence >= SUSPECT_PROBABILITY_THRESHOLD
                           and p.margin >= SUSPECT_MARGIN_THRESHOLD]
-            central = next((p for _, is_center, p in group if is_center), None)
+            central = next((p for _, is_center, p, _ in group if is_center), None)
             if qualified:
                 center, prediction = max(qualified, key=lambda row: (row[1].confidence, row[1].margin))
                 dx, dy = center[0]-map_center[0], center[1]-map_center[1]

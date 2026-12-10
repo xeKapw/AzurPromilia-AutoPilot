@@ -10,9 +10,11 @@ FLIGHT_RGB = "49D19F"
 FLIGHT_RGB_YELLOW = "FFEBA7"
 FLIGHT_TOLERANCE = 22
 
-#: 1080p 客户端大世界右侧按键提示区：飞行中独占的「提升高度 Space」与「降低高度 Ctrl」（左侧避开陆行 T 键区 x>=1838）。
+#: 1080p 客户端大世界右侧按键提示区：飞行中独占的「提升高度 Space」与「降低高度 Ctrl」。
+#: 坐标经 1920x1080 实拍帧（stop_last_world.png）标定：Ctrl 胶囊实际落在 x=1838..1859、
+#: y=641..660；框四周各留 2px 容忍 HUD 微小位移，避免框沿压在胶囊边界上导致逐帧翻转。
 FLIGHT_HINT_SPACE_BOX = (1792, 603, 1859, 624)
-FLIGHT_HINT_CTRL_LEFT_BOX = (1810, 640, 1836, 661)
+FLIGHT_HINT_CTRL_LEFT_BOX = (1836, 639, 1861, 662)
 
 
 @dataclass(frozen=True)

@@ -15,6 +15,7 @@ datas = [(str(root / 'frontend/dist'), 'frontend/dist'),
          (str(root / 'resources/setup-catalog.json'), 'resources'),
          (str(root / 'assets/lang'), 'assets/lang'),
          *[(str(root / name), str(Path(name).parent)) for name in sorted(contract['PROGRAM_MAP_ASSETS'])],
+         *[(str(root / name), 'native') for name in contract['NATIVE_HOSTS']],
          (str(root / 'special_kibo_outputs/patrol_routes_baseline.json'),
           'special_kibo_outputs')]
 build_info = Path(os.environ['KIBO_BUILD_INFO']).resolve()
@@ -61,9 +62,10 @@ a = Analysis([str(root / 'app_desktop.py')], pathex=[str(root)], binaries=binari
     excludes=['pytest', 'unittest', 'httpx', 'httpcore', 'certifi', 'PyQt5', 'PyQt6', 'PySide2', 'PySide6', 'shiboken2', 'shiboken6', 'qtpy',
               'tkinter', 'webview.platforms.qt', 'webview.platforms.gtk', 'webview.platforms.cef',
               'skibo.ui', 'skibo.webui'], noarchive=False)
-# OCR代码/推理依赖可入包，权重和游戏资源仍禁止；由用户私有data-root显式提供。
-a.datas = [entry for entry in a.datas if not any(piece in entry[0].replace('\\','/').lower()
-    for piece in ('/models/', '.onnx', 'pywebview-android.jar', '/tests/'))]
+# 仅精确程序模型留在_internal；OCR由构建器放入包根并生成通用资源部署清单。
+a.datas = [entry for entry in a.datas if entry[0].replace('\\','/') in contract['PROGRAM_MAP_ASSETS']
+    or not any(piece in entry[0].replace('\\','/').lower()
+               for piece in ('/models/', '.onnx', 'pywebview-android.jar', '/tests/'))]
 pyz = PYZ(a.pure)
 common = dict(exclude_binaries=True, debug=False, bootloader_ignore_signals=False,
               strip=False, upx=False, console=False, disable_windowed_traceback=False,
