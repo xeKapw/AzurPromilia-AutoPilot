@@ -9,16 +9,40 @@ from pathlib import Path
 PREFERENCE_KEY = 'special_icon_model'
 EXISTING = 'existing'
 EXPERIMENTAL = 'experimental'
-IDS = (EXISTING, EXPERIMENTAL)
+EXPERIMENTAL_INT8 = 'experimental_int8'
+IDS = (EXISTING, EXPERIMENTAL, EXPERIMENTAL_INT8)
 EXISTING_WEIGHTS = 'assets/map/special_kibo_cnn.npz'
 EXPERIMENTAL_MODEL = 'assets/map/special_kibo_cnn_v2.xml'
 EXPERIMENTAL_WEIGHTS = 'assets/map/special_kibo_cnn_v2.bin'
+EXPERIMENTAL_INT8_MODEL = 'assets/map/special_kibo_cnn_v2_int8.xml'
+EXPERIMENTAL_INT8_WEIGHTS = 'assets/map/special_kibo_cnn_v2_int8.bin'
 # 实验模型推理管线已接入（src/perception/minimap_icon_v2.py），ready 反映文件就绪。
 ADAPTER_READY = True
 
-_DETAILS = {EXISTING: '12,028 参数 · 46KB', EXPERIMENTAL: '21,443,847 参数 · 82MB · 多尺度'}
-_LABELS = {EXISTING: '现有模型', EXPERIMENTAL: '新训练模型'}
+_DETAILS = {
+    EXISTING: '12,028 参数 · 46KB',
+    EXPERIMENTAL: '21,443,847 参数 · 82MB · 多尺度',
+    EXPERIMENTAL_INT8: '21,443,847 参数 · 约21MB · 多尺度',
+}
+_LABELS = {
+    EXISTING: '现有模型',
+    EXPERIMENTAL: '新训练模型',
+    EXPERIMENTAL_INT8: 'INT8 量化版',
+}
+_MODELS = {
+    EXPERIMENTAL: (EXPERIMENTAL_MODEL, EXPERIMENTAL_WEIGHTS),
+    EXPERIMENTAL_INT8: (EXPERIMENTAL_INT8_MODEL, EXPERIMENTAL_INT8_WEIGHTS),
+}
 _FALLBACK_REASON = '实验模型尚未就绪，当前回退现有模型'
+_NOT_READY_REASON = '模型文件或推理管线未就绪'
+
+
+def _ready(roots, model_id, existing_ready):
+    if model_id == EXISTING:
+        return existing_ready
+    model, weights = _MODELS[model_id]
+    return any((base / model).is_file() and (base / weights).is_file()
+               for base in roots) and ADAPTER_READY
 
 
 def model_status(root, selected, *, program_root=None):
@@ -36,21 +60,19 @@ def model_status(root, selected, *, program_root=None):
     if selected not in IDS:
         selected = EXISTING
     existing_ready = any((base / EXISTING_WEIGHTS).is_file() for base in roots)
-    experimental_ready = any(
-        (base / EXPERIMENTAL_MODEL).is_file() and (base / EXPERIMENTAL_WEIGHTS).is_file()
-        for base in roots) and ADAPTER_READY
+    ready = {model_id: _ready(roots, model_id, existing_ready) for model_id in IDS}
     reasons = {
-        EXISTING: '' if existing_ready else '现有模型权重缺失',
-        EXPERIMENTAL: '' if experimental_ready else '模型文件或推理管线未就绪',
+        model_id: '' if ready[model_id] else
+        ('现有模型权重缺失' if model_id == EXISTING else _NOT_READY_REASON)
+        for model_id in IDS
     }
     options = [
-        {'id': model_id, 'label': _LABELS[model_id], 'experimental': model_id == EXPERIMENTAL,
-         'ready': ready, 'detail': _DETAILS[model_id], 'reason': reasons[model_id]}
-        for model_id, ready in ((EXISTING, existing_ready), (EXPERIMENTAL, experimental_ready))
+        {'id': model_id, 'label': _LABELS[model_id], 'experimental': model_id != EXISTING,
+         'ready': ready[model_id], 'detail': _DETAILS[model_id], 'reason': reasons[model_id]}
+        for model_id in IDS
     ]
-    # 只有实验模型文件确实就绪且推理管线已接入时才真正生效；否则明确回退。
-    effective = (EXPERIMENTAL if selected == EXPERIMENTAL and experimental_ready
-                 else EXISTING)
+    # 只有所选实验模型文件确实就绪且推理管线已接入时才真正生效；否则明确回退。
+    effective = selected if selected != EXISTING and ready[selected] else EXISTING
     return {'selected': selected, 'effective': effective, 'options': options,
-            'reason': (_FALLBACK_REASON if selected == EXPERIMENTAL and effective != EXPERIMENTAL
-                       else '')}
+            'reason': (_FALLBACK_REASON
+                       if selected != EXISTING and effective != selected else '')}

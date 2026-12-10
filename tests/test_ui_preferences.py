@@ -37,8 +37,11 @@ class PreferencesTests(unittest.TestCase):
         self.assertEqual(self.store.patch({'special_icon_model': 'experimental'})['special_icon_model'],
                          'experimental')
         self.assertEqual(UiPreferences(self.root).read()['special_icon_model'], 'experimental')
+        self.assertEqual(self.store.patch({'special_icon_model': 'experimental_int8'})['special_icon_model'],
+                         'experimental_int8')
+        self.assertEqual(UiPreferences(self.root).read()['special_icon_model'], 'experimental_int8')
         self.assertEqual(self.store.patch({'special_icon_model': 'existing'})['special_icon_model'], 'existing')
-        for value in ('v2', '', None, True, '../experimental'):
+        for value in ('v2', 'int8', '', None, True, '../experimental'):
             with self.subTest(value=value), self.assertRaises(PreferencesError):
                 self.store.patch({'special_icon_model': value})
         stored = json.loads(self.store.path.read_text(encoding='utf-8'))

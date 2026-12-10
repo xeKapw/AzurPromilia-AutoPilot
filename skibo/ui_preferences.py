@@ -45,7 +45,7 @@ def _validated(value):
         raise PreferencesError('自动刷新偏好必须是布尔值，原文件保持不变。')
     if result['persistent_coverage'] not in ('off', '60m', '90m'):
         raise PreferencesError('常驻覆盖范围偏好无效，原文件保持不变。')
-    if result['special_icon_model'] not in ('existing', 'experimental'):
+    if result['special_icon_model'] not in ('existing', 'experimental', 'experimental_int8'):
         raise PreferencesError('识别模型偏好无效，原文件保持不变。')
     routes = result['last_routes']
     if not isinstance(routes, dict) or len(routes) > 256:

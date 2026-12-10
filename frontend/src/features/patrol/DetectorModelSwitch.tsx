@@ -16,10 +16,11 @@ export function DetectorModelSwitch({ locked }: { locked: boolean }) {
   const effectiveDetail = status?.options.find((option) => option.id === effective)?.detail ?? ''
   const detail = effectiveDetail ? ` · ${effectiveDetail}` : ''
   const disabled = locked || query.isPending || write.isPending
-  const fallback = status !== undefined && selected === 'experimental' && effective === 'existing'
+  const fallback = status !== undefined && selected !== 'existing' && effective === 'existing'
 
   const change = (value: string) => {
-    if ((value !== 'existing' && value !== 'experimental') || value === selected) return
+    if ((value !== 'existing' && value !== 'experimental' && value !== 'experimental_int8')
+      || value === selected) return
     write.mutate({ special_icon_model: value }, {
       onSuccess: () => { void qc.invalidateQueries({ queryKey: ['special-icon-model'] }) },
     })
@@ -49,6 +50,17 @@ export function DetectorModelSwitch({ locked }: { locked: boolean }) {
             hint: '21,443,847 参数 · 82MB · 多尺度',
             disabled,
           },
+          {
+            value: 'experimental_int8',
+            label: (
+              <span className="inline-flex items-center gap-1.5">
+                INT8 量化版
+                <Badge tone="warning" className="px-1.5 py-0 text-[10px]">实验型</Badge>
+              </span>
+            ),
+            hint: '21,443,847 参数 · 约21MB · 多尺度',
+            disabled,
+          },
         ]}
       />
       <p className="mt-2 text-[11px] text-muted-foreground">
@@ -59,6 +71,9 @@ export function DetectorModelSwitch({ locked }: { locked: boolean }) {
           实验模型未就绪，当前回退现有模型
         </p>
       )}
+      <p className="mt-1.5 text-[11px] text-muted-foreground">
+        INT8 量化版体积更小（约21MB）、CPU 推理更快，精度与新训练模型基本一致。
+      </p>
       {locked && <p className="mt-1.5 text-[11px] text-muted-foreground">巡航运行中，停止后可切换识别模型。</p>}
       {query.error && <p role="alert" className="mt-1.5 text-[11px] text-warning">识别模型状态读取失败，请刷新页面重试。</p>}
       {write.error && <p role="alert" className="mt-1.5 text-[11px] text-destructive">切换失败：{write.error.message}</p>}

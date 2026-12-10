@@ -2,10 +2,11 @@
 
 坐标仅为屏幕像素；调用方须先确认世界HUD，损坏模型不会静默转回颜色规则。
 
-识别模型可选择 ``existing``（special_kibo_cnn.npz + SpecialIconCnnDetector）
-或 ``experimental``（special_kibo_cnn_v2.xml/.bin + OpenVINO
-MinimapIconV2Detector）。未显式传 ``variant`` 时保持历史行为（现有模型），
-除非环境变量 ``APAP_SPECIAL_ICON_DETECTOR`` 或
+识别模型可选择 ``existing``（special_kibo_cnn.npz + SpecialIconCnnDetector）、
+``experimental``（special_kibo_cnn_v2.xml/.bin + OpenVINO
+MinimapIconV2Detector）或 ``experimental_int8``（INT8 量化 IR
+special_kibo_cnn_v2_int8.xml/.bin）。未显式传 ``variant`` 时保持历史行为
+（现有模型），除非环境变量 ``APAP_SPECIAL_ICON_DETECTOR`` 或
 ``config/ui_preferences.json`` 的 ``special_icon_model`` 指定了其他值。
 """
 from dataclasses import dataclass
@@ -26,7 +27,9 @@ from src.image.minimap_special_icon import (
 ASSET_DIR = Path(__file__).resolve().parents[2] / "assets" / "map"
 EXPERIMENTAL_XML = "special_kibo_cnn_v2.xml"
 EXPERIMENTAL_BIN = "special_kibo_cnn_v2.bin"
-VARIANTS = ("legacy", "existing", "experimental")
+EXPERIMENTAL_INT8_XML = "special_kibo_cnn_v2_int8.xml"
+EXPERIMENTAL_INT8_BIN = "special_kibo_cnn_v2_int8.bin"
+VARIANTS = ("legacy", "existing", "experimental", "experimental_int8")
 
 
 def _variant_root(template_path):
@@ -46,7 +49,7 @@ def _stored_preference(root):
         value = payload.get("special_icon_model") if isinstance(payload, dict) else None
     except (OSError, ValueError, UnicodeError, RecursionError):
         return "existing"
-    return value if value in ("existing", "experimental") else "existing"
+    return value if value in ("existing", "experimental", "experimental_int8") else "existing"
 
 
 def _program_root():
@@ -57,19 +60,29 @@ def _program_root():
         return None
 
 
-def _experimental_paths(template_path):
+def _model_paths(template_path, xml_name, bin_name):
     """按数据根、程序根顺序返回拟使用的 (xml, bin) 路径；不检查内容。"""
     roots = [_variant_root(template_path)]
     program = _program_root()
     if program is not None and Path(program) not in roots:
         roots.append(Path(program))
     for root in roots:
-        xml = Path(root) / "assets" / "map" / EXPERIMENTAL_XML
-        binary = xml.with_name(EXPERIMENTAL_BIN)
+        xml = Path(root) / "assets" / "map" / xml_name
+        binary = xml.with_name(bin_name)
         if xml.is_file() and binary.is_file():
             return xml, binary
-    xml = Path(roots[0]) / "assets" / "map" / EXPERIMENTAL_XML
-    return xml, xml.with_name(EXPERIMENTAL_BIN)
+    xml = Path(roots[0]) / "assets" / "map" / xml_name
+    return xml, xml.with_name(bin_name)
+
+
+def _experimental_paths(template_path):
+    """实验（FP32）IR 的候选路径。"""
+    return _model_paths(template_path, EXPERIMENTAL_XML, EXPERIMENTAL_BIN)
+
+
+def _int8_paths(template_path):
+    """实验 INT8 IR 的候选路径。"""
+    return _model_paths(template_path, EXPERIMENTAL_INT8_XML, EXPERIMENTAL_INT8_BIN)
 
 
 @dataclass(frozen=True)
@@ -120,11 +133,15 @@ class ActualSpecialKiboDetector:
                 self.cnn_status["reason"] = "环境变量指定 legacy 回退"
         elif requested == "experimental":
             self._load_experimental(path)
+        elif requested == "experimental_int8":
+            self._load_experimental_int8(path)
         if not self.cnn_selected and not rollback:
             self._load_existing(path, model_path)
         if not self.cnn_selected:
             if requested == "experimental":
                 self.cnn_status["reason"] = "实验模型不可用且现有模型缺失，已回退legacy"
+            elif requested == "experimental_int8":
+                self.cnn_status["reason"] = "INT8 模型不可用且现有模型缺失，已回退legacy"
             self.template = read_image(path)
             if self.template is None or self.template.shape != (8, 8, 3) or self.template.dtype != np.uint8:
                 raise ValueError(f"特殊奇波8×8 BGR模板不可用，检测已禁用：{path}")
@@ -170,6 +187,45 @@ class ActualSpecialKiboDetector:
         self.cnn_status.update(state="ready", selected=True, enabled=True,
             effective="minimap_icon_v2", model_sha256=detector.model_sha256,
             version=detector.VERSION, classes=list(detector.CLASSES),
+            objectness_threshold=detector.objectness_threshold,
+            negative_probability_threshold=detector.negative_probability_threshold,
+            suspect_objectness_threshold=detector.suspect_objectness_threshold,
+            suspect_special_threshold=detector.suspect_special_threshold,
+            scales=list(detector.scales), max_candidates=detector.max_candidates,
+            model_bin_path=str(binary))
+        self.cnn_status.pop("reason", None)
+        self.cnn_status.pop("error", None)
+        self.cnn_status.pop("experimental_error", None)
+        return True
+
+    def _load_experimental_int8(self, template_path):
+        """尝试加载 v2 INT8 IR；文件缺失或加载失败都回退现有模型并保留原因。"""
+        xml, binary = _int8_paths(template_path)
+        self.cnn_status.update(model_path=str(xml), model_bin_path=str(binary),
+                               version="minimap-icon-v2-int8")
+        if not xml.is_file() or not binary.is_file():
+            message = f"INT8 模型文件缺失：{xml}"
+            self.cnn_status.update(state="v2_int8_missing",
+                                   reason="INT8 模型文件缺失，已回退现有模型",
+                                   experimental_error=message, error=message)
+            return False
+        try:
+            from src.perception.minimap_icon_v2 import MinimapIconV2Detector
+            detector = MinimapIconV2Detector(xml, precision="int8")
+        except Exception as exc:
+            message = f"{type(exc).__name__}: {exc}"
+            self.cnn_status.update(state="v2_int8_load_error",
+                                   reason="INT8 模型加载失败，已回退现有模型",
+                                   experimental_error=message, error=message)
+            return False
+        self._cnn = detector
+        self.cnn_selected = True
+        self.cnn_enabled = True
+        self._effective = "minimap_icon_v2_int8"
+        self.cnn_status.update(state="ready", selected=True, enabled=True,
+            effective="minimap_icon_v2_int8", model_sha256=detector.model_sha256,
+            version=detector.VERSION, classes=list(detector.CLASSES),
+            precision=detector.precision,
             objectness_threshold=detector.objectness_threshold,
             negative_probability_threshold=detector.negative_probability_threshold,
             suspect_objectness_threshold=detector.suspect_objectness_threshold,

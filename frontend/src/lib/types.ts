@@ -486,7 +486,7 @@ export interface UiPreferences {
   persistent_scan?: boolean
   persistent_auto_refresh?: boolean
   persistent_coverage?: 'off' | '60m' | '90m'
-  special_icon_model: 'existing' | 'experimental'
+  special_icon_model: 'existing' | 'experimental' | 'experimental_int8'
 }
 export type SpecialIconModelId = UiPreferences['special_icon_model']
 export interface SpecialIconModelOption {

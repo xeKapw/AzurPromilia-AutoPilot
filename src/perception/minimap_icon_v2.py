@@ -26,8 +26,11 @@
 Top-8×3=24 个基础 crop 通常低于 100ms，Top-2 复核另加最多 48 crop，
 仅在接近阈值且整帧无明确 special 时触发；超过 200ms 自动启用 0.5s 推理节流。
 
-OpenVINO 必须显式 ``INFERENCE_PRECISION_HINT='f32'``：本机 CPU 默认 bf16/f16
-时 max abs error 约 5e-2，f32 约 3e-6。模型只在构造时加载一次。
+OpenVINO 编译精度：``precision='f32'``（默认）必须显式
+``INFERENCE_PRECISION_HINT='f32'``：本机 CPU 默认 bf16/f16 时 max abs error
+约 5e-2，f32 约 3e-6。INT8 量化 IR 使用 ``precision='int8'``，此时不再设置
+f32 hint（对 INT8 模型无意义，部分插件会报错），只保留
+``PERFORMANCE_HINT='LATENCY'``。模型只在构造时加载一次。
 """
 from __future__ import annotations
 
@@ -183,7 +186,8 @@ class MinimapIconV2Detector:
                  suspect_objectness_threshold=SUSPECT_OBJECTNESS_THRESHOLD,
                  suspect_special_threshold=SUSPECT_SPECIAL_THRESHOLD,
                  min_interval_seconds=DEFAULT_MIN_INTERVAL_SECONDS,
-                 slow_frame_seconds=SLOW_FRAME_SECONDS):
+                 slow_frame_seconds=SLOW_FRAME_SECONDS,
+                 precision="f32"):
         xml_path = Path(model_path)
         bin_path = xml_path.with_suffix(".bin")
         if not xml_path.is_file():
@@ -195,6 +199,10 @@ class MinimapIconV2Detector:
         if not (0 < objectness_threshold <= 1 and 0 <= suspect_objectness_threshold <= 1
                 and 0 <= suspect_special_threshold <= 1 and 0 <= negative_probability_threshold <= 1):
             raise ValueError("v2 模型门限无效")
+        self.precision = str(precision).strip().lower()
+        if self.precision not in ("f32", "int8"):
+            raise ValueError(f"v2 模型精度必须是 f32 或 int8，实际 {precision!r}")
+        self.VERSION = VERSION if self.precision == "f32" else f"{VERSION}-int8"
         self.model_path = xml_path.resolve()
         self.bin_path = bin_path.resolve()
         self.device = str(device)
@@ -220,11 +228,11 @@ class MinimapIconV2Detector:
             core = ov.Core()
             model = core.read_model(str(xml_path))
             roi_name, desc_name = _read_model_inputs(model)
-            compiled = core.compile_model(model, self.device, {
+            compile_options = {"PERFORMANCE_HINT": "LATENCY"}
+            if self.precision == "f32":
                 # 显式 f32：默认 bf16/f16 会让输出偏差达到约 5e-2。
-                "INFERENCE_PRECISION_HINT": "f32",
-                "PERFORMANCE_HINT": "LATENCY",
-            })
+                compile_options["INFERENCE_PRECISION_HINT"] = "f32"
+            compiled = core.compile_model(model, self.device, compile_options)
         except Exception as exc:  # noqa: BLE001 - keep path and cause in the error
             raise RuntimeError(
                 f"v2 模型加载失败：{xml_path}（{type(exc).__name__}: {exc}）") from exc
@@ -274,7 +282,7 @@ class MinimapIconV2Detector:
 
     def detect(self, frame, *, world_visible=False):
         self.rejected = []
-        self.last_diagnostics = dict(version=VERSION, candidates=0, patches=0, accepted=0,
+        self.last_diagnostics = dict(version=self.VERSION, candidates=0, patches=0, accepted=0,
                                      negative=0, suspected=0, throttled=False)
         self._last_frame_seconds = 0.0
         if not world_visible:
