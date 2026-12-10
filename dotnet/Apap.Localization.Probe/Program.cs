@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Apap.Capture;
@@ -42,11 +43,15 @@ try
 {
     using var chart = Cv2.ImRead(args[1], ImreadModes.Grayscale);
     using var localizer = new MinimapLocalizer(chart, map);
+    var headingMatcher = LoadHeading(Path.GetDirectoryName(Path.GetFullPath(args[1]))!);
     if (mode == "image")
     {
         using var screenshot = Cv2.ImRead(args[5], ImreadModes.Color);
         var fix = localizer.Locate(screenshot, x, y, radius);
-        Console.WriteLine(JsonSerializer.Serialize(new { fix, headingDegrees = MinimapHeading.Read(screenshot) }, json));
+        screenshot.GetArray(out Vec3b[] pixels);
+        var flightHud = FlightHud.Read(MemoryMarshal.AsBytes(pixels.AsSpan()), screenshot.Width, screenshot.Height);
+        Console.WriteLine(JsonSerializer.Serialize(new { fix, headingDegrees = MinimapHeading.Read(screenshot),
+            arrow = headingMatcher?.Read(screenshot), flightHud }, json));
         return fix.Accepted ? 0 : 1;
     }
 
@@ -79,7 +84,8 @@ try
             acceptedFrames++;
         }
 
-        Console.WriteLine(JsonSerializer.Serialize(new { captured.Sequence, publicationAgeMs, sourceAgeMs, fresh, fix, headingDegrees = heading }, json));
+        Console.WriteLine(JsonSerializer.Serialize(new { captured.Sequence, publicationAgeMs, sourceAgeMs, fresh, fix,
+            headingDegrees = heading, arrow = headingMatcher?.Read(frame), flightHud = FlightHud.Read(captured.Bgr.Span, capture.Width, capture.Height) }, json));
         await Task.Delay(250);
     }
     return acceptedFrames > 0 ? 0 : 1;
@@ -93,3 +99,14 @@ catch (Exception error) when (error is IOException or ArgumentException or Win32
 
 static bool TryNumber(string text, out double value) => double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value)
     && double.IsFinite(value);
+
+static MinimapArrowMatcher? LoadHeading(string directory)
+{
+    var spriteFile = Path.Combine(directory, "arrow_sprite_bgr.png");
+    var alphaFile = Path.Combine(directory, "arrow_sprite_alpha.png");
+    if (!File.Exists(spriteFile) || !File.Exists(alphaFile))
+        return null;
+    using var sprite = Cv2.ImDecode(File.ReadAllBytes(spriteFile), ImreadModes.Color);
+    using var alpha = Cv2.ImDecode(File.ReadAllBytes(alphaFile), ImreadModes.Grayscale);
+    return new MinimapArrowMatcher(sprite, alpha);
+}

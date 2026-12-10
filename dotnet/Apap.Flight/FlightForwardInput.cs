@@ -27,14 +27,19 @@ public sealed class FlightForwardInput
 
     /// <summary>Applies one new guidance decision. The deadline and both samples use <see cref="ToFlightTime"/>.</summary>
     public bool Apply(FlightDecision decision, TimeSpan hardDeadline, CancellationToken cancellation = default)
+        => TryTimestamp(hardDeadline, out var deadline) ? Apply(decision, deadline, cancellation) : ReleaseForward();
+
+    internal bool Apply(FlightDecision decision, CancellationToken cancellation)
+        => Apply(decision, long.MaxValue, cancellation);
+
+    private bool Apply(FlightDecision decision, long deadline, CancellationToken cancellation)
     {
         var now = _clock.GetTimestamp();
         if (!ReferenceEquals(decision, _sequence.State) || decision.Phase != FlightPhase.FollowingLeg || decision.TravelMode != TravelMode.Flight
             || decision.Guidance.Intent != GuidanceIntent.AdvanceCandidate || cancellation.IsCancellationRequested
             || decision.Guidance.PositionCapturedAt is not { } position || decision.Guidance.HeadingCapturedAt is not { } heading
             || position > ToFlightTime(now) || heading > ToFlightTime(now)
-            || !TryTimestamp(position < heading ? position : heading, out var evidence)
-            || !TryTimestamp(hardDeadline, out var deadline) || deadline <= now)
+            || !TryTimestamp(position < heading ? position : heading, out var evidence) || deadline <= now)
             return ReleaseForward();
 
         if (_lease is not null && !_movement.CheckSafety())
@@ -60,6 +65,12 @@ public sealed class FlightForwardInput
     public bool AllKeysReleased => _movement.AllKeysReleased;
 
     public bool Stop() => _movement.Stop();
+
+    internal bool Suspend()
+    {
+        ReleaseForward();
+        return AllKeysReleased;
+    }
 
     private bool TryTimestamp(TimeSpan time, out long timestamp)
     {

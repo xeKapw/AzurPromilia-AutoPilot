@@ -24,15 +24,16 @@ internal static class MinimapSampling
         Cv2.CvtColor(sampled, output, ColorConversionCodes.BGR2GRAY);
     }
 
-    public static Mat CropBgr(Mat frame)
+    public static Mat CropBgr(Mat frame, int half = QueryHalf)
     {
+        var size = 2 * half + 1;
         if (frame.Cols == ReferenceWidth && frame.Rows == ReferenceHeight)
-            return new Mat(frame, new Rect((int)CenterX - QueryHalf, (int)CenterY - QueryHalf, QuerySize, QuerySize));
+            return new Mat(frame, new Rect((int)CenterX - half, (int)CenterY - half, size, size));
 
         var scale = (double)frame.Rows / ReferenceHeight;
         var sampled = new Mat();
-        Sample(frame, sampled, QuerySize, scale, scale, CenterX * frame.Cols / ReferenceWidth,
-            CenterY * scale, QueryCenterX, QueryCenterY);
+        Sample(frame, sampled, size, scale, scale, CenterX * frame.Cols / ReferenceWidth,
+            CenterY * scale, half + 0.5, half);
         return sampled;
     }
 

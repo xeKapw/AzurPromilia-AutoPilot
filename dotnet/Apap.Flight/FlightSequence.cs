@@ -109,12 +109,16 @@ public sealed class FlightSequence
         RequestAction();
     }
 
-    public void Stop()
+    public void Stop() => End(FlightPhase.Stopped);
+
+    internal void Fail() => End(FlightPhase.Failed);
+
+    private void End(FlightPhase phase)
     {
         if (_phase is FlightPhase.Completed or FlightPhase.Failed or FlightPhase.Stopped)
             return;
         _pending = null;
-        _phase = FlightPhase.Stopped;
+        _phase = phase;
         State = Project();
     }
 

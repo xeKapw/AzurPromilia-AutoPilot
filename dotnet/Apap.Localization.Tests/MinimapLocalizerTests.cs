@@ -47,6 +47,24 @@ public sealed class MinimapLocalizerTests
         Assert.Null(result.X);
     }
 
+    [Theory]
+    [InlineData(0, 90)]
+    [InlineData(37, 53)]
+    [InlineData(-114, 204)]
+    public void RecoversCameraHeadingFromRotatedTerrainIndependentlyOfTheCharacterArrow(int rotation, int expectedHeading)
+    {
+        using var chart = CreateTexture();
+        using var frame = EmbedMinimap(chart, left: 190, top: 120, rotation);
+        using var localizer = new MinimapLocalizer(chart, Map);
+
+        var found = localizer.LocateCameraUp(frame, priorX: 8, priorY: 60, searchRadiusMeters: 45);
+
+        Assert.True(found.Accepted, $"{found.Failure} ({found.Inliers}/{found.Matches})");
+        Assert.InRange(found.X!.Value, 16, 19);
+        Assert.InRange(found.Y!.Value, 51, 55);
+        Assert.InRange(found.CameraHeadingDegrees!.Value, expectedHeading - 2, expectedHeading + 2);
+    }
+
     [Fact]
     public void RejectsIdenticalTerrainThatAppearsTwiceInTheSearchArea()
     {
@@ -61,6 +79,7 @@ public sealed class MinimapLocalizerTests
         using var localizer = new MinimapLocalizer(chart, Map);
 
         Assert.False(localizer.Locate(frame, priorX: -7.5, priorY: 53, searchRadiusMeters: 90).Accepted);
+        Assert.False(localizer.LocateCameraUp(frame, priorX: -7.5, priorY: 53, searchRadiusMeters: 90).Accepted);
     }
 
     private static Mat CreateTexture()
@@ -78,12 +97,22 @@ public sealed class MinimapLocalizerTests
         return image;
     }
 
-    private static Mat EmbedMinimap(Mat chart, int left, int top)
+    private static Mat EmbedMinimap(Mat chart, int left, int top, double rotation = 0)
     {
         var frame = new Mat(1080, 1920, MatType.CV_8UC3, Scalar.All(0));
         using var patch = new Mat(chart, new Rect(left, top, 167, 167));
         using var viewport = new Mat(frame, new Rect(61, 40, 167, 167));
-        Cv2.CvtColor(patch, viewport, ColorConversionCodes.GRAY2BGR);
+        if (rotation == 0)
+        {
+            Cv2.CvtColor(patch, viewport, ColorConversionCodes.GRAY2BGR);
+        }
+        else
+        {
+            using var transform = Cv2.GetRotationMatrix2D(new Point2f(83.5f, 83), rotation, 1);
+            using var spun = new Mat();
+            Cv2.WarpAffine(patch, spun, transform, patch.Size());
+            Cv2.CvtColor(spun, viewport, ColorConversionCodes.GRAY2BGR);
+        }
         return frame;
     }
 }

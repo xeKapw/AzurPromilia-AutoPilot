@@ -18,9 +18,10 @@ public sealed record MinimapFix(LocalizationFailure Failure, int Matches = 0, in
     int CompetingInliers = 0, double? X = null, double? Y = null)
 {
     public bool Accepted => Failure == LocalizationFailure.None;
+    public double? CameraHeadingDegrees { get; init; }
 }
 
-/// <summary>Estimates XY within a caller-supplied neighbourhood of a north-locked minimap.</summary>
+/// <summary>Estimates a minimap pose within a caller-supplied neighbourhood of the map.</summary>
 public sealed class MinimapLocalizer : IDisposable
 {
     private const double MatchRatio = 0.85;
@@ -55,6 +56,13 @@ public sealed class MinimapLocalizer : IDisposable
     }
 
     public MinimapFix Locate(Mat frame, double priorX, double priorY, double searchRadiusMeters)
+        => Locate(frame, priorX, priorY, searchRadiusMeters, cameraUp: false);
+
+    /// <summary>Fits rotated terrain to read the camera's world heading when the client minimap follows the camera.</summary>
+    public MinimapFix LocateCameraUp(Mat frame, double priorX, double priorY, double searchRadiusMeters)
+        => Locate(frame, priorX, priorY, searchRadiusMeters, cameraUp: true);
+
+    private MinimapFix Locate(Mat frame, double priorX, double priorY, double searchRadiusMeters, bool cameraUp)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(frame);
@@ -83,19 +91,26 @@ public sealed class MinimapLocalizer : IDisposable
         using var matcher = new BFMatcher(NormTypes.L2);
         var pairs = matcher.KnnMatch(queryDescriptors, referenceDescriptors, 2);
         var votes = new List<Offset>();
+        var correspondences = new List<MinimapRotation.Match>();
         var usedReferencePoints = new HashSet<int>();
         foreach (var match in pairs.Where(pair => pair.Length == 2 && pair[0].Distance < MatchRatio * pair[1].Distance)
             .Select(pair => pair[0]).OrderBy(match => match.Distance))
         {
             var a = queryPoints[match.QueryIdx].Pt;
             var b = referencePoints[match.TrainIdx].Pt;
+            if (cameraUp)
+            {
+                if (usedReferencePoints.Add(match.TrainIdx))
+                    correspondences.Add(new MinimapRotation.Match(a, b));
+                continue;
+            }
             var vote = new Offset(b.X - a.X + MinimapSampling.QueryCenterX - half,
                 b.Y - a.Y + MinimapSampling.QueryCenterY - half);
             if (vote.LengthSquared <= searchPixels * searchPixels && usedReferencePoints.Add(match.TrainIdx))
                 votes.Add(vote);
         }
 
-        return ResolveVotes(votes, priorX, priorY);
+        return cameraUp ? ResolveRotated(correspondences, priorX, priorY, half, searchPixels) : ResolveVotes(votes, priorX, priorY);
     }
 
     private void SampleReference(Mat reference, Mat mask, double priorX, double priorY, int half)
@@ -138,6 +153,26 @@ public sealed class MinimapLocalizer : IDisposable
         return InChart(x, y)
             ? new(LocalizationFailure.None, votes.Count, best.Count, second?.Count ?? 0, x, y)
             : new(LocalizationFailure.NoConsensus, votes.Count, best.Count, second?.Count ?? 0);
+    }
+
+    private MinimapFix ResolveRotated(List<MinimapRotation.Match> matches, double priorX, double priorY, int half, double searchPixels)
+    {
+        var model = MinimapRotation.Fit(matches);
+        if (model is null || double.Hypot(model.CenterX - half, model.CenterY - half) > searchPixels)
+            return new(LocalizationFailure.NoConsensus, matches.Count);
+
+        var remainder = matches.Where((_, index) => !model.Inliers[index]).ToArray();
+        var rival = MinimapRotation.Fit(remainder);
+        if (rival is not null && rival.Count * 4 >= model.Count * 3
+            && double.Hypot(rival.CenterX - half, rival.CenterY - half) <= searchPixels)
+            return new(LocalizationFailure.CompetingLocations, matches.Count, model.Count, rival.Count);
+
+        var x = priorX + (model.CenterX - half) / _queryPixelsPerUnit;
+        var y = priorY - (model.CenterY - half) / _queryPixelsPerUnit;
+        return InChart(x, y)
+            ? new MinimapFix(LocalizationFailure.None, matches.Count, model.Count, rival?.Count ?? 0, x, y)
+                { CameraHeadingDegrees = model.Heading }
+            : new(LocalizationFailure.NoConsensus, matches.Count, model.Count);
     }
 
     private bool InChart(double x, double y) => double.IsFinite(x) && double.IsFinite(y)
