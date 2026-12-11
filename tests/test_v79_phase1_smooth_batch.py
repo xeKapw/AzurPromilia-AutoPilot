@@ -17,8 +17,9 @@ from src.autopilot.brain import ALIGN, CRUISE, STOPPING, Command
 from src.autopilot.geometry import bearing, unit
 from src.interaction import mouse as mouse_mod
 from src.map.geometry import Point
-from src.map.patrol_recovery import RouteExecutionFailure
+from src.map.patrol_recovery import ESC_RECOVERY_KEY, PatrolDepartureError, PatrolLandingError, RouteExecutionFailure
 from src.map.wasd_navigation import Measurement, NavigationError, SmoothAltitudeInterrupted
+from src.tasks.esc_menu import EscMenuText, read_esc_menu_text, read_world_action_hotkeys
 from src.tasks.onetime.special_kibo_scan_task import SpecialKiboScanTask
 from tests import test_v78_deferred_smooth as _v78
 
@@ -312,6 +313,222 @@ class Phase1MouseAndWorldGuardTests(unittest.TestCase):
         click_up_mock.assert_not_called()
 
 
+class EscMenuTextTests(unittest.TestCase):
+    def test_exit_hotkey_labels_are_exact(self):
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        for labels, accepted in ((['Shift'], True), (['Q', 'E', 'R'], True), (['Shifted', 'R'], False),
+                                 (['Space'], True), (['Q', 'R'], False)):
+            with self.subTest(labels=labels):
+                ocr = Mock(return_value=[State(name=text, confidence=.99) for text in labels])
+                self.assertEqual(read_world_action_hotkeys(ocr, frame), accepted)
+
+    def test_home_button_labels_are_alternatives_for_one_bottom_slot(self):
+        top_row = '任务 编队 旅录 活动 游记 观测 活跃 奇波 角色'
+        for home, expected in (('家园', True), ('离开家园', True), ('家园 离开家园', True), ('', False)):
+            with self.subTest(home=home):
+                bottom_row = f'帮助 心得 家园中枢 {home} 背包 星临图志 星源之庭 成就'
+                ocr = Mock(side_effect=[[State(name=top_row, confidence=.99)],
+                                        [State(name=bottom_row, confidence=.99)]])
+                labels = read_esc_menu_text(ocr, np.zeros((1080, 1920, 3), dtype=np.uint8))
+                self.assertEqual(labels.complete, expected)
+                self.assertEqual(len(labels.bottom), 8 if expected else 7)
+                self.assertIn('家园中枢', labels.bottom)
+                if home:
+                    self.assertIn(home.split()[0], labels.bottom)
+
+    def test_separate_rows_recognize_joined_labels_and_ignore_noise(self):
+        def box(name, confidence=.99):
+            return State(name=name, confidence=confidence)
+
+        ocr = Mock(side_effect=[
+            [box('任务 · 编队旅录'), box('任务'), box('活动', .20), box('观测报告'), box('帮助')],
+            [box('◆ 家园中枢 ◆'), box('·星临图志'), box('活动')],
+        ])
+        labels = read_esc_menu_text(ocr, np.zeros((1080, 1920, 3), dtype=np.uint8))
+        self.assertEqual(labels.top, ('任务', '编队', '旅录'))
+        self.assertEqual(labels.bottom, ('家园中枢', '星临图志'))
+        self.assertTrue(labels.visible)
+        self.assertFalse(labels.complete)
+        self.assertLess(ocr.call_args_list[0].args[0].shape[1], ocr.call_args_list[1].args[0].shape[1])
+
+
+class PatrolEscProbeTests(unittest.TestCase):
+    def setUp(self):
+        self.task = task = SpecialKiboScanTask(metadata_only=True)
+        task._first_report = {}
+        task._patrol_active_route_id = '206'
+        task._patrol_resolution_checked = True
+        task._patrol_resolution_failure = None
+        task._patrol_interrupted = False
+        task._patrol_deadline = 1000
+        task._patrol_budget = Mock()
+        task.get_game_hwnd = Mock(return_value=42)
+        task._flight = State(interruption_reason=None, release_all=Mock(return_value=True),
+                             hold=Mock(return_value=True))
+        task.log_info = Mock()
+        task.timestamp_for_frame = lambda frame: frame[0]
+        task._patrol_has_world_action_hud = Mock(side_effect=lambda frame: frame[1] is False)
+        task._patrol_detect_map_screen = Mock(return_value=None)
+        self.menu_text = EscMenuText(
+            ('任务', '编队', '旅录', '活动', '游记', '观测', '活跃', '奇波', '角色'),
+            ('帮助', '心得', '家园中枢', '离开家园', '背包', '星临图志', '星源之庭', '成就'),
+        )
+        self.now = 100.
+        task.sleep = Mock(side_effect=self.advance_clock)
+        self.identity = Mock(return_value=(42, 8, 1.0))
+        self.enterContext(patch('src.tasks.recorded_follow.identify_game_window', self.identity))
+        module = 'src.tasks.onetime.special_kibo_scan_task'
+        self.read_menu = self.enterContext(patch(f'{module}.read_esc_menu_text',
+            side_effect=lambda ocr, frame: self.menu_text if frame[1] is True else EscMenuText()))
+        self.enterContext(patch(f'{module}.game_input_allowed', return_value=True))
+        self.enterContext(patch(f'{module}.time', State(perf_counter=lambda: self.now)))
+
+    def advance_clock(self, seconds=.125):
+        self.now += seconds
+        return self.now
+
+    def test_already_in_menu_only_presses_esc_to_exit(self):
+        self.task.loop = lambda **_: ((self.advance_clock(), self.task._flight.hold.call_count == 0) for _ in range(2))
+        probe = self.task._patrol_probe_esc('route failure')
+        self.assertEqual((probe['status'], probe['attempts']), ('confirmed', 0))
+        self.assertTrue(probe['exit_confirmed'])
+        self.assertEqual(probe['menu_labels']['top'], list(self.menu_text.top))
+        self.task._flight.hold.assert_called_once()
+
+    def test_waits_for_fresh_menu_frame_then_presses_esc_once_to_exit(self):
+        def frames(**_):
+            yield 1, True
+            yield self.advance_clock(), self.task._flight.hold.call_count == 3
+            yield self.advance_clock(), self.task._flight.hold.call_count == 3
+
+        self.task.loop = frames
+        probe = self.task._patrol_probe_esc('route failure')
+        self.assertEqual((probe['status'], probe['attempts']), ('confirmed', 3))
+        self.assertTrue(probe['exit_confirmed'])
+        self.assertEqual(self.task._flight.hold.call_count, 4)
+        self.assertTrue(all(call.args == ('esc', .05) for call in self.task._flight.hold.call_args_list))
+
+    def test_esc_waits_three_seconds_and_starts_capture_after_one_and_a_half_seconds(self):
+        presses = []
+        releases = []
+        capture_starts = []
+
+        def hold(key, duration, *, screen_guard):
+            presses.append(self.now)
+            releases.append(self.advance_clock(duration))
+            return True
+
+        def frames(**_):
+            capture_starts.append(self.now)
+            for _ in range(2):
+                yield self.advance_clock(), len(releases) == 1
+
+        self.task._flight.hold.side_effect = hold
+        self.task.loop = frames
+        probe = self.task._patrol_probe_esc('route failure')
+        self.assertEqual((probe['status'], probe['attempts']), ('confirmed', 1))
+        self.assertEqual(len(capture_starts), 3)
+        self.assertAlmostEqual(capture_starts[1] - releases[0], 1.5)
+        self.assertAlmostEqual(capture_starts[2] - releases[1], 1.5)
+        self.assertAlmostEqual(presses[1] - releases[0], 3.0)
+        self.assertAlmostEqual(self.now - releases[1], 3.0)
+
+    def test_tight_world_hotkey_crop_confirms_exit_when_action_hud_ocr_misses(self):
+        self.task._patrol_has_world_action_hud.return_value = False
+        self.task._patrol_has_world_action_hud.side_effect = None
+        hotkeys = self.enterContext(patch(
+            'src.tasks.onetime.special_kibo_scan_task.read_world_action_hotkeys', return_value=True))
+        self.task.loop = lambda **_: ((self.advance_clock(), self.task._flight.hold.call_count == 0) for _ in range(2))
+        probe = self.task._patrol_probe_esc('route failure')
+        self.assertEqual(probe['status'], 'confirmed')
+        self.assertEqual(probe['exit_evidence'], 'world_hud')
+        self.assertEqual(hotkeys.call_count, 2)
+
+    def test_menu_still_open_after_exit_blocks_retry(self):
+        self.task.loop = lambda **_: iter([(self.advance_clock(), True)])
+        probe = self.task._patrol_probe_esc('route failure')
+        self.assertEqual((probe['status'], probe['attempts']), ('blocked', 0))
+        self.assertTrue(probe['menu_detected'])
+        self.assertFalse(probe['exit_confirmed'])
+        self.task._flight.hold.assert_called_once()
+
+    def test_blank_or_duplicate_frame_does_not_confirm_exit(self):
+        for screen in ('loading', False):
+            with self.subTest(screen=screen):
+                self.task._flight.hold.reset_mock()
+
+                def frames(**_):
+                    if self.task._flight.hold.call_count == 0:
+                        yield self.advance_clock(), True
+                    else:
+                        stamp = self.advance_clock()
+                        yield stamp, screen
+                        yield stamp, screen
+
+                self.task.loop = frames
+                probe = self.task._patrol_probe_esc('route failure')
+                self.assertEqual(probe['status'], 'blocked')
+                self.assertFalse(probe['exit_confirmed'])
+                self.task._flight.hold.assert_called_once()
+
+    def test_missing_one_label_or_combining_labels_across_frames_does_not_confirm_the_menu(self):
+        missing_top = EscMenuText(self.menu_text.top[:-1], self.menu_text.bottom)
+        missing_bottom = EscMenuText(self.menu_text.top, self.menu_text.bottom[:-1])
+        self.read_menu.side_effect = lambda ocr, frame: frame[1]
+        self.task.loop = lambda **_: iter([(self.advance_clock(), missing_top), (self.advance_clock(), missing_bottom)])
+        probe = self.task._patrol_probe_esc('route failure')
+        self.assertEqual((probe['status'], probe['attempts']), ('unconfirmed', 10))
+        self.assertNotIn('menu_labels', probe)
+
+    def test_partial_menu_text_blocks_exit_even_if_world_hud_matches(self):
+        self.read_menu.side_effect = lambda ocr, frame: (
+            self.menu_text if frame[1] is True else EscMenuText(bottom=('帮助', '星临图志')))
+        self.task.loop = lambda **_: ((self.advance_clock(), self.task._flight.hold.call_count == 0) for _ in range(2))
+        probe = self.task._patrol_probe_esc('route failure')
+        self.assertEqual(probe['status'], 'blocked')
+        self.assertFalse(probe['exit_confirmed'])
+        self.task._patrol_has_world_action_hud.assert_not_called()
+
+    def test_ten_no_frame_attempts_leave_an_unconfirmed_result(self):
+        self.task.loop = lambda **_: iter([None])
+        probe = self.task._patrol_probe_esc('route failure')
+        self.assertEqual((probe['status'], probe['attempts']), ('unconfirmed', 10))
+        self.assertEqual(self.task._flight.hold.call_count, 10)
+
+    def test_missing_window_or_unconfirmed_release_blocks_esc(self):
+        self.identity.return_value = None
+        self.assertEqual(self.task._patrol_probe_esc('route failure')['status'], 'blocked')
+        self.task._flight.release_all.assert_not_called()
+        self.identity.return_value = (42, 8, 1.0)
+        self.task._flight.release_all.return_value = False
+        self.assertEqual(self.task._patrol_probe_esc('route failure')['status'], 'blocked')
+        self.task._flight.hold.assert_not_called()
+
+    def test_window_change_during_probe_stops_further_presses(self):
+        self.task.loop = lambda **_: iter([None])
+
+        def hold(*args, **kwargs):
+            self.task.get_game_hwnd.return_value = 64
+            return True
+
+        self.task._flight.hold.side_effect = hold
+        probe = self.task._patrol_probe_esc('route failure')
+        self.assertEqual((probe['status'], probe['attempts']), ('blocked', 1))
+        self.task._flight.hold.assert_called_once()
+
+    def test_task_cancelled_during_probe_stops_further_presses(self):
+        self.task.loop = lambda **_: iter([None])
+
+        def hold(*args, **kwargs):
+            self.task.exit_event.set()
+            return True
+
+        self.task._flight.hold.side_effect = hold
+        probe = self.task._patrol_probe_esc('route failure')
+        self.assertEqual((probe['status'], probe['attempts']), ('blocked', 1))
+        self.task._flight.hold.assert_called_once()
+
+
 class Phase1RealProductionBatchLoopTests(unittest.TestCase):
     def _make_route(self, route_id, name, *, input_track=None):
         r = State(
@@ -329,6 +546,7 @@ class Phase1RealProductionBatchLoopTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         task = SpecialKiboScanTask(metadata_only=True)
         task.data_root = Path(tmp.name)
+        task.enabled = True
         task.config = {'地图': 'alpha', '运行模式': '全地图巡航', '巡航控制方式': '固定镜头 WASD'}
         task._ui_readonly = True
         task._flight = State(_held_keys=set(), interruption_reason=None, last_pulse=None,
@@ -395,6 +613,125 @@ class Phase1RealProductionBatchLoopTests(unittest.TestCase):
             task._run_short_patrol(full_map=True)
         return tp_mock, replay_run
 
+    def test_disabled_or_missing_esc_setting_preserves_original_teleport_errors(self):
+        for enabled in (False, None):
+            for error_type in (PatrolDepartureError, PatrolLandingError):
+                with self.subTest(enabled=enabled, error_type=error_type):
+                    task = self._build_batch_task([self._make_route('206', 'r206'), self._make_route('207', 'r207')])
+                    if enabled is not None:
+                        task.config[ESC_RECOVERY_KEY] = enabled
+                    task._patrol_probe_esc = Mock(return_value={'status': 'confirmed'})
+
+                    def teleport(*args):
+                        raise task._patrol_tp_error(error_type, '原传送报错')
+
+                    with self.assertRaises(NavigationError) as failure:
+                        self._run_batch(task, tp_side_effect=teleport, follow_side_effect=[])
+                    self.assertIs(type(failure.exception), NavigationError)
+                    self.assertEqual(str(failure.exception), '原传送报错')
+                    self.assertEqual(task._first_report['status'], 'NavigationError: 原传送报错')
+                    task._patrol_teleport.assert_called_once()
+                    task._patrol_follow_route.assert_not_called()
+                    task._patrol_probe_esc.assert_not_called()
+                    self.assertNotIn('esc_probes', task._first_report)
+                    self.assertFalse(task._first_report['skipped_routes'])
+
+    def test_esc_probe_retries_departure_once_before_skipping_the_route(self):
+        for probe_status in ('confirmed', 'unconfirmed', 'blocked'):
+            with self.subTest(probe=probe_status):
+                routes = [self._make_route('206', 'r206'), self._make_route('207', 'r207')]
+                task = self._build_batch_task(routes)
+                task.config[ESC_RECOVERY_KEY] = True
+                task._patrol_probe_esc = Mock(return_value={'status': probe_status})
+                trip = State(position=Point(0.0, 0.0), source='minimap', verified=True, frame_id='f1')
+                departure_error = PatrolDepartureError('TP panel not found')
+                follow = [{'status': 'complete', 'pulses': 0, 'waypoints': 2, 'passed': []}]
+
+                if probe_status != 'confirmed':
+                    with self.assertRaises(PatrolDepartureError) as failure:
+                        self._run_batch(task, tp_side_effect=[departure_error], follow_side_effect=[])
+                    self.assertIs(failure.exception, departure_error)
+                    task._patrol_teleport.assert_called_once()
+                    task._patrol_probe_esc.assert_called_once()
+                    self.assertFalse(task._first_report['skipped_routes'])
+                    continue
+
+                self._run_batch(task, tp_side_effect=[departure_error, departure_error, (trip, 1.)],
+                                follow_side_effect=follow)
+                self.assertEqual(task._patrol_probe_esc.call_count, 2)
+                self.assertEqual([call.args[0]['name'] for call in task._patrol_teleport.call_args_list],
+                                 ['tp-206', 'tp-206', 'tp-207'])
+                report = task._first_report
+                self.assertEqual([row['route_id'] for row in report['skipped_routes']], ['206'])
+                self.assertNotIn('priority', report['routes_failed'][0])
+                self.assertEqual([row['route_id'] for row in report['routes_completed']], ['207'])
+
+    def test_successful_departure_retry_finishes_the_current_route(self):
+        routes = [self._make_route('206', 'r206'), self._make_route('207', 'r207')]
+        task = self._build_batch_task(routes)
+        task.config[ESC_RECOVERY_KEY] = True
+        task._patrol_probe_esc = Mock(return_value={'status': 'confirmed'})
+        trip = State(position=Point(0.0, 0.0), source='minimap', verified=True, frame_id='f1')
+        follow = dict(status='complete', pulses=0, waypoints=2, passed=[])
+
+        self._run_batch(task, tp_side_effect=[PatrolDepartureError('TP panel not found'), (trip, 1.), (trip, 1.)],
+                        follow_side_effect=[follow, follow])
+        self.assertEqual([row['route_id'] for row in task._first_report['routes_completed']], ['206', '207'])
+        self.assertFalse(task._first_report.get('skipped_routes'))
+        task._patrol_probe_esc.assert_called_once()
+
+    def test_stop_policy_keeps_original_teleport_failure_without_esc_probe(self):
+        for failure in (PatrolDepartureError('找不到传送面板'), PatrolLandingError('未取得实测落点')):
+            with self.subTest(failure=failure):
+                task = self._build_batch_task([self._make_route('206', 'r206'), self._make_route('207', 'r207')])
+                task.config[ESC_RECOVERY_KEY] = True
+                task.config['航线失败处理'] = 'rejoin'
+                task._patrol_probe_esc = Mock(return_value={'status': 'confirmed'})
+
+                with self.assertRaises(type(failure)) as result:
+                    self._run_batch(task, tp_side_effect=[failure], follow_side_effect=[])
+                self.assertIs(result.exception, failure)
+                task._patrol_teleport.assert_called_once()
+                task._patrol_probe_esc.assert_not_called()
+                self.assertFalse(task._first_report['skipped_routes'])
+
+    def test_unconfirmed_landing_skips_current_route_and_requires_fresh_landing_for_next(self):
+        routes = [self._make_route('206', 'r206'), self._make_route('207', 'r207')]
+        task = self._build_batch_task(routes)
+        task.config[ESC_RECOVERY_KEY] = True
+        task._patrol_probe_esc = Mock(return_value={'status': 'confirmed'})
+
+        def teleport(tp, origin, error):
+            if tp['name'] == 'tp-206':
+                raise PatrolLandingError('传送后未取得实测落点')
+            self.assertIsNone(origin)
+            self.assertTrue(task._patrol_smooth_recovery_strict_tp)
+            task._first_report['teleport'] = dict(target=tp, status='arrival marker verified',
+                arrival_visual_verified=True, arrival_source='minimap', landing_frame_id='f1')
+            return State(position=Point(0.0, 0.0), source='minimap', verified=True, frame_id='f1'), 1.
+
+        self._run_batch(task, tp_side_effect=teleport,
+                        follow_side_effect=[dict(status='complete', pulses=0, waypoints=2, passed=[])])
+        self.assertEqual([call.args[0]['name'] for call in task._patrol_teleport.call_args_list],
+                         ['tp-206', 'tp-207'])
+        self.assertEqual([row['route_id'] for row in task._first_report['skipped_routes']], ['206'])
+        self.assertEqual([row['route_id'] for row in task._first_report['routes_completed']], ['207'])
+        task._patrol_probe_esc.assert_called_once()
+
+    def test_input_error_preserves_original_cleanup_without_esc_probe(self):
+        routes = [self._make_route('206', 'r206'), self._make_route('207', 'r207')]
+        task = self._build_batch_task(routes)
+        task.config[ESC_RECOVERY_KEY] = True
+        task._patrol_preflight_resolution.side_effect = lambda: setattr(task, '_patrol_resolution_checked', True)
+        task._patrol_probe_esc = Mock(return_value={'status': 'confirmed'})
+
+        error = NavigationError('后台输入释放未确认')
+        with self.assertRaises(NavigationError):
+            self._run_batch(task, tp_side_effect=[error], follow_side_effect=[])
+        task._patrol_teleport.assert_called_once()
+        task._patrol_probe_esc.assert_not_called()
+        task._first_failure_close_map.assert_called_once()
+
     def test_real_batch_loop_live_shadow_runner_blocks_next_tp(self):
         routes = [self._make_route('206', 'r206'), self._make_route('207', 'r207')]
         task = self._build_batch_task(routes)
@@ -416,9 +753,11 @@ class Phase1RealProductionBatchLoopTests(unittest.TestCase):
             self._run_batch(task, tp_side_effect=_tp, follow_side_effect=_follow, world_confirmed=True)
         self.assertEqual(tp_calls, ['tp-206'])
 
-    def test_real_batch_loop_unobserved_tp_fresh_fix_blocks_next_recorded_replay(self):
+    def test_real_batch_loop_unobserved_tp_fresh_fix_skips_recorded_route(self):
         routes = [self._make_route('206', 'r206'), self._make_route('207', 'r207', input_track=object())]
         task = self._build_batch_task(routes)
+        task.config[ESC_RECOVERY_KEY] = True
+        task._patrol_probe_esc = Mock(return_value={'status': 'confirmed'})
         tp_calls = []
         replay_mock = Mock(return_value={'passed': []})
 
@@ -437,10 +776,10 @@ class Phase1RealProductionBatchLoopTests(unittest.TestCase):
         def _follow(*_, **__):
             raise SmoothAltitudeInterrupted('stuck', reason='vertical_stuck', dispatched=True, release_confirmed=True)
 
-        with self.assertRaises(SmoothAltitudeInterrupted) as ctx:
-            self._run_batch(task, tp_side_effect=_tp, follow_side_effect=_follow,
-                            world_confirmed=True, replay_mock=replay_mock)
-        self.assertEqual(ctx.exception.reason, 'tp_unverified_after_smooth_interrupt')
+        self._run_batch(task, tp_side_effect=_tp, follow_side_effect=_follow,
+                        world_confirmed=True, replay_mock=replay_mock)
+        self.assertEqual(task._first_report['skipped_routes'][-1]['route_id'], '207')
+        task._patrol_probe_esc.assert_called_once()
         self.assertEqual(tp_calls, ['tp-206', 'tp-207'])
         replay_mock.assert_not_called()
 
@@ -497,11 +836,12 @@ class Phase1RealProductionBatchLoopTests(unittest.TestCase):
             self._run_batch(task, tp_side_effect=_tp, follow_side_effect=_follow, world_confirmed=True)
         self.assertEqual(tp_calls, ['tp-206'])
 
-    def test_real_batch_loop_production_tp_wait_without_loading_blocks_next_recorded_replay(self):
+    def test_real_batch_loop_verified_landing_without_loading_allows_next_recorded_replay(self):
         routes = [self._make_route('206', 'r206'), self._make_route('207', 'r207', input_track=object())]
         task = self._build_batch_task(routes)
+        task.config[ESC_RECOVERY_KEY] = True
         tp_calls = []
-        replay_mock = Mock(return_value={'passed': []})
+        replay_mock = Mock(return_value=dict(status='complete', pulses=0, waypoints=2, passed=[]))
 
         def _tp(tp, *_):
             tp_calls.append(tp['name'])
@@ -512,8 +852,7 @@ class Phase1RealProductionBatchLoopTests(unittest.TestCase):
                     'arrival_wait': {'loading_seen': True},
                 }
                 return State(position=Point(0.0, 0.0), source='minimap', verified=True, frame_id='f1'), 1.0
-            # Route 207: run REAL production _patrol_wait_tp_arrival where fake click only closed panel:
-            # HUD stays high on every frame (no loading screen), waits >= 6s, then writes full arrival metadata!
+            # No loading frames are captured, but the subsequent landing measurement succeeds.
             task._first_report['teleport'] = {'target': tp, 'status': 'selecting'}
             now_clock = [100.0]
             def _frames(time_out=45):
@@ -525,7 +864,6 @@ class Phase1RealProductionBatchLoopTests(unittest.TestCase):
             task._world_hud_score = lambda frame: 0.99  # High HUD every frame -> left_old_view stays False
             with patch('src.tasks.onetime.special_kibo_scan_task.time.perf_counter', side_effect=lambda: now_clock[0]):
                 task._patrol_wait_tp_arrival(cached=None)
-            # Even after production arrival step writes complete verified landing fields:
             task._first_report['teleport'].update(
                 status='arrival marker verified',
                 arrival_visual_verified=True,
@@ -537,13 +875,11 @@ class Phase1RealProductionBatchLoopTests(unittest.TestCase):
         def _follow(*_, **__):
             raise SmoothAltitudeInterrupted('stuck', reason='vertical_stuck', dispatched=True, release_confirmed=True)
 
-        with self.assertRaises(SmoothAltitudeInterrupted) as ctx:
-            self._run_batch(task, tp_side_effect=_tp, follow_side_effect=_follow,
-                            world_confirmed=True, replay_mock=replay_mock)
-        self.assertEqual(ctx.exception.reason, 'tp_unverified_after_smooth_interrupt')
+        self._run_batch(task, tp_side_effect=_tp, follow_side_effect=_follow,
+                        world_confirmed=True, replay_mock=replay_mock)
         self.assertFalse(task._first_report['teleport']['arrival_wait']['loading_seen'])
         self.assertEqual(tp_calls, ['tp-206', 'tp-207'])
-        replay_mock.assert_not_called()
+        replay_mock.assert_called_once()
 
     def test_real_batch_loop_navigation_error_with_dispatched_unknown_action_never_retries(self):
         routes = [self._make_route('206', 'r206'), self._make_route('207', 'r207')]
@@ -577,6 +913,8 @@ class Phase1RealProductionBatchLoopTests(unittest.TestCase):
         # 1) Even TWO consecutive normal world frames with missed HUD at the same position must NOT pass as TP!
         routes = [self._make_route('206', 'r206'), self._make_route('207', 'r207', input_track=object())]
         task = self._build_batch_task(routes)
+        task.config[ESC_RECOVERY_KEY] = True
+        task._patrol_probe_esc = Mock(return_value={'status': 'confirmed'})
         replay_mock = Mock(return_value={'passed': []})
         # Textured bright world frame (mean ~120, std ~50) — NOT a dark/uniform loading screen
         textured_world = np.tile(np.array([40, 120, 200], dtype=np.uint8), (64, 64, 1))
@@ -602,24 +940,22 @@ class Phase1RealProductionBatchLoopTests(unittest.TestCase):
             task._world_hud_score = lambda frame: next(scores)
             with patch('src.tasks.onetime.special_kibo_scan_task.time.perf_counter', side_effect=lambda: now_clock[0]):
                 task._patrol_wait_tp_arrival(cached=None)
-            task._first_report['teleport'].update(
-                status='arrival marker verified', arrival_visual_verified=True,
-                arrival_source='bigmap_player_marker', landing_frame_id='f2',
-            )
+            # The HUD wait ended, but the previous pose has no verified landing metadata.
             return State(position=Point(0.0, 0.0), source='bigmap_player_marker', verified=True, frame_id='f2'), 1.0
 
         def _follow(*_, **__):
             raise SmoothAltitudeInterrupted('stuck', reason='vertical_stuck', dispatched=True, release_confirmed=True)
 
-        with self.assertRaises(SmoothAltitudeInterrupted) as ctx:
-            self._run_batch(task, tp_side_effect=_tp_two_hud_misses_same_pos, follow_side_effect=_follow,
-                            world_confirmed=True, replay_mock=replay_mock)
-        self.assertEqual(ctx.exception.reason, 'tp_unverified_after_smooth_interrupt')
+        self._run_batch(task, tp_side_effect=_tp_two_hud_misses_same_pos, follow_side_effect=_follow,
+                        world_confirmed=True, replay_mock=replay_mock)
+        self.assertEqual(task._first_report['skipped_routes'][-1]['route_id'], '207')
+        task._patrol_probe_esc.assert_called_once()
         self.assertFalse(task._first_report['teleport']['arrival_wait']['loading_visual_seen'])
         replay_mock.assert_not_called()
 
         # 2) Positive case: real position change + verified landing -> recovers and runs replay!
         task2 = self._build_batch_task(routes)
+        task2.config[ESC_RECOVERY_KEY] = True
         replay_ok = Mock(return_value={'status': 'complete', 'pulses': 0, 'waypoints': 2, 'passed': []})
         def _tp_real_loading(tp, *_):
             if tp['name'] == 'tp-206':

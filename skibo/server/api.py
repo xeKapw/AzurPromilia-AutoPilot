@@ -27,7 +27,7 @@ from src.autopilot import (BACKGROUND_CONFIG_KEY, HUD_CONFIG_KEY, LEGACY_SCHEME_
                            SCHEME_CONFIG_KEY, SCHEME_AA, SCHEME_DEFAULT, SCHEME_LEGACY, SCHEME_RESERVED,
                            SCHEME_LABELS, config_label)
 from src import experiment_registry
-from src.map.patrol_recovery import POLICY_KEY, Policy, policy_for
+from src.map.patrol_recovery import ESC_RECOVERY_KEY, POLICY_KEY, Policy, policy_for
 from src.perception.selection import (MODE_KEY as PERCEPTION_MODE_KEY, MODEL_KEY as PERCEPTION_MODEL_KEY,
                                       EXISTING as PERCEPTION_EXISTING, MODES as PERCEPTION_MODES,
                                       POLICY as PERCEPTION_POLICY, selection as perception_selection)
@@ -849,6 +849,10 @@ class Api:
             return projection(applies, 'SpecialKiboScanTask / EngineRuntime', '推荐导航 · 已保存航线',
                               '仅停稳、释放输入并确认收尾的航线失败允许重试或延后。')
 
+        if key == ESC_RECOVERY_KEY:
+            return projection(True, 'SpecialKiboScanTask', '已保存航线 · 允许跳线的失败策略',
+                              '仅在指定的传送故障中探测 Esc 菜单。')
+
         # 这些旧键没有生产执行消费者；不能因 schema 可保存就称为生效。
         dormant = {
             '输出坐标清单', '输出标注图', '画调试框',
@@ -1078,7 +1082,7 @@ class Api:
                 elif key == '截图后端':
                     if not isinstance(value, str) or value not in ('auto', 'wgc', 'bitblt', 'gdi'):
                         raise ValueError('截图后端必须为 auto、wgc、bitblt 或 gdi')
-                elif key in (LEGACY_SCHEME_CONFIG_KEY, HUD_CONFIG_KEY, BACKGROUND_CONFIG_KEY):
+                elif key in (LEGACY_SCHEME_CONFIG_KEY, HUD_CONFIG_KEY, BACKGROUND_CONFIG_KEY, ESC_RECOVERY_KEY):
                     if type(value) is not bool:
                         raise ValueError(f'{config_label(key)}必须是布尔值')
                 elif key == SCHEME_CONFIG_KEY:
@@ -1271,7 +1275,7 @@ class Api:
         if key in experiment_registry.KEYS or key in (
                    '地图', MINIMAP_MASK_CONFIG_KEY, LEGACY_SCHEME_CONFIG_KEY, HUD_CONFIG_KEY,
                    BACKGROUND_CONFIG_KEY, SCHEME_CONFIG_KEY, MAP_EXPLORATION_CONFIG_KEY,
-                   PERCEPTION_MODE_KEY, PERCEPTION_MODEL_KEY, '截图后端'):
+                   PERCEPTION_MODE_KEY, PERCEPTION_MODEL_KEY, '截图后端', ESC_RECOVERY_KEY):
             result = self.config_set(key, task.default_config.get(key))
             if result.get('ok'):
                 result['schema'] = self.config_schema()

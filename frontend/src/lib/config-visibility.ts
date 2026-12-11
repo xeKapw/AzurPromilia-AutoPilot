@@ -1,5 +1,7 @@
 import type { ConfigItem, ConfigSchema } from './types'
 
+export const ESC_RECOVERY_CONFIG_KEY = '报错时校验 Esc 菜单'
+
 // 只过滤设置页的展示；后端 schema、默认值与已有配置继续保留兼容。
 const hiddenConfigKeys = new Set([
   '冲刺加速', '冲刺时长(秒)', '冲刺冷却(秒)',
@@ -168,9 +170,16 @@ export const settingsGroups: readonly {
       },
     ],
   },
+  {
+    key: 'error-control',
+    title: '报错控制',
+    desc: '设置部分传送故障的恢复校验。',
+    subgroups: [{ title: '传送故障恢复', keys: [ESC_RECOVERY_CONFIG_KEY] }],
+  },
 ]
 
 const advancedConfigKeys = new Set([
+  ESC_RECOVERY_CONFIG_KEY,
   '飞行速度(单位)',
   '地面速度(单位)',
   '刹车点按时长(秒)',
@@ -249,6 +258,11 @@ const productCopy: Record<string, [string, string]> = {
   '按键_奇波技能': ['奇波技能', '奇波技能按键（默认 Q）。'],
   '按键_冲刺': ['冲刺', '陆行与飞行冲刺按键（默认 Shift）。'],
   '_全图巡航时长上限(秒)': ['巡航时长上限（秒）', '达到上限后结束本轮巡航。'],
+  [ESC_RECOVERY_CONFIG_KEY]: [
+    '传送故障恢复（Esc 校验）',
+    '默认关闭，按原流程处理报错。开启后，适用于允许跳线的已保存航线。' +
+      'Esc 校验通过后，点击传送前失败会先重试本线一次。点击传送后落点无法确认则跳过本线，并实测下一条的落点。',
+  ],
   '航线失败处理': ['航线失败处理', '航线遇卡住、定位失锁或看门狗中断时的自动恢复策略组合（默认：先原地接回续飞，再失败则跳过本线继续下一条）。'],
   '看门狗自恢复次数': ['看门狗自恢复次数', '单条航线内允许看门狗心跳超时后自动重建飞控并继续的次数上限（0~10，默认 4；超出后转交「航线失败处理」）。'],
   '失败截图调试': ['保留失败截图', '发生失败时保留截图，便于核查。'],

@@ -7,6 +7,7 @@ import { Segmented } from '@/components/ui/segmented'
 import { Select } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
+import { ESC_RECOVERY_CONFIG_KEY } from '@/lib/config-visibility'
 import { captureGameKey, captureHotkey, formatGameKeyLabel } from '@/lib/hotkey'
 import { useConfigReset, useConfigSet } from '@/lib/queries'
 import type { ConfigItem } from '@/lib/types'
@@ -70,6 +71,20 @@ function ControlValue({
       )
     }
     case 'bool':
+      if (item.key === ESC_RECOVERY_CONFIG_KEY) {
+        return (
+          <Segmented
+            aria-label={item.label}
+            className={className}
+            value={item.value === true ? 'on' : 'off'}
+            onValueChange={(value) => save(value === 'on')}
+            options={[
+              { value: 'off', label: '关闭' },
+              { value: 'on', label: '开启' },
+            ]}
+          />
+        )
+      }
       return <Switch aria-label={item.label} checked={Boolean(item.value)} onCheckedChange={save} />
     case 'int':
     case 'float':
