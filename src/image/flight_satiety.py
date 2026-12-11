@@ -50,6 +50,12 @@ _HUE_RED_B = (170, 180)
 
 MIN_SATURATION = 75
 MIN_VALUE = 80
+#: 黄色（饥饿 80%）HSV 回退判定的最低明度，过滤地面/树干等暗土黄误报（实机 #FFEBA7 为 V=255）。
+MIN_YELLOW_FALLBACK_VALUE = 170
+#: 进度条左侧多像素采样条带的最低一致比例（防单像素粒子/光斑误报）。
+STRIP_CONSENSUS_RATIO = 0.60
+#: 进度条 1080p 参考基准分辨率。
+_REF_W, _REF_H = 1920.0, 1080.0
 
 
 @dataclass(frozen=True)
@@ -74,60 +80,108 @@ def _hsv(px):
     return int(h), int(s), int(v)
 
 
-def classify_satiety(frame, *, airborne: bool, sample_x: int = SAMPLE_X,
-                     sample_y: int = SAMPLE_Y) -> SatietyState:
-    """按最左侧采样点判定饱食度档位。
+def _scale_xy(frame, x: int, y: int) -> tuple[int, int]:
+    """把 1080p 客户端坐标按帧尺寸等比缩放（支持 2K/4K 等分辨率）。"""
+    h, w = frame.shape[:2]
+    if w == int(_REF_W) and h == int(_REF_H):
+        return x, y
+    return int(round(x * (w / _REF_W))), int(round(y * (h / _REF_H)))
+
+
+def _classify_pixel(rgb: tuple[int, int, int], h: int, s: int, v: int) -> str:
+    """判定单个像素的颜色档位。"""
+    if all(abs(rgb[i] - GREEN_RGB[i]) <= RGB_TOLERANCE for i in range(3)):
+        return "green"
+    if all(abs(rgb[i] - YELLOW_RGB[i]) <= RGB_TOLERANCE for i in range(3)):
+        return "yellow"
+    if s < MIN_SATURATION or v < MIN_VALUE:
+        return "unknown"
+    if _HUE_GREEN[0] <= h <= _HUE_GREEN[1]:
+        return "green"
+    if _HUE_YELLOW[0] <= h <= _HUE_YELLOW[1] and v >= MIN_YELLOW_FALLBACK_VALUE:
+        return "yellow"
+    if _HUE_RED_A[0] <= h <= _HUE_RED_A[1] or _HUE_RED_B[0] <= h <= _HUE_RED_B[1]:
+        return "red"
+    return "unknown"
+
+
+def classify_satiety(frame, *, airborne: bool, sample_x: int | None = None,
+                     sample_y: int | None = None) -> SatietyState:
+    """按进度条左侧多像素条带共识判定饱食度档位（自适应分辨率，防单像素误报）。
 
     ``airborne`` 是**硬前置**：饱食度条只在飞行 HUD 出现。地面/大地图画面里
     该坐标是游戏场景（实测 ground_origin 帧会读出 RGB(165,122,79) 这类
     土黄色，若不加前置会被误判成 yellow）。调用方须先用
     ``detect_flight_pixels(...).status == 'airborne'`` 确认。
-
-    只做颜色档位判定：绿 / 黄 / 红。黄红阈值未标定时，遇到非绿非黄非红
-    返回 ``unknown`` 并写明原因——不猜。
     """
     if frame is None or getattr(frame, "ndim", 0) != 3 or frame.shape[2] != 3:
         return SatietyState("unknown", None, 0, None, "invalid frame")
     if not airborne:
         return SatietyState("unknown", None, 0, None,
                             "not airborne; satiety bar is not on screen")
-    if not (0 <= sample_y < frame.shape[0] and 0 <= sample_x < frame.shape[1]):
+
+    fh, fw = frame.shape[:2]
+    if sample_x is None or sample_y is None:
+        cx, cy = _scale_xy(frame, SAMPLE_X, SAMPLE_Y)
+        sx_scale = fw / _REF_W
+        sy_scale = fh / _REF_H
+        x0_s = max(0, cx - max(1, int(round(2 * sx_scale))))
+        x1_s = min(fw - 1, cx + max(4, int(round(12 * sx_scale))))
+        y0_s = max(0, cy - max(1, int(round(1 * sy_scale))))
+        y1_s = min(fh - 1, cy + max(1, int(round(1 * sy_scale))))
+    else:
+        cx, cy = int(sample_x), int(sample_y)
+        if not (0 <= cy < fh and 0 <= cx < fw):
+            return SatietyState("unknown", None, 0, None, "sample outside frame")
+        x0_s = max(0, cx - 1)
+        x1_s = min(fw - 1, cx + 1)
+        y0_s = max(0, cy - 1)
+        y1_s = min(fh - 1, cy + 1)
+
+    if not (0 <= cy < fh and 0 <= cx < fw):
         return SatietyState("unknown", None, 0, None, "sample outside frame")
 
-    px = frame[sample_y, sample_x]
+    import cv2
+    patch = frame[y0_s:y1_s + 1, x0_s:x1_s + 1]
+    hsv_patch = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+    counts = {"green": 0, "yellow": 0, "red": 0, "unknown": 0}
+    total = int(patch.shape[0] * patch.shape[1])
+    for py in range(patch.shape[0]):
+        for px_i in range(patch.shape[1]):
+            bgr = patch[py, px_i]
+            rgb_i = (int(bgr[2]), int(bgr[1]), int(bgr[0]))
+            h_i, s_i, v_i = int(hsv_patch[py, px_i, 0]), int(hsv_patch[py, px_i, 1]), int(hsv_patch[py, px_i, 2])
+            counts[_classify_pixel(rgb_i, h_i, s_i, v_i)] += 1
+
+    px = frame[cy, cx]
     rgb = (int(px[2]), int(px[1]), int(px[0]))
     h, s, v = _hsv(px)
-
     filled = green_length(frame)
-    # 优先精确匹配已标定的绿色 (#49D19F) 与黄色饥饿 (#FFEBA7) RGB，避免黄色低饱和度 (S=87) 被误拒
-    if all(abs(rgb[i] - GREEN_RGB[i]) <= RGB_TOLERANCE for i in range(3)):
-        return SatietyState("green", SPEED_RATIO["green"], filled, rgb,
-                            f"green bar RGB={rgb} H={h} S={s} V={v}")
-    if all(abs(rgb[i] - YELLOW_RGB[i]) <= RGB_TOLERANCE for i in range(3)):
-        return SatietyState("yellow", SPEED_RATIO["yellow"], filled, rgb,
-                            f"yellow bar RGB={rgb} H={h} S={s} V={v}")
-    if s < MIN_SATURATION or v < MIN_VALUE:
-        return SatietyState("unknown", None, filled, rgb,
-                            f"low saturation/value H={h} S={s} V={v}")
 
-    if _HUE_GREEN[0] <= h <= _HUE_GREEN[1]:
-        return SatietyState("green", SPEED_RATIO["green"], filled, rgb,
-                            f"green bar H={h} S={s} V={v}")
-    if _HUE_YELLOW[0] <= h <= _HUE_YELLOW[1]:
-        return SatietyState("yellow", SPEED_RATIO["yellow"], filled, rgb,
-                            f"yellow bar H={h} S={s} V={v}")
-    if _HUE_RED_A[0] <= h <= _HUE_RED_A[1] or _HUE_RED_B[0] <= h <= _HUE_RED_B[1]:
-        return SatietyState("red", SPEED_RATIO["red"], filled, rgb,
-                            f"red bar H={h} S={s} V={v}")
-    return SatietyState("unknown", None, filled, rgb,
-                        f"unrecognised hue H={h} S={s} V={v}")
+    for lvl in ("green", "yellow", "red"):
+        ratio = counts[lvl] / max(1, total)
+        if ratio >= STRIP_CONSENSUS_RATIO:
+            return SatietyState(
+                lvl, SPEED_RATIO[lvl], filled, rgb,
+                f"{lvl} bar consensus={counts[lvl]}/{total} RGB={rgb} H={h} S={s} V={v}",
+            )
+    return SatietyState(
+        "unknown", None, filled, rgb,
+        f"no bar consensus g={counts['green']} y={counts['yellow']} r={counts['red']}/{total} RGB={rgb} H={h} S={s} V={v}",
+    )
 
 
-def green_length(frame, *, x0: int = BAR_X0, x1: int = BAR_X1,
-                 y: int = SAMPLE_Y) -> int:
-    """从条带左端起连续绿色像素的数量（填充程度，诊断用）。"""
+def green_length(frame, *, x0: int | None = None, x1: int | None = None,
+                 y: int | None = None) -> int:
+    """从条带左端起连续绿色像素的数量（填充程度，诊断用，自适应分辨率）。"""
     if frame is None or getattr(frame, "ndim", 0) != 3:
         return 0
+    if x0 is None or x1 is None or y is None:
+        sx0, sy = _scale_xy(frame, BAR_X0, SAMPLE_Y)
+        sx1, _ = _scale_xy(frame, BAR_X1, SAMPLE_Y)
+        x0 = sx0 if x0 is None else x0
+        x1 = sx1 if x1 is None else x1
+        y = sy if y is None else y
     if not (0 <= y < frame.shape[0]):
         return 0
     x0 = max(0, x0)

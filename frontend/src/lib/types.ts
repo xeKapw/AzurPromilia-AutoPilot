@@ -1,3 +1,5 @@
+import type { EggThiefStatus } from './egg-thief'
+
 /* 后端契约类型（来源：skibo/server/app.py + skibo/webui/api.py）。
    后端字段变动时同步更新这里；FastAPI 的 /openapi.json 可作对照。 */
 
@@ -30,6 +32,8 @@ export interface ActivePatrolPlan extends PatrolIdentity {
 }
 
 export interface Snapshot {
+  task_kind?: string | null
+  egg_thief?: EggThiefStatus | null
   phase: string
   running: boolean
   paused: boolean
@@ -119,7 +123,8 @@ export interface LastResultResponse {
 }
 
 export type ServerEvent =
-  { type: 'state'; data: Snapshot } | { type: 'boot'; stage: string; error: string } | { type: 'ping' | 'config_changed' }
+  | { type: 'discovery_review_changed'; map_id: string }
+  | { type: 'state'; data: Snapshot } | { type: 'boot'; stage: string; error: string } | { type: 'ping' | 'config_changed' }
 
 export interface MapSummary {
   revision?: string
@@ -239,10 +244,48 @@ export interface ColliderBoxes {
   mesh_tri_starts: number[]
   instances_b64: string
   struct_count: number
+  small_obs_count?: number
+  road_count?: number
+  small_obs_mesh_id?: number
+  road_mesh_id?: number
+  ground_nav_preview?: boolean
   tri_count: number
   trees_b64: string
   tree_count: number
   raw_total: number
+}
+
+export interface NavGraphRoadLine {
+  k: number
+  b?: number
+  pts: [number, number, number][]
+}
+
+export interface NavGraphGateLine {
+  k: number
+  pts: [number, number][]
+}
+
+export interface NavGraphData {
+  scale: number
+  ox: number
+  oz: number
+  road_lines: NavGraphRoadLine[]
+  road_count: number
+  walk_path_count: number
+  skel_path_count: number
+  road_2d_count?: number
+  micro_obs_b64: string
+  micro_obs_counts: {
+    stone: number
+    ore: number
+    bush: number
+    tree: number
+    fibre: number
+    total: number
+  }
+  gate_lines: NavGraphGateLine[]
+  gate_count: number
 }
 
 export interface MapGeometry {
@@ -262,6 +305,7 @@ export interface MapGeometry {
   elevation?: ElevationField | null
   terrain?: TerrainHeightmap | null
   collider_boxes?: ColliderBoxes | null
+  nav_graph?: NavGraphData | null
   explore_areas?: ExploreArea[]
   tp_landings?: TpLanding[]
   units_per_meter: number
@@ -386,11 +430,26 @@ export interface Waypoint extends WorldPoint {
   farm_target?: string
   farm_fence_radius_m?: number
   farm_idle_leave_s?: number
+  /** 可编辑多边形软围栏顶点 [[x, y], ...] */
+  soft_fence?: [number, number][]
+  /** 软围栏内缩 40% 自动生成的巡逻锁定怪环线顶点（支持拖拽微调） */
+  patrol_loop?: [number, number][]
+  /** 软围栏内清怪后沿巡逻环线重复巡查次数（默认 1） */
+  patrol_loop_repeats?: number
+  /** 到达该航点的路段运行时是否启用无 Mesh 实时 A* 寻路 */
+  realtime_astar?: boolean
   point_id?: string
   reached?: boolean
   status?: 'reached' | 'skipped' | 'target' | 'unreached'
   skip_reason?: string
   kind?: string
+}
+
+export interface HardFencePolygon {
+  id: string
+  name?: string
+  source?: 'manual' | 'mesh' | string
+  points: [number, number][]
 }
 
 export interface FarmProfile {
@@ -401,9 +460,13 @@ export interface FarmProfile {
   fence_radius_m: number
   actions: string[]
   target_name: string
+  scan_switch_enabled?: boolean
   refresh_interval_s: number
   refresh_keys: string[]
   suspected_action: 'pause' | 'notify_continue'
+  use_q?: boolean
+  use_e?: boolean
+  use_r?: boolean
   auto_ult_switch?: boolean
   low_hp_switch?: boolean
   auto_f_break?: boolean
@@ -423,6 +486,16 @@ export interface FarmProfile {
   rotation_name?: string
   char_roles?: Record<string, string>
   skill_cooldowns?: Record<string, Record<string, number>>
+  /** 路线级硬围栏多边形障碍列表（无 Mesh 时用于碰撞阻挡与 A* 绕行） */
+  hard_fences?: HardFencePolygon[]
+  /** 软围栏内缩生成巡逻环线的比例（默认 0.40） */
+  patrol_loop_inset?: number
+  /** 路线默认重复巡逻次数（默认 1） */
+  patrol_loop_repeats?: number
+  /** 运行时是否默认启用无 Mesh 实时 A* 寻路 */
+  realtime_astar?: boolean
+  /** 选中的目标刷闪奇波列表 */
+  target_species?: string[]
 }
 
 export interface Route {
@@ -486,6 +559,23 @@ export interface UiPreferences {
   persistent_scan?: boolean
   persistent_auto_refresh?: boolean
   persistent_coverage?: 'off' | '60m' | '90m'
+  special_icon_model: 'existing' | 'experimental' | 'experimental_int8'
+  game_map_overlay_enabled?: boolean
+}
+export type SpecialIconModelId = UiPreferences['special_icon_model']
+export interface SpecialIconModelOption {
+  id: SpecialIconModelId
+  label: string
+  experimental: boolean
+  ready: boolean
+  detail: string
+  reason: string
+}
+export interface SpecialIconModelResponse {
+  selected: SpecialIconModelId
+  effective: SpecialIconModelId
+  options: SpecialIconModelOption[]
+  reason: string
 }
 export interface ManualPose {
   source: 'manual_sift' | 'manual_bigmap'

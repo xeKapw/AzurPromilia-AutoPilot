@@ -212,6 +212,7 @@ const deferred = () => {
     '@/components/ui/select': { Select: 'select' },
     '@/components/ui/switch': { Switch: 'switch' },
     '@/components/ui/tooltip': { Tip: 'tip' },
+    '@/lib/config-visibility': visibility,
     '@/lib/hotkey': { captureHotkey: () => ({ kind: 'pending' }) },
     '@/lib/queries': {
       useConfigSet: () => ({ mutate: (change) => writes.push(change), error: null }),
@@ -317,6 +318,17 @@ const deferred = () => {
   assert.deepEqual(resets, ['截图后端'], '恢复默认仅提交当前配置 key')
   assert.equal(writes.length, 5)
   assert.deepEqual(captureItem, originalCapture)
+
+  const escRecovery = { ...item(visibility.ESC_RECOVERY_CONFIG_KEY, false), type: 'bool' }
+  const escControl = dropdown(escRecovery)
+  assert.equal(escControl.type, 'segmented')
+  assert.equal(escControl.props.value, 'off')
+  assert.equal(dropdown({ ...escRecovery, value: true }).props.value, 'on')
+  assert.deepEqual(structuredClone(escControl.props.options.map(({ label }) => label)), ['关闭', '开启'])
+  for (const [option, value] of [['on', true], ['off', false]]) {
+    escControl.props.onValueChange(option)
+    assert.deepEqual(structuredClone(writes.pop()), { key: visibility.ESC_RECOVERY_CONFIG_KEY, value })
+  }
 
   const policy = categories.find((category) => category.key === 'safety').items[0]
   const policyControl = dropdown(policy)

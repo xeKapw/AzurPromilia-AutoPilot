@@ -1,4 +1,4 @@
-"""只读 TP 固定落点与朝向先验：优先读取官方数据表提取的精确落点，缺失点位回退到大地图实测缓存。"""
+"""只读 TP 固定落点与朝向先验：优先读取基准点位表的精确落点，缺失点位回退到大地图实测缓存。"""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -75,7 +75,7 @@ def _parse_identity(identity: str) -> tuple[float, float] | None:
 
 
 def sample(map_id: str, identity: str, *, camera_id: str = 'manual-fixed-camera'):
-    """按 (map_id, tp_xy) 查找官方固定 TP 精确落点与朝向；未收录的新增 TP 返回 None 交由大地图缓存兜底。"""
+    """按 (map_id, tp_xy) 查找基准固定 TP 精确落点与朝向；未收录的新增 TP 返回 None 交由大地图缓存兜底。"""
     xy = _parse_identity(identity)
     if xy is not None:
         doc = _load_official()
@@ -108,7 +108,7 @@ def sample(map_id: str, identity: str, *, camera_id: str = 'manual-fixed-camera'
                 'heading_quality': {
                     'source': 'official_table',
                     'accepted': True,
-                    'detail': f'官方表固定TP落点与朝向（{best.get("name", "")}）',
+                    'detail': f'基准表固定TP落点与朝向（{best.get("name", "")}）',
                 },
                 'context': {
                     'map_id': map_id,
@@ -135,7 +135,7 @@ SAMPLES = _FALLBACK_SAMPLES
 
 
 def official_heading(map_id: str, tp_xy) -> float | None:
-    """按 (map_id, tp_xy) 查官方固定 TP/Boss TP 默认落地朝向（精确到 0.01°），未命中返回 None。"""
+    """按 (map_id, tp_xy) 查基准固定 TP/Boss TP 默认落地朝向（精确到 0.01°），未命中返回 None。"""
     if not map_id or tp_xy is None:
         return None
     try:
@@ -154,7 +154,7 @@ def official_heading(map_id: str, tp_xy) -> float | None:
 
 
 def official_heading_for_departure_ref(departure_ref: dict | None) -> float | None:
-    """按航线起点 departure_ref 查官方固定 TP 落地朝向（精确到 0.01°），未命中返回 None。"""
+    """按航线起点 departure_ref 查基准固定 TP 落地朝向（精确到 0.01°），未命中返回 None。"""
     if not isinstance(departure_ref, dict):
         return None
     map_id = departure_ref.get('map_id')

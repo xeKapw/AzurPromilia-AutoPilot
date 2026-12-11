@@ -132,7 +132,20 @@ class MobileVerticalCoordinator:
             r._vertical_failure(reason)
         until = r._vertical['evidence_until'] if r._vertical else r._vertical_source_deadline(st)
         need_room = r._vertical is None or r._vertical['release_seen_at'] is None
-        reason = r._vertical_path_block(actual, st, until, cmd=cmd, need_room=need_room)
+        req_s = None
+        if r._vertical is not None:
+            rec_hold = (r._vertical.get('record') or {}).get('hold_receipt') or {}
+            dl = rec_hold.get('deadline')
+            if isinstance(dl, (int, float)) and math.isfinite(dl):
+                req_s = max(0.25, float(dl) - r.clock.monotonic() + 0.25)
+            else:
+                req_s = abs(float(r._vertical.get('seconds', 0.0) or 0.0)) + 0.35
+        elif r._vertical_queue:
+            head = r._vertical_queue[0]
+            raw_h = float(head.get('seconds', 0.0) or 0.0)
+            eff_h = raw_h if head.get('is_terrain_boost') else r._scale_smooth_altitude_seconds(raw_h)
+            req_s = abs(float(eff_h)) + 0.35
+        reason = r._vertical_path_block(actual, st, until, cmd=cmd, need_room=need_room, required_seconds=req_s)
         if reason == 'vertical_stopping_room':
             return self._fallback_active_or_queued('vertical_stopping_room')
         if reason:
@@ -183,7 +196,7 @@ class MobileVerticalCoordinator:
         if not (r.act.holding and cmd.hold and not cmd.brake and not cmd.request
                 and r.brain.phase == CRUISE and r.brain.cursor == target_cursor
                 and r._vertical is None and not r._vertical_queue and cruise_aligned
-                and st.hold_seconds >= 0.45 and st.speed >= 3.0 * r.units):
+                and st.hold_seconds >= 0.35 and st.speed >= 2.5 * r.units):
             return False
         actual = r.clock.perf_counter()
         if self.past_brake_boundary(actual, st, target_cursor):
@@ -200,9 +213,10 @@ class MobileVerticalCoordinator:
             )
             return True
         continuation = replace(cmd, continue_only=True, yaw_pixels=0)
+        need_s = abs(r._scale_smooth_altitude_seconds(float(deferred['seconds']))) + 0.35
         if (r._live_vertical_evidence(actual, st, age=4.) is None
                 and r._vertical_path_block(actual, st, r._vertical_source_deadline(st),
-                                           cmd=continuation) is None):
+                                           cmd=continuation, required_seconds=need_s) is None):
             brake_dl = self.brake_deadline(st, target_cursor)
             r._queue_deferred_climb(st)
             if r._vertical_queue and brake_dl is not None:
@@ -211,9 +225,12 @@ class MobileVerticalCoordinator:
             return True
         return False
 
-    def try_dispatch_terrain_boost(self, now, st, cmd, *, cruise_aligned):
+    def try_dispatch_terrain_boost(self, now, st, cmd, *, cruise_aligned) -> bool | None:
         """Path 3 dispatch: 3D terrain boost gated by the exact same braking-boundary & path checks."""
         r = self.r
+        # 「追踪距离Z校正」只维护估计/HUD；自动补升须由旧开关显式授权。
+        if getattr(r._terrain_alt, 'boosts_enabled', True) is False:
+            return None
         if not (r._terrain_alt is not None and r._terrain_alt.enabled
                 and not getattr(r.task, '_patrol_recorded_path', False)
                 and r.act.holding and cmd.hold and not cmd.brake and not cmd.request
@@ -233,7 +250,7 @@ class MobileVerticalCoordinator:
         continuation = Command(hold=True, continue_only=True)
         if (not r._room(st, r.brain.cursor, boost_s + 0.35)
                 or r._vertical_path_block(actual, st, r._vertical_source_deadline(st),
-                                          cmd=continuation) is not None):
+                                          cmd=continuation, required_seconds=boost_s + 0.35) is not None):
             return False
         r.auto_report['terrain_altitude_loop'] = r._terrain_alt.summary()
         r.task.log_info(

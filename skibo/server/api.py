@@ -19,6 +19,7 @@ import threading
 import time
 from pathlib import Path
 
+from skibo.engine import finish_egg_run
 from skibo.server.contract import COMMANDS, jsonable
 from skibo.server.playback import (RECORDED_FOLLOW_MODE, RECORDED_FOLLOW_TTL, check_recorded_follow,
                                    recorded_follow_fingerprint, saved_recorded_follow_route)
@@ -27,7 +28,7 @@ from src.autopilot import (BACKGROUND_CONFIG_KEY, HUD_CONFIG_KEY, LEGACY_SCHEME_
                            SCHEME_CONFIG_KEY, SCHEME_AA, SCHEME_DEFAULT, SCHEME_LEGACY, SCHEME_RESERVED,
                            SCHEME_LABELS, config_label)
 from src import experiment_registry
-from src.map.patrol_recovery import POLICY_KEY, Policy, policy_for
+from src.map.patrol_recovery import ESC_RECOVERY_KEY, POLICY_KEY, Policy, policy_for
 from src.perception.selection import (MODE_KEY as PERCEPTION_MODE_KEY, MODEL_KEY as PERCEPTION_MODEL_KEY,
                                       EXISTING as PERCEPTION_EXISTING, MODES as PERCEPTION_MODES,
                                       POLICY as PERCEPTION_POLICY, selection as perception_selection)
@@ -37,14 +38,15 @@ PANIC_HOTKEY_KEY = '急停热键'
 START_HOTKEY_KEY = '启动热键'
 
 CATEGORIES = [
-    ('base', '基础与模式', ['运行模式', '地图', '扫描方式', '校准策略', '截图后端', '巡航循环次数']),
+    ('base', '基础与模式', ['运行模式', '地图', '扫描方式', '校准策略', '截图后端', '巡航循环次数', '循环完成后自动关机']),
     ('camera', '镜头与起飞', ['巡航控制方式', '镜头导航方案', '镜头转向灵敏度(像素/度)', '镜头灵敏度在线标定', '镜头转向反向',
                               '镜头转向死区(度)', '镜头单次转向上限(像素)', '停键点按S刹车', '刹车点按时长(秒)',
                               '终点允许小地图确认', '镜头弧线过点', 'A大角快速转向', 'A跟随宽容恢复', 'B大角两阶段转向', 'B预测偏航恢复', 'B实测航迹镜头纠正', PIVOT_TAP_SCALE_CONFIG_KEY, '起飞方式',
                               'TP落地朝向覆盖']),
     ('cruise', '巡航与标定', ['飞行速度(单位)', '地面速度(单位)', '大地图校准间隔(秒)',
+                              '直线冲刺加速（实验）',
                               '冲刺加速', '冲刺时长(秒)', '冲刺冷却(秒)',
-                              '速度采样间隔(秒)', '饱食度采样间隔(秒)']),
+                              '速度采样间隔(秒)', '饱食度采样间隔(秒)', '追踪距离Z校正']),
     ('minimap', '小地图识别', ['小地图可信分数', '小地图警戒分数', '小地图watch融合权重',
                                '小地图低分连击上限', '小地图图标遮挡掩膜', '盲推额度倍率', '小地图朝向算法', '小地图定位方案']),
     ('test', '测试与诊断', ['巡航测试按键时长(秒)', '失败截图调试', '诊断模式', '超级诊断模式', '识别框叠加显示', '快速扫描刷新', '快速扫描间隔(秒)', '快速扫描角色键']),
@@ -53,7 +55,7 @@ CATEGORIES = [
         '按键_地图', '按键_交互', '按键_上升', '按键_下降', '按键_坐骑',
         '按键_星鸣技', '按键_星决技', '按键_奇波技能', '按键_冲刺',
     ]),
-    ('safety', '安全', [POLICY_KEY]),
+    ('safety', '安全', [POLICY_KEY, '刷闪遇闪停机起飞']),
     ('output', '输出与航线', ['输出坐标清单', '输出标注图', '巡航航线']),
 ]
 
@@ -124,6 +126,15 @@ class _RecordedFollowLaunch:
         return dict(self.route_identity(), config_fingerprint=self.config_fingerprint)
 
 
+def _program_root():
+    """程序资源根；打包后模型位于 _internal/assets/map。导入失败按无程序根处理。"""
+    try:
+        from skibo.desktop import resource_root
+        return resource_root()
+    except Exception:
+        return None
+
+
 class Api:
     def __init__(self, runtime, root: Path, readonly: bool | None = None):
         self.runtime = runtime
@@ -134,6 +145,7 @@ class Api:
         from skibo.manual_observation import ManualObservationService
         from skibo.ui_preferences import UiPreferences
         self._preferences = UiPreferences(self.root, readonly=self.readonly)
+        self._game_map_overlay = None
         self._manual = ManualObservationService(runtime)
         self._manual_reconcile_lock = threading.Lock()
         self._manual_next_try = 0.
@@ -143,6 +155,7 @@ class Api:
         self._meta_error = ''
         self._meta_ready = threading.Event()
         self._viewer = None
+        self._egg_thief_service = None
         self._route_selections: dict[str, list[str]] = {}  # 各地图本次会话的巡航选择
         self._recorded_follow_launch: _RecordedFollowLaunch | None = None
         self._override: dict = {}       # 模拟模式下的内存配置改写
@@ -177,6 +190,16 @@ class Api:
         except PreferencesError as exc:
             return {'ok': False, 'readonly': self.readonly, 'error': str(exc)}
 
+    def special_icon_model(self):
+        """只读识别模型切换状态；偏好不可读时按现有模型处理，不初始化推理。"""
+        from skibo.ui_preferences import PreferencesError
+        from src.image.special_icon_model import EXISTING, PREFERENCE_KEY, model_status
+        try:
+            selected = self._preferences.read().get(PREFERENCE_KEY, EXISTING)
+        except PreferencesError:
+            selected = EXISTING
+        return model_status(self.root, selected, program_root=_program_root())
+
     def mark_route_started(self, map_id, route_id, run_id):
         """仅供已有执行事件适配使用；HTTP 不提供伪造最近执行的入口。"""
         from skibo.ui_preferences import PreferencesError
@@ -185,6 +208,10 @@ class Api:
                     'preferences': self._preferences.mark_route_started(map_id, route_id, run_id)}
         except PreferencesError as exc:
             return {'ok': False, 'readonly': self.readonly, 'error': str(exc)}
+
+    def set_game_map_overlay(self, overlay):
+        with self._lock:
+            self._game_map_overlay = overlay
 
     def set_ui_preferences(self, patch):
         from skibo.ui_preferences import PreferencesError
@@ -205,6 +232,8 @@ class Api:
                         or 'last_map_id' in patch):
                     self._manual.rearm()
                 self._manual_next_try = 0.
+                if self._game_map_overlay is not None and 'game_map_overlay_enabled' in patch:
+                    self._game_map_overlay.set_enabled(bool(preferences.get('game_map_overlay_enabled', True)))
             return {'ok': True, 'readonly': self.readonly, 'preferences': preferences}
         except PreferencesError as exc:
             return {'ok': False, 'readonly': self.readonly, 'error': str(exc)}
@@ -830,6 +859,10 @@ class Api:
             return projection(applies, 'SpecialKiboScanTask / EngineRuntime', '推荐导航 · 已保存航线',
                               '仅停稳、释放输入并确认收尾的航线失败允许重试或延后。')
 
+        if key == ESC_RECOVERY_KEY:
+            return projection(True, 'SpecialKiboScanTask', '已保存航线 · 允许跳线的失败策略',
+                              '仅在指定的传送故障中探测 Esc 菜单。')
+
         # 这些旧键没有生产执行消费者；不能因 schema 可保存就称为生效。
         dormant = {
             '输出坐标清单', '输出标注图', '画调试框',
@@ -923,6 +956,7 @@ class Api:
             MAP_EXPLORATION_CONFIG_KEY: '当前地图探索偏好／掩膜准备',
             MINIMAP_MASK_CONFIG_KEY: 'SIFT 小地图遮挡掩膜',
             '起飞方式': 'FlightController 起飞动作', '飞行速度(单位)': '显式面板速度先验',
+            '直线冲刺加速（实验）': 'AAPatrolRunner 水平直线安全路段自动点按 Shift 冲刺',
             '米↔单位换算': '地图距离／速度换算', '固定镜头标识': 'Context / TP 朝向缓存身份',
             'TP落地朝向覆盖': 'TP 到达朝向人工覆盖',
             '停键点按S刹车': '镜头 Guidance / WASD 停键刹车',
@@ -943,6 +977,8 @@ class Api:
             '快速扫描间隔(秒)': '快速扫描轮切角色时间间隔（默认 4.5s，最低 1.8s）',
             '快速扫描角色键': '快速扫描轮切的角色键位（默认 1,2，可设 1,2,3）',
             '识别框叠加显示': '游戏画面防截屏透明识别框叠加 + 软件发现截图预览叠加框（排查用）',
+            '追踪距离Z校正': 'AAPatrolRunner 追踪距离探针 / TerrainAltitudeLoop.observe_absolute_z',
+            '游戏语言': 'OCR 繁简转换与多语言界面/地名识别',
         }
         if key in common:
             return projection(True, common[key], '当前巡航共享；开关关闭时不执行对应可选动作')
@@ -1058,7 +1094,7 @@ class Api:
                 elif key == '截图后端':
                     if not isinstance(value, str) or value not in ('auto', 'wgc', 'bitblt', 'gdi'):
                         raise ValueError('截图后端必须为 auto、wgc、bitblt 或 gdi')
-                elif key in (LEGACY_SCHEME_CONFIG_KEY, HUD_CONFIG_KEY, BACKGROUND_CONFIG_KEY):
+                elif key in (LEGACY_SCHEME_CONFIG_KEY, HUD_CONFIG_KEY, BACKGROUND_CONFIG_KEY, ESC_RECOVERY_KEY):
                     if type(value) is not bool:
                         raise ValueError(f'{config_label(key)}必须是布尔值')
                 elif key == SCHEME_CONFIG_KEY:
@@ -1093,6 +1129,10 @@ class Api:
                     if type(value) is not int or not (0 <= value <= 999):
                         raise ValueError('巡航循环次数必须是 0~999 的整数（0=无限循环，1=单轮）')
                     patch[key] = int(value)
+                elif key == '循环完成后自动关机':
+                    if not isinstance(value, bool):
+                        raise ValueError('循环完成后自动关机必须是布尔值')
+                    patch[key] = value
                 elif key == PIVOT_TAP_SCALE_CONFIG_KEY:
                     if (type(value) not in (int, float) or not 0.60 <= value <= 1.60
                             or not math.isfinite(value)):
@@ -1251,7 +1291,7 @@ class Api:
         if key in experiment_registry.KEYS or key in (
                    '地图', MINIMAP_MASK_CONFIG_KEY, LEGACY_SCHEME_CONFIG_KEY, HUD_CONFIG_KEY,
                    BACKGROUND_CONFIG_KEY, SCHEME_CONFIG_KEY, MAP_EXPLORATION_CONFIG_KEY,
-                   PERCEPTION_MODE_KEY, PERCEPTION_MODEL_KEY, '截图后端'):
+                   PERCEPTION_MODE_KEY, PERCEPTION_MODEL_KEY, '截图后端', ESC_RECOVERY_KEY):
             result = self.config_set(key, task.default_config.get(key))
             if result.get('ok'):
                 result['schema'] = self.config_schema()
@@ -1357,6 +1397,13 @@ class Api:
                         cb = load_collider_boxes(Path(self.root), mid)
                         if cb:
                             extra['collider_boxes'] = cb
+                    except Exception:
+                        pass
+                    try:
+                        from src.map.terrain import load_nav_graph
+                        ng = load_nav_graph(Path(self.root), mid)
+                        if ng:
+                            extra['nav_graph'] = ng
                     except Exception:
                         pass
                     tp_obs_file = Path(self.root) / 'special_kibo_outputs' / 'tp_observations.json'
@@ -1639,6 +1686,117 @@ class Api:
         except Exception as exc:
             return {'ok': False, 'error': f'{type(exc).__name__}: {exc}'}
 
+    def _egg_service(self):
+        from skibo.egg_thief import EggThiefService
+        with self._lock:
+            if self._egg_thief_service is None:
+                self._egg_thief_service = EggThiefService(self.root)
+            return self._egg_thief_service
+
+    def _egg_world(self, mid):
+        if mid not in ('sprout_valley', 'felis'):
+            raise ValueError(f'偷蛋大王暂不支持地图: {mid}')
+        world = self._vd().maps.get(mid)
+        if world is None:
+            raise ValueError(f'地图 {mid} 尚未准备好')
+        return world
+
+    def _egg_plan_config(self):
+        task = self._task()
+        if task is None:
+            raise ValueError('任务元数据尚未就绪，请稍后重试')
+        current = deepcopy(self._current_config(task, getattr(task, 'default_config', {})))
+        current['__egg_thief_map_revision'] = str(self.map_revision)
+        return current
+
+    def egg_thief_candidates(self, mid, include_suspected=False):
+        world = self._egg_world(mid)
+        return self._egg_service().candidates(world, self._vd().all_eggs(mid),
+                                              include_suspected=include_suspected)
+
+    def egg_thief_preview(self, mid, target_ids, include_suspected=False):
+        world = self._egg_world(mid)
+        return self._egg_service().preview(world, self._vd().all_eggs(mid), target_ids,
+                                           include_suspected=include_suspected, config=self._egg_plan_config())
+
+    def egg_thief_status(self, mid):
+        from viewer.data import kibo_cycle_start
+        self._egg_world(mid)
+        status = self._egg_service().status()
+        cycle = kibo_cycle_start(time.time())
+        if status.get('run_id') is None or (status.get('cycle_start') != cycle
+                and status.get('status') in ('completed', 'cancelled', 'failed')):
+            return dict(run_id=None, map_id=mid, cycle_start=cycle, status='idle', phase='idle',
+                        current_target_id=None, attempt_id=None, completed=0, total=0,
+                        success_count=0, failed_count=0, results_revision=0, reason='')
+        if status.get('cancel_requested') and status.get('status') in ('preparing', 'running'):
+            status['status'] = 'cancelling'
+        return status
+
+    def egg_thief_results(self, mid):
+        self._egg_world(mid)
+        return self._egg_service().results(mid)
+
+    def egg_thief_history(self, mid):
+        self._egg_world(mid)
+        return self._egg_service().history(mid)
+
+    def egg_thief_evidence_path(self, mid, run_dir, filename):
+        self._egg_world(mid)
+        return self._egg_service().resolve_evidence_path(run_dir, filename)
+
+    def egg_thief_start(self, mid, plan_id):
+        if self.readonly or getattr(self.runtime, 'simulate', True):
+            return {'ok': False, 'error': '只读或演示模式不能自动偷蛋'}
+        run = None
+        try:
+            guard = self.runtime.start_guard()
+            with self._lock:
+                world = self._egg_world(mid)
+                state = self.runtime.snapshot()
+                if (any(state.get(key) for key in ('preparing', 'running', 'enabled', 'paused', 'recording_active'))
+                        or state.get('egg_thief', {}).get('status') in ('preparing', 'running', 'cancelling')):
+                    raise ValueError('请先结束当前任务或录制，再开始偷蛋')
+                if self._start_resources_busy():
+                    raise ValueError('运行资源正在准备，请稍后开始')
+                config = self._egg_plan_config()
+                revision = self.map_revision
+            snapshot = self._vd().all_eggs(mid)
+            if not guard():
+                raise ValueError('启动已取消')
+            run = self._egg_service().claim(plan_id, world, snapshot, config=config)
+
+            def current():
+                if not guard():
+                    run.cancel_event.set()
+                    return False
+                if run.cancel_event.is_set():
+                    return False
+                from viewer.data import kibo_cycle_start
+                return (revision == self.map_revision and config == self._egg_plan_config()
+                        and run.plan.get('cycle_start') == kibo_cycle_start(time.time()))
+
+            result = self.command('start', allowed=current, egg_thief=run)
+            if not result.get('ok'):
+                if not guard():
+                    run.cancel_event.set()
+                finish_egg_run(run, 'cancelled' if run.cancel_event.is_set() else 'failed',
+                               result.get('error', '引擎未接受偷蛋任务'))
+            return {**result, 'egg_thief': run.snapshot()}
+        except (ValueError, RuntimeError, OSError) as exc:
+            if run is not None:
+                if not guard():
+                    run.cancel_event.set()
+                finish_egg_run(run, 'cancelled' if run.cancel_event.is_set() else 'failed', str(exc))
+            return {'ok': False, 'error': str(exc)}
+
+    def egg_thief_skip(self, mid, run_id, target_id, attempt_id):
+        if self.readonly or getattr(self.runtime, 'simulate', True):
+            return {'ok': False, 'error': '只读或演示模式不能跳过运行目标'}
+        self._egg_world(mid)
+        self._egg_service().skip(run_id, target_id, attempt_id)
+        return {'ok': True, 'egg_thief': self._egg_service().status()}
+
     def eggs_json_bytes(self, mid: str) -> bytes | None:
         try:
             return self._vd().cached_http_json_bytes('eggs', mid)
@@ -1652,7 +1810,7 @@ class Api:
             return None
 
     def official_points(self, mid: str) -> dict:
-        """读取官方数据表提取的奇波蛋（不含装饰蛋）与全分类采集物点位，供前端按类别图层渲染。"""
+        """读取基准点位表中的奇波蛋（不含装饰蛋）与全分类采集物点位，供前端按类别图层渲染。"""
         try:
             cat_map = {
                 '树木/灌木': 'colTrees',
@@ -2317,7 +2475,10 @@ class Api:
 
     def command(self, action: str, *, allowed=None, expected_perception=None, recovery_token=None,
                 mode=None, map_id=None, route_id=None, launch_token=None,
-                expected_patrol: tuple[str, list[str]] | None = None) -> dict:
+                expected_patrol: tuple[str, list[str]] | None = None, egg_thief=None) -> dict:
+        if egg_thief is not None and (action != 'start' or self.readonly
+                or any(value is not None for value in (mode, map_id, route_id, launch_token, recovery_token, expected_patrol))):
+            return {'ok': False, 'error': '偷蛋计划只能独立启动，且不能在只读会话执行'}
         recorded_start = any(value is not None for value in (mode, map_id, route_id, launch_token))
         if recorded_start and (action != 'start' or mode != RECORDED_FOLLOW_MODE or recovery_token is not None
                 or not all(isinstance(value, str) and value for value in (map_id, route_id, launch_token))
@@ -2361,6 +2522,10 @@ class Api:
                         deferred_start = {'guard': allowed}
                         if perception_snapshot is not None and 'perception_snapshot' in parameters:
                             deferred_start['perception_snapshot'] = perception_snapshot
+                        if egg_thief is not None:
+                            if 'egg_thief' not in parameters:
+                                raise ValueError('当前引擎不支持偷蛋任务')
+                            deferred_start['egg_thief'] = egg_thief
                         if recovery is not None:
                             if 'recovery' not in parameters:
                                 raise ValueError('当前引擎不支持失败后继续')
@@ -2370,6 +2535,8 @@ class Api:
                                 raise ValueError('当前引擎不支持录制跟飞。')
                             deferred_start['recorded_follow'] = follow_launch.manifest()
                         return None
+                if egg_thief is not None:
+                    raise ValueError('当前引擎不支持偷蛋任务')
                 if follow_launch is not None:
                     raise ValueError('当前引擎不支持录制跟飞。')
                 if recovery_token is not None:
@@ -2482,7 +2649,7 @@ class Api:
                     if allowed is not None and not allowed():
                         return {'ok': False, 'error': '操作已取消'}
                     snapshot = self.runtime.snapshot()
-                    if (snapshot.get('preparing') or (expected_patrol is not None and snapshot.get('paused'))
+                    if (snapshot.get('preparing') or (snapshot.get('paused') and (expected_patrol is not None or egg_thief is not None))
                             or (not snapshot.get('paused') and (snapshot.get('running') or snapshot.get('enabled')))):
                         return {'ok': False, 'error': '巡航已启动，请先结束当前任务'}
                 if action == 'start' and not snapshot.get('paused'):
@@ -2490,7 +2657,10 @@ class Api:
                     if task is None:
                         return {'ok': False, 'error': '任务元数据未就绪'}
                     current = self._current_config(task, task.default_config)
-                    _, world = self._resolve_task_map(current.get('地图'))
+                    if egg_thief is not None:
+                        world = self._egg_world(egg_thief.plan['map_id'])
+                    else:
+                        _, world = self._resolve_task_map(current.get('地图'))
                     if not simulated:
                         failed = [row['text'] for row in self.gates()['rows'] if not row['ok']]
                         if failed:
@@ -2498,13 +2668,14 @@ class Api:
                         if allowed is not None and not allowed():
                             return {'ok': False, 'error': '操作已取消'}
                         validate = getattr(task, '_patrol_validate_scheme', None)
-                        if callable(validate):
+                        if callable(validate) and egg_thief is None:
                             validate()
+                        # 偷蛋由 adapter 在输入前校验本次内存配置，不校验普通巡航的方案选择。
                         # 起飞方式默认采用“连续跳跃”（2次短按空格+1次0.5秒长按空格），不再弹窗阻塞首次启动；如需修改可在设置中切换。
                         # 与实际导航读取同一注册表；不使用浏览图或缩小后的显示图。
                         registry = getattr(task, '_registry', None)
                         if registry is not None:
-                            world = registry.get(current.get('地图'))
+                            world = registry.get(world.name if egg_thief is not None else current.get('地图'))
                         if world is not None:
                             map_revision = getattr(self, 'map_revision', None)
                             map_to_check = (world, getattr(task, '_patrol_load_base_image', None))
@@ -2539,7 +2710,7 @@ class Api:
                 result = fn(**deferred_start)
             if result is False:
                 return {'ok': False, 'error': '引擎未接受此操作，请检查任务就绪状态'}
-            if action == 'start':
+            if action == 'start' and egg_thief is None:
                 # 巡航开始后自动关闭常驻扫描和自动刷新，避免冲突与性能开销；保留常驻覆盖半径偏好待重新开启时恢复。
                 try:
                     with self._lock:
@@ -2667,3 +2838,740 @@ class Api:
                     sched.start()
                 self._patrol_scheduler_service = sched
             return sched
+
+    # ── 刷闪+（实验性：基于地面导航网格与 A*）──────────────────
+
+    def shiny_plus_status(self) -> dict:
+        from src.map.shiny_plus import list_navmesh_maps
+        maps = list_navmesh_maps(Path(self.root))
+        return {'ok': True, 'available': bool(maps), 'maps': maps}
+
+    def shiny_plus_catalog(self, map_id: str) -> dict:
+        from src.map.shiny_plus import get_shiny_plus_catalog
+        return get_shiny_plus_catalog(self._vd(), Path(self.root), map_id)
+
+    def shiny_plus_plan(self, body: dict) -> dict:
+        from src.map.shiny_plus import plan_shiny_plus
+        map_id = str(body.get('map_id') or '').strip()
+        if not map_id:
+            return {'ok': False, 'error': '缺少 map_id'}
+        res = plan_shiny_plus(
+            self._vd(),
+            Path(self.root),
+            map_id,
+            spawn_ids=body.get('spawn_ids') if isinstance(body.get('spawn_ids'), list) else None,
+            species=body.get('species') if isinstance(body.get('species'), list) else None,
+            radius_m=float(body.get('radius_m', 26.0) or 26.0),
+            max_seg_dist_m=float(body.get('max_seg_dist_m', 110.0) or 110.0),
+            max_segments=int(body.get('max_segments', 2) or 2),
+            combat_preset=str(body.get('combat_preset') or 'single_basic'),
+            ranged_char=int(body.get('ranged_char', 1) or 1),
+            loop_mode=str(body.get('loop_mode') or 'infinite'),
+            loop_value=int(body.get('loop_value', 10) or 10),
+            route_prefix=str(body.get('route_prefix') or ''),
+        )
+        if not res.get('ok'):
+            return res
+        if bool(body.get('save', False)):
+            saved_ids: list[str] = []
+            saved_names: list[str] = []
+            activate_first = bool(body.get('activate', False))
+            for idx, seg in enumerate(res.get('segments') or []):
+                payload = seg.get('route_payload')
+                if not isinstance(payload, dict):
+                    continue
+                self.save_routes(map_id, payload, activate=(activate_first and idx == 0))
+                saved_ids.append(str(payload.get('id') or ''))
+                saved_names.append(str(payload.get('name') or ''))
+            res['saved'] = True
+            res['saved_ids'] = saved_ids
+            res['saved_names'] = saved_names
+        return res
+
+    # ── v89 刷闪工坊（Shiny Lab：Phase 1 定位加固与防偏航护栏）────────────────────
+
+    def _shiny_lab(self):
+        svc = getattr(self, '_shiny_lab_svc', None)
+        if svc is None:
+            from src.autopilot.shiny_lab_service import ShinyLabService
+            from skibo.desktop import resource_root
+            svc = ShinyLabService(resource_root(), data_root=self.root)
+            self._shiny_lab_svc = svc
+        return svc
+
+    def shiny_lab_status(self) -> dict:
+        return self._shiny_lab().get_status()
+
+    def shiny_lab_config(self, body: dict) -> dict:
+        return self._shiny_lab().update_config(body if isinstance(body, dict) else {})
+
+    def shiny_lab_probe_start(self, body: dict) -> dict:
+        map_id = str((body or {}).get('map_id') or 'sprout_valley').strip() or 'sprout_valley'
+        def _grab():
+            cap = getattr(self.runtime, 'capture', None) or getattr(self.runtime, 'capture_frame', None)
+            if callable(cap):
+                return cap()
+            mgr = getattr(self.runtime, 'device_manager', None)
+            if mgr is not None and hasattr(mgr, 'capture'):
+                return mgr.capture()
+            return None
+        return self._shiny_lab().start_probe(map_id=map_id, capture_fn=_grab)
+
+    def shiny_lab_probe_stop(self) -> dict:
+        return self._shiny_lab().stop_probe()
+
+    def shiny_lab_selftest(self) -> dict:
+        return self._shiny_lab().run_self_test()
+
+    def shiny_lab_track_a_routes(self, map_id: str) -> dict:
+        return self._shiny_lab().list_track_a_routes(map_id)
+
+    def shiny_lab_track_a_convert(self, body: dict) -> dict:
+        return self._shiny_lab().convert_source_route(
+            map_id=str((body or {}).get('map_id') or 'sprout_valley'),
+            source_route_id=str((body or {}).get('source_route_id') or ''),
+        )
+
+    def shiny_lab_track_a_save_fences(self, body: dict) -> dict:
+        return self._shiny_lab().save_track_a_fences(
+            map_id=str((body or {}).get('map_id') or 'sprout_valley'),
+            route_id=str((body or {}).get('route_id') or ''),
+            fences=(body or {}).get('fences') if isinstance((body or {}).get('fences'), list) else [],
+        )
+
+    def shiny_lab_track_a_simulate(self, body: dict) -> dict:
+        return self._shiny_lab().simulate_track_a(
+            map_id=str((body or {}).get('map_id') or 'sprout_valley'),
+            route_id=str((body or {}).get('route_id') or ''),
+        )
+
+    def shiny_lab_experience_graph(self, map_id: str) -> dict:
+        return self._shiny_lab().get_experience_graph(map_id)
+
+    def shiny_lab_track_b_overview(self, map_id: str) -> dict:
+        return self._shiny_lab().track_b_overview(map_id)
+
+    def shiny_lab_track_b_plan(self, body: dict) -> dict:
+        return self._shiny_lab().track_b_plan(
+            map_id=str((body or {}).get('map_id') or 'sprout_valley'),
+            target_node_ids=(body or {}).get('target_node_ids') if isinstance((body or {}).get('target_node_ids'), list) else None,
+            hybrid_flight_threshold_m=float((body or {}).get('hybrid_flight_threshold_m', 65.0) or 65.0),
+        )
+
+    def shiny_lab_track_b_blacklist(self, body: dict) -> dict:
+        return self._shiny_lab().track_b_blacklist(
+            map_id=str((body or {}).get('map_id') or 'sprout_valley'),
+            edge_id=str((body or {}).get('edge_id') or ''),
+            clear=bool((body or {}).get('clear', False)),
+        )
+
+    def shiny_lab_no_mesh_start(self, body: dict) -> dict:
+        """无 Mesh 刷闪（录制路线）：构造带空间跳跃/坐骑锚点与 v89 加固护栏的刷闪路线并直接启动实机执行。"""
+        from src.map.shiny_plus import _build_combat_profile
+        from src.tasks.track_a_runner import extract_track_a_from_patrol_route
+        b = body if isinstance(body, dict) else {}
+        map_id = str(b.get('map_id') or 'sprout_valley').strip() or 'sprout_valley'
+        source_route_id = str(b.get('source_route_id') or '').strip()
+        if not source_route_id:
+            return {'ok': False, 'error': '请先选择一条录制路线'}
+        sources = self._shiny_lab()._load_patrol_routes_for_map(map_id)
+        match = next((r for r in sources if isinstance(r, dict) and str(r.get('id')) == source_route_id), None)
+        if match is None:
+            return {'ok': False, 'error': f'未找到路线: {source_route_id}'}
+        tr = extract_track_a_from_patrol_route(match, map_id=map_id)
+        if not tr.waypoints:
+            return {'ok': False, 'error': '所选路线没有有效航点'}
+        radius_m = float(b.get('radius_m', 22.0) or 22.0)
+        combat_preset = str(b.get('combat_preset') or 'single_basic')
+        ranged_char = int(b.get('ranged_char', 1) or 1)
+        loop_mode = str(b.get('loop_mode') or 'infinite')
+        loop_value = int(b.get('loop_value', 10) or 10)
+        target_name = str(b.get('target_name') or '').strip()
+        fp = _build_combat_profile(
+            combat_preset=combat_preset,
+            ranged_char=ranged_char,
+            loop_mode=loop_mode,
+            loop_value=loop_value,
+        )
+        fp['v89_mode'] = 'no_mesh_recorded'
+        fp['v89_anchors'] = [a.to_dict() for a in tr.anchors]
+        if target_name:
+            fp['target_name'] = target_name
+        route_copy = dict(match)
+        route_id = f'v89-nomesh-{source_route_id}'
+        route_copy['id'] = route_id
+        route_copy['name'] = f'[无Mesh刷闪] {tr.name}'
+        route_copy['route_kind'] = 'farm'
+        route_copy['farm_profile'] = fp
+        # 给末站或已有刷怪站写入围栏半径
+        wps = [dict(w) for w in (route_copy.get('waypoints') or []) if isinstance(w, dict)]
+        has_farm_wp = any(str(w.get('kind') or '') == 'farm' for w in wps)
+        if wps and not has_farm_wp:
+            wps[-1]['kind'] = 'farm'
+            wps[-1]['radius_m'] = radius_m
+        else:
+            for w in wps:
+                if str(w.get('kind') or '') == 'farm':
+                    w['radius_m'] = radius_m
+        route_copy['waypoints'] = wps
+        self.save_routes(map_id, route_copy, activate=True)
+        self.config_set('地图', map_id, patrol_routes=[route_id])
+        if bool(b.get('launch', True)):
+            start_res = self.command('start', expected_patrol=(map_id, [route_id]))
+            return {'ok': bool(start_res.get('ok', True)), 'route_id': route_id, 'anchors': len(tr.anchors), 'start': start_res}
+        return {'ok': True, 'route_id': route_id, 'anchors': len(tr.anchors)}
+
+    def shiny_lab_mesh_start(self, body: dict) -> dict:
+        """有 Mesh 刷闪（地形网格寻路）：基于 0-6m 网格规划路线，注入 v89 护栏并直接启动实机执行。"""
+        from src.map.shiny_plus import plan_shiny_plus
+        b = body if isinstance(body, dict) else {}
+        map_id = str(b.get('map_id') or 'sprout_valley').strip() or 'sprout_valley'
+        spawn_ids = b.get('spawn_ids') if isinstance(b.get('spawn_ids'), list) else None
+        if not spawn_ids:
+            return {'ok': False, 'error': '请先在地图或列表中选择至少 1 个奇波刷点'}
+        res = plan_shiny_plus(
+            self._vd(),
+            Path(self.root),
+            map_id,
+            spawn_ids=spawn_ids,
+            radius_m=float(b.get('radius_m', 26.0) or 26.0),
+            max_seg_dist_m=float(b.get('max_seg_dist_m', 110.0) or 110.0),
+            max_segments=int(b.get('max_segments', 2) or 2),
+            combat_preset=str(b.get('combat_preset') or 'single_basic'),
+            ranged_char=int(b.get('ranged_char', 1) or 1),
+            loop_mode=str(b.get('loop_mode') or 'infinite'),
+            loop_value=int(b.get('loop_value', 10) or 10),
+            route_prefix=str(b.get('route_prefix') or '[有Mesh刷闪]'),
+        )
+        if not res.get('ok'):
+            return res
+        saved_ids: list[str] = []
+        for idx, seg in enumerate(res.get('segments') or []):
+            payload = seg.get('route_payload')
+            if not isinstance(payload, dict):
+                continue
+            fp = dict(payload.get('farm_profile') or {})
+            fp['v89_mode'] = 'mesh_astar'
+            payload['farm_profile'] = fp
+            self.save_routes(map_id, payload, activate=(idx == 0))
+            rid = str(payload.get('id') or '')
+            if rid:
+                saved_ids.append(rid)
+        if not saved_ids:
+            return {'ok': False, 'error': '未能生成可执行的网格刷闪路线'}
+        self.config_set('地图', map_id, patrol_routes=saved_ids)
+        if bool(b.get('launch', True)):
+            start_res = self.command('start', expected_patrol=(map_id, saved_ids))
+            return {'ok': bool(start_res.get('ok', True)), 'route_ids': saved_ids, 'plan': res, 'start': start_res}
+        return {'ok': True, 'route_ids': saved_ids, 'plan': res}
+
+    # ── 刷闪工坊统一原生线路接口（直接复用 APAP 标准航线库与校验）──────────────────
+
+    def shiny_lab_routes_list(self, map_id: str) -> dict:
+        mid = str(map_id or 'sprout_valley').strip() or 'sprout_valley'
+        routes = list(self._vd().route_store_state(mid).get('routes') or [])
+        no_mesh = []
+        mesh = []
+        for r in routes:
+            if not isinstance(r, dict):
+                continue
+            fp = r.get('farm_profile')
+            if not isinstance(fp, dict):
+                continue
+            v89_mode = str(fp.get('v89_mode') or '').strip().lower()
+            if v89_mode == 'no_mesh_recorded':
+                no_mesh.append(r)
+            elif v89_mode == 'mesh_astar':
+                mesh.append(r)
+        return {'ok': True, 'map_id': mid, 'no_mesh': no_mesh, 'mesh': mesh}
+
+    def shiny_lab_route_create_no_mesh(self, body: dict) -> dict:
+        import uuid
+        from src.map.shiny_plus import _build_combat_profile
+        b = body if isinstance(body, dict) else {}
+        mid = str(b.get('map_id') or 'sprout_valley').strip() or 'sprout_valley'
+        name = str(b.get('name') or '').strip()
+        raw_wps = b.get('waypoints') if isinstance(b.get('waypoints'), list) else []
+        radius_m = max(10.0, min(60.0, float(b.get('radius_m', 24.0) or 24.0)))
+        combat_preset = str(b.get('combat_preset') or 'single_basic')
+        ranged_char = int(b.get('ranged_char', 1) or 1)
+        target_name = str(b.get('target_name') or '').strip()
+        loop_mode = str(b.get('loop_mode') or 'infinite')
+        loop_value = int(b.get('loop_value', 10) or 10)
+        tp = b.get('teleport') if isinstance(b.get('teleport'), dict) else None
+
+        waypoints: list[dict] = []
+        if tp is not None and 'x' in tp and 'y' in tp:
+            waypoints.append({
+                'id': 'wp-tp-1',
+                'x': round(float(tp['x']), 2),
+                'y': round(float(tp['y']), 2),
+                'name': f"TP · {str(tp.get('name') or '传送点')[:40]}",
+                'must_reach': False,
+                'ground_arrival': False,
+                'departure_ref': {
+                    'map_id': mid,
+                    'kind': 'teleport',
+                    'x': round(float(tp['x']), 2),
+                    'y': round(float(tp['y']), 2),
+                },
+            })
+
+        valid_pts = [w for w in raw_wps if isinstance(w, dict) and 'x' in w and 'y' in w]
+        if len(valid_pts) + len(waypoints) < 2:
+            return {'ok': False, 'error': '无 Mesh 刷闪线路至少需要 2 个地面航点'}
+
+        has_farm = any(str(w.get('kind') or '') == 'farm' or float(w.get('farm_seconds') or 0) > 0 for w in valid_pts)
+        for idx, w in enumerate(valid_pts, start=1):
+            is_farm = (str(w.get('kind') or '') == 'farm') or (float(w.get('farm_seconds') or 0) > 0) or (not has_farm and idx == len(valid_pts))
+            wp: dict = {
+                'id': f'wp-{"z" if is_farm else "m"}-{idx}',
+                'x': round(float(w['x']), 2),
+                'y': round(float(w['y']), 2),
+                'name': str(w.get('name') or (f'刷怪站#{idx}' if is_farm else f'途经点#{idx}'))[:60],
+                'must_reach': True,
+                'ground_arrival': True,
+            }
+            if is_farm:
+                wp['farm_seconds'] = float(w.get('farm_seconds', 35.0) or 35.0)
+                wp['farm_fence_radius_m'] = round(float(w.get('farm_fence_radius_m', radius_m) or radius_m), 1)
+                wp['farm_idle_leave_s'] = 6.0
+            waypoints.append(wp)
+
+        rid = str(b.get('id') or '').strip() or f'shiny_nomesh_{mid}_{uuid.uuid4().hex[:8]}'
+        fp = _build_combat_profile(
+            combat_preset=combat_preset,
+            ranged_char=ranged_char,
+            radius_m=radius_m,
+            loop_mode=loop_mode,
+            loop_value=loop_value,
+            target_name=target_name,
+        )
+        fp['use_astar'] = False
+        fp['v89_mode'] = 'no_mesh_recorded'
+        if isinstance(b.get('anchors'), list) and b['anchors']:
+            fp['v89_anchors'] = list(b['anchors'])
+
+        payload = {
+            'id': rid,
+            'name': (name or f'无Mesh刷闪 {rid[-6:]}')[:120],
+            'folder': '刷闪-无Mesh',
+            'waypoints': waypoints,
+            'farm_profile': fp,
+        }
+        self.save_routes(mid, payload, activate=False)
+        listed = self.shiny_lab_routes_list(mid)
+        saved = next((r for r in listed['no_mesh'] if r.get('id') == rid), payload)
+        return {'ok': True, 'route': saved, 'no_mesh': listed['no_mesh']}
+
+    def shiny_lab_route_create_mesh(self, body: dict) -> dict:
+        import uuid
+        from src.map.shiny_plus import plan_shiny_plus
+        b = body if isinstance(body, dict) else {}
+        mid = str(b.get('map_id') or 'sprout_valley').strip() or 'sprout_valley'
+        spawn_ids = b.get('spawn_ids') if isinstance(b.get('spawn_ids'), list) else []
+        if not spawn_ids:
+            return {'ok': False, 'error': '请先勾选目标奇波或点击地图上的刷新点'}
+        name = str(b.get('name') or '').strip()
+        radius_m = max(10.0, min(60.0, float(b.get('radius_m', 26.0) or 26.0)))
+        max_seg_dist_m = max(40.0, min(400.0, float(b.get('max_seg_dist_m', 120.0) or 120.0)))
+        combat_preset = str(b.get('combat_preset') or 'single_basic')
+        ranged_char = int(b.get('ranged_char', 1) or 1)
+        loop_mode = str(b.get('loop_mode') or 'infinite')
+        loop_value = int(b.get('loop_value', 10) or 10)
+        res = plan_shiny_plus(
+            self._vd(),
+            Path(self.root),
+            mid,
+            spawn_ids=spawn_ids,
+            radius_m=radius_m,
+            max_seg_dist_m=max_seg_dist_m,
+            max_segments=1,
+            combat_preset=combat_preset,
+            ranged_char=ranged_char,
+            loop_mode=loop_mode,
+            loop_value=loop_value,
+            route_prefix=name or '有Mesh刷闪',
+        )
+        if not res.get('ok') or not (res.get('segments') or []):
+            return {'ok': False, 'error': str(res.get('error') or '网格路径规划失败')}
+        seg = res['segments'][0]
+        payload = seg.get('route_payload')
+        if not isinstance(payload, dict):
+            return {'ok': False, 'error': '未能生成可执行的网格刷闪路线'}
+        rid = str(b.get('id') or '').strip() or f'shiny_mesh_{mid}_{uuid.uuid4().hex[:8]}'
+        payload['id'] = rid
+        payload['name'] = (name or str(seg.get('name') or f'有Mesh刷闪 {rid[-6:]}'))[:120]
+        payload['folder'] = '刷闪-有Mesh'
+        fp = dict(payload.get('farm_profile') or {})
+        fp['use_astar'] = True
+        fp['v89_mode'] = 'mesh_astar'
+        payload['farm_profile'] = fp
+        self.save_routes(mid, payload, activate=False)
+        listed = self.shiny_lab_routes_list(mid)
+        saved = next((r for r in listed['mesh'] if r.get('id') == rid), payload)
+        return {'ok': True, 'route': saved, 'mesh': listed['mesh'], 'segment': {k: v for k, v in seg.items() if k != 'route_payload'}}
+
+    def shiny_lab_route_delete(self, map_id: str, route_id: str) -> dict:
+        mid = str(map_id or 'sprout_valley').strip() or 'sprout_valley'
+        self.delete_route(mid, route_id)
+        return self.shiny_lab_routes_list(mid)
+
+    def shiny_lab_route_start(self, map_id: str, route_id: str, body: dict | None = None) -> dict:
+        from src.map.shiny_plus import _build_combat_profile
+        mid = str(map_id or 'sprout_valley').strip() or 'sprout_valley'
+        b = body if isinstance(body, dict) else {}
+        routes = list(self._vd().route_store_state(mid).get('routes') or [])
+        route = next((dict(r) for r in routes if isinstance(r, dict) and r.get('id') == route_id), None)
+        if route is None:
+            return {'ok': False, 'error': f'未找到刷闪线路: {route_id}'}
+        old_fp = dict(route.get('farm_profile') or {})
+        v89_mode = str(old_fp.get('v89_mode') or '').strip().lower()
+        if b:
+            combat_preset = str(b.get('combat_preset') or 'single_basic')
+            ranged_char = int(b.get('ranged_char', old_fp.get('ranged_pull_char', 1)) or 1)
+            radius_m = max(10.0, min(60.0, float(b.get('radius_m', old_fp.get('fence_radius_m', 24.0)) or 24.0)))
+            loop_mode = str(b.get('loop_mode') or old_fp.get('loop_mode') or 'infinite')
+            loop_value = int(b.get('loop_value', old_fp.get('loop_value', 10)) or 10)
+            target_name = str(b.get('target_name', old_fp.get('target_name', '')) or '').strip()
+            new_fp = _build_combat_profile(
+                combat_preset=combat_preset,
+                ranged_char=ranged_char,
+                radius_m=radius_m,
+                loop_mode=loop_mode,
+                loop_value=loop_value,
+                target_name=target_name,
+            )
+            if 'use_astar' in b:
+                use_astar_flag = bool(b.get('use_astar'))
+                v89_mode = 'mesh_astar' if use_astar_flag else 'no_mesh_recorded'
+            else:
+                use_astar_flag = (v89_mode != 'no_mesh_recorded')
+            new_fp['use_astar'] = use_astar_flag
+            if v89_mode:
+                new_fp['v89_mode'] = v89_mode
+            if old_fp.get('v89_anchors'):
+                new_fp['v89_anchors'] = old_fp['v89_anchors']
+            route['farm_profile'] = new_fp
+            for wp in (route.get('waypoints') or []):
+                if isinstance(wp, dict) and float(wp.get('farm_seconds') or 0) > 0:
+                    wp['farm_fence_radius_m'] = round(radius_m, 1)
+            self.save_routes(mid, route, activate=True)
+        self.config_set('地图', mid, patrol_routes=[route_id])
+        start_res = self.command('start', expected_patrol=(mid, [route_id]))
+        return {'ok': bool(start_res.get('ok', True)), 'route_id': route_id, 'start': start_res}
+
+    def shiny_lab_optimize_no_mesh_path(self, body: dict) -> dict:
+        """用本地 3D 碰撞/路网辅助生成路径：支持 ground（地面避障）、flight（3D防撞飞行）、hybrid（地空混合）。"""
+        import math
+        from src.map.shiny_plus import _load_nav
+
+        b = body if isinstance(body, dict) else {}
+        mid = str(b.get('map_id') or 'sprout_valley').strip() or 'sprout_valley'
+        mode = str(b.get('mode') or 'ground').strip().lower()
+        if mode not in ('ground', 'flight', 'hybrid'):
+            mode = 'ground'
+        raw_wps = [dict(w) for w in (b.get('waypoints') or []) if isinstance(w, dict)]
+        if len(raw_wps) < 2:
+            return {'ok': False, 'error': '至少需要 2 个航点（起点 + 至少 1 个目标点）才能智能补点'}
+        hard_fences = b.get('hard_fences') if isinstance(b.get('hard_fences'), list) else []
+        force_no_mesh = bool(b.get('no_mesh', False))
+        nav = None if force_no_mesh else _load_nav(self.root, mid)
+        if nav is None or hard_fences:
+            # 无 Mesh 或带用户硬围栏时：直接走轻量「2D 路网 + 硬围栏」无 Mesh A* 引擎，3 种模式均可用
+            from src.map.shiny_nav_2d import get_road_astar
+            world_map = self._vd().maps.get(mid)
+            upm = float(getattr(world_map, 'units_per_meter', 3.2768) or 3.2768)
+            road_astar = get_road_astar(self.root, mid, units_per_meter=upm)
+            max_seg_m = max(8.0, min(36.0, float(b.get('max_seg_m') or (28.0 if mode != 'ground' else 14.0))))
+            min_gap_u = 3.0 * upm
+            out_nm: list[dict] = []
+            nav_idx_nm = 0
+            added_nm = 0
+            for idx, wp in enumerate(raw_wps):
+                if idx == 0:
+                    out_nm.append(wp)
+                    continue
+                prev = out_nm[-1]
+                pa = (float(prev.get('x', 0.0)), float(prev.get('y', 0.0)))
+                if idx == 1:
+                    from src.map.shiny_nav_2d import resolve_tp_landing_xy
+                    ref0 = prev.get('departure_ref') if isinstance(prev.get('departure_ref'), dict) else None
+                    pa = resolve_tp_landing_xy(
+                        Path(self.root),
+                        mid,
+                        pa[0],
+                        pa[1],
+                        kind=str(ref0.get('kind') or '') if ref0 else None,
+                        name=str(prev.get('name') or ''),
+                    )
+                pb = (float(wp.get('x', 0.0)), float(wp.get('y', 0.0)))
+                dist_m = math.hypot(pb[0] - pa[0], pb[1] - pa[1]) / upm
+                if mode == 'flight' or (mode == 'hybrid' and dist_m > 95.0):
+                    # 飞行段：若跨越大距离按 max_seg_m 补中间航点（不走地面）
+                    if dist_m > max_seg_m * 1.25:
+                        steps = max(2, int(math.ceil(dist_m / max_seg_m)))
+                        for k in range(1, steps):
+                            t = k / steps
+                            nav_idx_nm += 1
+                            added_nm += 1
+                            out_nm.append({
+                                'id': f'wp-air-{nav_idx_nm}',
+                                'x': round(pa[0] + (pb[0] - pa[0]) * t, 2),
+                                'y': round(pa[1] + (pb[1] - pa[1]) * t, 2),
+                                'name': f'飞行补点 {nav_idx_nm}',
+                                'ground_arrival': False,
+                            })
+                    wp_air = dict(wp)
+                    wp_air['ground_arrival'] = False
+                    out_nm.append(wp_air)
+                else:
+                    pts = road_astar.find_path(pa, pb, hard_fences=hard_fences, max_seg_m=max_seg_m)
+                    for px, py in pts[1:-1]:
+                        lx, ly = (pa if len(out_nm) == 1 else (float(out_nm[-1].get('x', 0.0)), float(out_nm[-1].get('y', 0.0))))
+                        if math.hypot(px - lx, py - ly) < min_gap_u or math.hypot(px - pb[0], py - pb[1]) < min_gap_u:
+                            continue
+                        nav_idx_nm += 1
+                        added_nm += 1
+                        out_nm.append({
+                            'id': f'wp-nav-{nav_idx_nm}',
+                            'x': round(float(px), 2),
+                            'y': round(float(py), 2),
+                            'name': f'A*避障 {nav_idx_nm}',
+                            'ground_arrival': True,
+                            'realtime_astar': True,
+                            'farm_seconds': 0.0,
+                            'farm_fence_radius_m': 0.0,
+                        })
+                    out_nm.append(wp)
+            return {
+                'ok': True,
+                'map_id': mid,
+                'mode': mode,
+                'waypoints': out_nm,
+                'added_count': added_nm,
+                'phases': {'road_2d_astar': max(0, len(raw_wps) - 1)},
+                'navmesh_used': False,
+            }
+        max_seg_m = max(8.0, min(36.0, float(b.get('max_seg_m') or (28.0 if mode != 'ground' else 14.0))))
+        upm = float(getattr(nav, 'units_per_meter', 3.2768) or 3.2768)
+        min_gap_u = 3.0 * upm
+
+        out: list[dict] = []
+        nav_idx = 0
+        added_count = 0
+        phase_counts: dict[str, int] = {}
+
+        def _append_ground_pts(pts: list[tuple[float, float]], pb: tuple[float, float], label_prefix: str = '避障点') -> None:
+            nonlocal nav_idx, added_count
+            for px, py in pts[1:-1]:
+                lx, ly = float(out[-1].get('x', 0.0)), float(out[-1].get('y', 0.0))
+                if math.hypot(px - lx, py - ly) < min_gap_u:
+                    continue
+                if math.hypot(px - pb[0], py - pb[1]) < min_gap_u:
+                    continue
+                nav_idx += 1
+                added_count += 1
+                out.append({
+                    'id': f'wp-nav-{nav_idx}',
+                    'x': round(float(px), 2),
+                    'y': round(float(py), 2),
+                    'name': f'{label_prefix} {nav_idx}',
+                    'ground': True,
+                    'farm_seconds': 0.0,
+                    'farm_fence_radius_m': 0.0,
+                })
+
+        def _append_flight_pts(fpts: list[dict], pb: tuple[float, float], *, include_end: bool = False) -> None:
+            nonlocal nav_idx, added_count
+            seq = fpts[1:] if include_end else fpts[1:-1]
+            for fp in seq:
+                px, py = float(fp['x']), float(fp['y'])
+                lx, ly = float(out[-1].get('x', 0.0)), float(out[-1].get('y', 0.0))
+                if math.hypot(px - lx, py - ly) < min_gap_u:
+                    continue
+                if not include_end and math.hypot(px - pb[0], py - pb[1]) < min_gap_u:
+                    continue
+                nav_idx += 1
+                added_count += 1
+                climb_s = float(fp.get('climb_s') or 0.0)
+                wp_item: dict = {
+                    'id': f'wp-air-{nav_idx}',
+                    'x': round(px, 2),
+                    'y': round(py, 2),
+                    'name': f'3D飞行 {nav_idx}',
+                    'ground': False,
+                }
+                if abs(climb_s) >= 0.35:
+                    wp_item['altitude_seconds'] = round(climb_s, 2)
+                    wp_item['altitude_mode'] = 'smooth'
+                out.append(wp_item)
+
+        for idx, wp in enumerate(raw_wps):
+            if idx == 0:
+                out.append(wp)
+                continue
+            prev = out[-1]
+            pa = (float(prev.get('x', 0.0)), float(prev.get('y', 0.0)))
+            if idx == 1:
+                from src.map.shiny_nav_2d import resolve_tp_landing_xy
+                ref0 = prev.get('departure_ref') if isinstance(prev.get('departure_ref'), dict) else None
+                pa = resolve_tp_landing_xy(
+                    Path(self.root),
+                    mid,
+                    pa[0],
+                    pa[1],
+                    kind=str(ref0.get('kind') or '') if ref0 else None,
+                    name=str(prev.get('name') or ''),
+                )
+            pb = (float(wp.get('x', 0.0)), float(wp.get('y', 0.0)))
+            if mode == 'ground':
+                pts = nav.find_ground_path(pa, pb, max_seg_m=max_seg_m)
+                if pts and len(pts) > 2:
+                    _append_ground_pts(pts, pb, '避障点')
+                phase_counts['ground'] = phase_counts.get('ground', 0) + 1
+                out.append(wp)
+            elif mode == 'flight':
+                fpts = nav.find_flight_path(pa, pb, max_seg_m=max_seg_m)
+                if fpts and len(fpts) > 2:
+                    _append_flight_pts(fpts, pb, include_end=False)
+                wp_air = dict(wp)
+                wp_air['ground'] = False
+                if fpts:
+                    last_c = float(fpts[-1].get('climb_s') or 0.0)
+                    if abs(last_c) >= 0.35 and not wp_air.get('altitude_seconds'):
+                        wp_air['altitude_seconds'] = round(last_c, 2)
+                        wp_air['altitude_mode'] = 'smooth'
+                phase_counts['flight'] = phase_counts.get('flight', 0) + 1
+                out.append(wp_air)
+            else:
+                plan = nav.plan_ground_air_transition(pa, pb)
+                legs = plan.get('legs') or []
+                for leg in legs:
+                    ph = str(leg.get('phase') or '')
+                    lpts = leg.get('points') or []
+                    phase_counts[ph] = phase_counts.get(ph, 0) + 1
+                    if ph in ('ground', 'ground_exit', 'ground_approach'):
+                        xy_list = [(float(p['x']), float(p['y'])) for p in lpts]
+                        if len(xy_list) >= 2:
+                            if ph == 'ground_exit':
+                                # 地面走到开阔起飞坪，把起飞坪本身作为衔接点加入
+                                _append_ground_pts(xy_list, pb, '出遮挡')
+                                tx, ty = xy_list[-1]
+                                if math.hypot(tx - float(out[-1]['x']), ty - float(out[-1]['y'])) >= min_gap_u:
+                                    nav_idx += 1
+                                    added_count += 1
+                                    out.append({
+                                        'id': f'wp-takeoff-{nav_idx}',
+                                        'x': round(tx, 2),
+                                        'y': round(ty, 2),
+                                        'name': f'开阔起飞坪 {nav_idx}',
+                                        'ground': True,
+                                    })
+                            elif ph == 'ground_approach':
+                                lx0, ly0 = xy_list[0]
+                                if math.hypot(lx0 - float(out[-1]['x']), ly0 - float(out[-1]['y'])) >= min_gap_u:
+                                    nav_idx += 1
+                                    added_count += 1
+                                    out.append({
+                                        'id': f'wp-land-{nav_idx}',
+                                        'x': round(lx0, 2),
+                                        'y': round(ly0, 2),
+                                        'name': f'开阔降落坪 {nav_idx}',
+                                        'ground': False,
+                                        'ground_arrival': True,
+                                    })
+                                _append_ground_pts(xy_list, pb, '落地进点')
+                            else:
+                                _append_ground_pts(xy_list, pb, '避障点')
+                    elif ph == 'flight' and len(lpts) >= 2:
+                        _append_flight_pts(lpts, pb, include_end=False)
+                wp_end = dict(wp)
+                if plan.get('mode') == 'flight':
+                    wp_end['ground'] = False
+                elif plan.get('mode') == 'ground' or any(l.get('phase') == 'ground_approach' for l in legs):
+                    wp_end['ground'] = True
+                out.append(wp_end)
+
+        return {
+            'ok': True,
+            'map_id': mid,
+            'mode': mode,
+            'waypoints': out,
+            'added_count': added_count,
+            'phases': phase_counts,
+            'navmesh_used': True,
+        }
+
+    # ── 统一刷闪工坊 API（无 Mesh 2D 路网 + 软/硬围栏 + 奇波搜索自动生线）──
+
+    def shiny_workshop_catalog(self, map_id: str) -> dict:
+        from src.map.shiny_nav_2d import build_workshop_catalog
+        mid = str(map_id or 'sprout_valley').strip() or 'sprout_valley'
+        world_map = self._vd().maps.get(mid)
+        if world_map is None:
+            return {'ok': False, 'error': f'未知地图：{mid}', 'nav2d_available': False, 'mesh_available': False, 'species': []}
+        payload = self._vd().map_payload()
+        map_obj = next((m for m in payload.get('maps', []) if m.get('id') == mid), None)
+        return build_workshop_catalog(Path(self.root), world_map, mid, map_payload_obj=map_obj)
+
+    def shiny_workshop_plan(self, body: dict) -> dict:
+        from src.map.shiny_nav_2d import plan_workshop_route_for_species
+        b = body if isinstance(body, dict) else {}
+        mid = str(b.get('map_id') or 'sprout_valley').strip() or 'sprout_valley'
+        world_map = self._vd().maps.get(mid)
+        if world_map is None:
+            return {'ok': False, 'error': f'未知地图：{mid}'}
+        payload = self._vd().map_payload()
+        map_obj = next((m for m in payload.get('maps', []) if m.get('id') == mid), None)
+        species = b.get('species') if isinstance(b.get('species'), list) else []
+        selected_points = b.get('selected_points') if isinstance(b.get('selected_points'), list) else None
+        hard_fences = b.get('hard_fences') if isinstance(b.get('hard_fences'), list) else []
+        zone_radius_m = float(b.get('zone_radius_m', 24.0) or 24.0)
+        patrol_loop_repeats = int(b.get('patrol_loop_repeats', 1) if b.get('patrol_loop_repeats') is not None else 1)
+        realtime_astar = bool(b.get('realtime_astar', True))
+        return plan_workshop_route_for_species(
+            Path(self.root),
+            world_map,
+            mid,
+            species,
+            selected_points=selected_points,
+            map_payload_obj=map_obj,
+            hard_fences=hard_fences,
+            zone_radius_m=zone_radius_m,
+            patrol_loop_repeats=patrol_loop_repeats,
+            realtime_astar=realtime_astar,
+        )
+
+    def shiny_workshop_inset_loop(self, body: dict) -> dict:
+        from src.map.shiny_nav_2d import generate_inset_patrol_loop
+        b = body if isinstance(body, dict) else {}
+        mid = str(b.get('map_id') or 'sprout_valley').strip() or 'sprout_valley'
+        world_map = self._vd().maps.get(mid)
+        upm = float(getattr(world_map, 'units_per_meter', 3.2768) or 3.2768)
+        soft_fence = b.get('soft_fence') or []
+        hard_fences = b.get('hard_fences') or []
+        inset_ratio = float(b.get('inset_ratio', 0.40) or 0.40)
+        loop = generate_inset_patrol_loop(
+            soft_fence,
+            inset_ratio=inset_ratio,
+            hard_fences=hard_fences,
+            units_per_meter=upm,
+            root=Path(self.root),
+            map_id=mid,
+        )
+        return {'ok': True, 'patrol_loop': loop}
+
+    def shiny_workshop_generate_hard_fences(self, body: dict) -> dict:
+        from src.map.shiny_nav_2d import generate_hard_fences_from_mesh
+        b = body if isinstance(body, dict) else {}
+        mid = str(b.get('map_id') or 'sprout_valley').strip() or 'sprout_valley'
+        focus_pts: list[list[float]] = []
+        for w in (b.get('waypoints') or []):
+            if isinstance(w, dict) and 'x' in w and 'y' in w:
+                focus_pts.append([float(w['x']), float(w['y'])])
+                for pt in (w.get('soft_fence') or []):
+                    if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                        focus_pts.append([float(pt[0]), float(pt[1])])
+        buffer_m = float(b.get('buffer_m', 140.0) or 140.0)
+        return generate_hard_fences_from_mesh(Path(self.root), mid, focus_pts, buffer_m=buffer_m)

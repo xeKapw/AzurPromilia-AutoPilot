@@ -90,12 +90,13 @@ class WgcCapture:
     FUTURE_TOLERANCE = 0.05
 
     def __init__(self, geometry: ClientGeometry, *, factory=None, geometry_reader=None,
-                 clock=time.perf_counter):
+                 clock=time.perf_counter, min_frame_interval=0.0):
         if not geometry.valid():
             raise GeometryChanged("无效客户区")
         self.geometry = geometry
         self._geometry_reader = geometry_reader or client_geometry
         self._clock = clock
+        self._min_frame_interval = min_frame_interval
         self._condition = threading.Condition()
         self._latest = None
         self._last_source_timestamp = 0.0
@@ -143,7 +144,8 @@ class WgcCapture:
             if not math.isfinite(timestamp) or age > self.MAX_AGE or age < -self.FUTURE_TOLERANCE:
                 return
             with self._condition:
-                if timestamp <= self._last_source_timestamp:
+                if (timestamp <= self._last_source_timestamp
+                        or timestamp - self._last_source_timestamp < self._min_frame_interval):
                     return
             before = self._geometry_reader(self.geometry.hwnd)
             if before != self.geometry:

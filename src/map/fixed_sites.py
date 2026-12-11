@@ -310,7 +310,8 @@ def _candidate(site):
 
 def score_catalog_sites_joint(record, sites, *, units_per_meter, ground_z_fn=None,
                               current_pose=None, current_bearing_deg=None,
-                              error_m=3.0, merge_radius_m=38.0) -> dict:
+                              error_m=3.0, merge_radius_m=38.0,
+                              allow_region_merge=True) -> dict:
     """多帧 2D 方位射线 + 多帧 3D 浮标球面距离联合打分器（奇波蛋与特殊奇波共用）。
 
     - 2D 射线：汇总 `bearing_track`（兼容 `pose` 与 `player_pose`）及当前帧方位，计算命中率、平均角误差与视差张角。
@@ -529,6 +530,16 @@ def score_catalog_sites_joint(record, sites, *, units_per_meter, ground_z_fn=Non
     far_comp = [s for s in competitors
                 if math.hypot(s['sx'] - top['sx'], s['sy'] - top['sy']) / units > merge_radius_m]
     if close_comp and not far_comp:
+        if not allow_region_merge:
+            reason = ('joint_2d_3d_confirmed' if dual_ok
+                      else 'multiframe_2d_ray' if ray2d_ok
+                      else 'multiframe_3d_sphere')
+            return dict(
+                status='associated', reason=reason,
+                site_id=top['site'].get('site_id'),
+                catalog_position=[round(top['sx'], 1), round(top['sy'], 1)],
+                candidates=cands, total_candidates=1, evidence=ev,
+            )
         cluster = [top] + close_comp
         w_sum = sum(max(0.1, s['joint_score']) for s in cluster)
         cx = sum(s['sx'] * max(0.1, s['joint_score']) for s in cluster) / w_sum
@@ -642,12 +653,13 @@ def associate_egg_site(record, catalog, *, units_per_meter, source_fresh=False, 
                         aux_dist = abs(range_m - d_est)
                     hits.append((difference, site, gate, aux_dist))
             hits.sort(key=lambda hit: (hit[3] if hit[3] is not None else 9999.0, hit[0], hit[1]['site_id']))
-            # 优先使用多帧 2D 方位 + 多帧 3D 浮标球面距联合打分器（支持近距竞争点自动区域合并）
+            # 优先使用多帧 2D 方位 + 多帧 3D 浮标球面距联合打分器（奇波蛋不做区域合并，直接选最优单点）
             joint = score_catalog_sites_joint(
                 row, [h[1] for h in hits] if hits else list(_entries(cat, 'eggs', {'egg'})),
                 units_per_meter=units, ground_z_fn=ground_z_fn,
                 current_pose=projection.player_pose, current_bearing_deg=bearing,
                 error_m=error_m,
+                allow_region_merge=False,
             )
             j_status = joint.get('status') if isinstance(joint, dict) else None
             if j_status in ('associated', 'region_merged') and joint.get('catalog_position'):

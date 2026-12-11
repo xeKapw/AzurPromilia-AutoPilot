@@ -232,6 +232,8 @@ export function RouteHubPage() {
           document: pending.document,
           bundleDoc,
           filename: pending.filename,
+          routeKind: pending.routeKind ?? (pending.route.farm_profile ? 'shiny' : 'patrol'),
+          isShiny: Boolean(pending.route.farm_profile),
           appVersion: CLIENT_APP_VERSION,
         },
         ROUTE_HUB_ORIGIN,
@@ -244,6 +246,8 @@ export function RouteHubPage() {
           route: pending.route,
           document: pending.document,
           filename: pending.filename,
+          routeKind: pending.routeKind ?? (pending.route.farm_profile ? 'shiny' : 'patrol'),
+          isShiny: Boolean(pending.route.farm_profile),
           appVersion: CLIENT_APP_VERSION,
         },
         ROUTE_HUB_ORIGIN,
@@ -324,7 +328,10 @@ export function RouteHubPage() {
             if (!allowedMaps.has(targetMap)) {
               throw new Error(`不支持的目标地图：${targetMap || '(空)'}`)
             }
-            const checked = await api.routeImport(targetMap, doc)
+            const normalizedDoc = 'route' in doc && doc.route && typeof doc.route === 'object'
+              ? doc
+              : { schema_version: 2, map_id: targetMap, route: doc }
+            const checked = await api.routeImport(targetMap, normalizedDoc)
             const hubItemId = String(item?.id || '').trim()
             const targetFolder = resolveHubImportFolder(
               data as Record<string, unknown>,
@@ -366,6 +373,7 @@ export function RouteHubPage() {
             const matched = existingList.find(
               (r) =>
                 !r.is_default &&
+                Boolean(r.farm_profile) === Boolean(p.route.farm_profile) &&
                 (r.folder || '').trim() === p.folder &&
                 (r.id === p.route.id || r.id === hubId || (desiredName && (r.name || '').trim() === desiredName)),
             )
@@ -452,6 +460,7 @@ export function RouteHubPage() {
               requestId,
               ok: true,
               count: importedNames.length,
+              shinyCount: prepared.filter((p) => Boolean(p.route.farm_profile)).length,
               names: importedNames,
             },
             ROUTE_HUB_ORIGIN,

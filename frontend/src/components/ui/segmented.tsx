@@ -8,12 +8,14 @@ export function Segmented({
   onValueChange,
   options,
   className,
+  compact,
   'aria-label': ariaLabel,
 }: {
   value: string
   onValueChange: (v: string) => void
   options: { value: string; label: ReactNode; hint?: string; disabled?: boolean }[]
   className?: string
+  compact?: boolean
   'aria-label'?: string
 }) {
   return (
@@ -32,7 +34,8 @@ export function Segmented({
           title={o.hint}
           disabled={o.disabled}
           className={cn(
-            'h-8 rounded-lg px-3 text-[13px] text-muted-foreground transition-all outline-none',
+            'rounded-lg px-3 text-[13px] text-muted-foreground transition-all outline-none',
+            compact ? 'h-7 px-1.5 text-[11px]' : 'h-8',
             'hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-45',
             'data-[state=on]:bg-card data-[state=on]:font-medium data-[state=on]:text-foreground data-[state=on]:shadow-sm',
           )}

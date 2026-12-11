@@ -5,7 +5,9 @@ import { useMapReadiness } from '@/lib/queries'
 import { useEffect, useRef, useState } from 'react'
 import { useEngine } from '@/stores/engine'
 import { isTaskActive } from '@/lib/patrol-state'
-import { Copy, Download, ShieldQuestion, Upload } from 'lucide-react'
+import { Copy, Download, ShieldQuestion, Upload, X } from 'lucide-react'
+import { useEggThiefResults } from '@/lib/useEggThiefResults'
+import { eggThiefResultCross, eggThiefResultForDiscovery } from '@/lib/egg-thief'
 import { Panel } from '@/components/shell/Panel'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -92,6 +94,7 @@ export function DiscoveriesPanel() {
   const refreshCycle = useRefreshCycle()
   const sightings = useSightings(mid)
   const eggs = useEggs(mid)
+  const eggThiefResults = useEggThiefResults(mid, mapContext.ready)
   const viewer = useViewer(mid, null)
   const geometry = useGeometry(mid)
   const health = useHealth()
@@ -106,7 +109,8 @@ export function DiscoveriesPanel() {
   const [exportMode, setExportMode] = useState(false)
   const [selectedExportKeys, setSelectedExportKeys] = useState<string[]>([])
   const [exportingProgress, setExportingProgress] = useState<string | null>(null)
-  const [kindFilter, setKindFilter] = useState<'all' | 'sightings' | 'eggs' | 'suspected'>('all')
+  const [kindFilter, setKindFilter] = useState<'all' | 'sightings' | 'eggs'>('all')
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'vanished' | 'captured' | 'false_positive'>('active')
   const [scopeFilter, setScopeFilter] = useState<string>('all')
   const [weakPage, setWeakPage] = useState(1)
   const [previewKey, setPreviewKey] = useState<string | null>(null)
@@ -285,11 +289,9 @@ export function DiscoveriesPanel() {
     || (scopeFilter.startsWith('run:') && availableRunIds.includes(scopeFilter.slice(4)))
     ? scopeFilter
     : 'all'
-  const matchesDiscoveryScope = (item: Discovery, kind: 'sightings' | 'eggs') => {
+  const matchesDiscoveryScope = (item: Discovery, _kind: 'sightings' | 'eggs') => {
     if (effectiveScope === 'all') return true
     if (effectiveScope === 'today') {
-      // 特殊奇波与奇波蛋统一按北京时间每日 04:00 刷新过期（蛋同时剔除已消失记录）
-      if (kind === 'eggs' && item.vanished) return false
       return isFresh(item, refreshCycle)
     }
     if (effectiveScope.startsWith('run:')) {
@@ -302,20 +304,6 @@ export function DiscoveriesPanel() {
   }
   const displayed = allDisplayed.filter(({ item, kind }) => matchesDiscoveryScope(item, kind))
   const excluded = excludedEvidence(sightings.data, eggs.data).filter(({ item }) => item.map_id === mid)
-  // 疑似筛选同时涵盖特殊奇波与奇波蛋的疑似/待确认/未知闪烁记录
-  const suspectedEntries: EvidenceTarget[] = displayed
-    .filter(({ item, kind }) => {
-      const k = `${kind}:${item.group_id ?? item.ref}`
-      if (reviews[k]) return false
-      return isSuspectedDiscovery(item)
-    })
-    .map((entry) => ({
-      ...entry,
-      item: { ...entry.item, suspected_review: true },
-    }))
-  useEffect(() => {
-    if (kindFilter === 'suspected' && !suspectedEntries.length) setKindFilter('all')
-  }, [kindFilter, suspectedEntries.length])
 
   // 从地图点击特殊奇波/奇波蛋跳到发现页时，自动滚动侧边栏定位到对应记录卡片
   useEffect(() => {
@@ -324,12 +312,13 @@ export function DiscoveriesPanel() {
       const el = document.querySelector<HTMLElement>(`[data-discovery-key="${CSS.escape(selected)}"]`)
       if (el) {
         el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-      } else if (kindFilter !== 'all') {
+      } else if (kindFilter !== 'all' || statusFilter !== 'all') {
         setKindFilter('all')
+        setStatusFilter('all')
       }
     })
     return () => cancelAnimationFrame(raf)
-  }, [selected, kindFilter, mapContext.ready, displayed.length, suspectedEntries.length])
+  }, [selected, kindFilter, statusFilter, mapContext.ready, displayed.length])
   const active = [...displayed, ...excluded].find(
     ({ item, kind, excluded: isExcluded }) => discoveryKey(kind, item, isExcluded) === selected,
   )
@@ -390,15 +379,51 @@ export function DiscoveriesPanel() {
 
   if (!mapContext.ready) return <MapReadinessPanel title="发现" context={mapContext} />
 
-  const sightingsCount = displayed.filter((e) => e.kind === 'sightings' && !reviews[`${e.kind}:${e.item.group_id ?? e.item.ref}`]).length
-  const eggsCount = displayed.filter((e) => e.kind === 'eggs' && !reviews[`${e.kind}:${e.item.group_id ?? e.item.ref}`]).length
-  const unarchivedCount = displayed.filter((e) => !reviews[`${e.kind}:${e.item.group_id ?? e.item.ref}`]).length
-  const filteredDisplayed = kindFilter === 'suspected' ? []
-    : kindFilter === 'all' ? displayed : displayed.filter((e) => e.kind === kindFilter)
-  const activeCards = kindFilter === 'suspected'
-    ? suspectedEntries
-    : filteredDisplayed.filter(({ item, kind }) => !reviews[`${kind}:${item.group_id ?? item.ref}`])
-  const archivedCards = displayed.filter(({ item, kind }) => Boolean(reviews[`${kind}:${item.group_id ?? item.ref}`]))
+  type DiscoveryStatus = 'active' | 'vanished' | 'captured' | 'false_positive'
+  const getDiscoveryStatus = (item: Discovery, kind: 'sightings' | 'eggs'): DiscoveryStatus => {
+    const k = `${kind}:${item.group_id ?? item.ref}`
+    const rev = reviews[k]?.status
+    if (rev === 'false_positive') return 'false_positive'
+    if (rev === 'captured') return 'captured'
+    if (kind === 'eggs' && isFresh(item, refreshCycle)) {
+      const eggRes = eggThiefResultForDiscovery(eggThiefResults.index, item)
+      if (eggRes?.status === 'success') return 'captured'
+    }
+    if ((kind === 'eggs' && item.vanished) || !isFresh(item, refreshCycle)) return 'vanished'
+    return 'active'
+  }
+  const matchesStatus = (item: Discovery, kind: 'sightings' | 'eggs', filter: 'all' | DiscoveryStatus) =>
+    filter === 'all' ? true : getDiscoveryStatus(item, kind) === filter
+
+  const activeSightingsCount = displayed.filter((e) => e.kind === 'sightings' && getDiscoveryStatus(e.item, e.kind) === 'active').length
+  const activeEggsCount = displayed.filter((e) => e.kind === 'eggs' && getDiscoveryStatus(e.item, e.kind) === 'active').length
+  const scanRunsCount = (() => {
+    if (effectiveScope.startsWith('run:')) return 1
+    if (effectiveScope === 'today') {
+      const todayRunCount = (viewer.data?.runs ?? []).filter((r) => {
+        const ts = Number((r as { finished_at?: number; started_at?: number }).finished_at ?? (r as { started_at?: number }).started_at ?? 0)
+        return Number.isFinite(ts) && ts >= refreshCycle
+      }).length
+      const todayFromDiscoveries = [...runTimestamps.values()].filter((ts) => ts >= refreshCycle).length
+      return Math.max(todayRunCount, todayFromDiscoveries)
+    }
+    return Math.max(viewer.data?.runs.length ?? 0, availableRunIds.length)
+  })()
+
+  const statusMatchedAll = displayed.filter(({ item, kind }) => matchesStatus(item, kind, statusFilter))
+  const sightingsCount = statusMatchedAll.filter((e) => e.kind === 'sightings').length
+  const eggsCount = statusMatchedAll.filter((e) => e.kind === 'eggs').length
+  const categoryAllCount = statusMatchedAll.length
+
+  const kindMatchedAll = kindFilter === 'all' ? displayed : displayed.filter((e) => e.kind === kindFilter)
+  const statusCounts = {
+    all: kindMatchedAll.length,
+    active: kindMatchedAll.filter(({ item, kind }) => getDiscoveryStatus(item, kind) === 'active').length,
+    vanished: kindMatchedAll.filter(({ item, kind }) => getDiscoveryStatus(item, kind) === 'vanished').length,
+    captured: kindMatchedAll.filter(({ item, kind }) => getDiscoveryStatus(item, kind) === 'captured').length,
+    false_positive: kindMatchedAll.filter(({ item, kind }) => getDiscoveryStatus(item, kind) === 'false_positive').length,
+  }
+  const activeCards = kindMatchedAll.filter(({ item, kind }) => matchesStatus(item, kind, statusFilter))
   type UnifiedRecordRow = {
     id: string
     tier: 'confirmed' | 'suspected' | 'unknown' | 'weak'
@@ -602,15 +627,11 @@ export function DiscoveriesPanel() {
       )}
 
       {/* 顶部概览计数 */}
-      <div className="grid grid-cols-3 gap-2" title="按已定位的特殊奇波与奇波蛋组计数">
+      <div className="grid grid-cols-3 gap-2" title="当前筛选范围内有效的特殊奇波、奇波蛋与扫描记录数">
         {[
-          [
-            '特殊奇波',
-            entries.filter((e) => e.kind === 'sightings' && isFresh(e.item, refreshCycle) && located(e.item)).length,
-            'text-primary',
-          ],
-          ['奇波蛋', eggs.data?.located_count ?? 0, 'text-warning'],
-          ['扫描记录', viewer.data?.runs.length ?? 0, 'text-foreground'],
+          ['特殊奇波', activeSightingsCount, 'text-primary'],
+          ['奇波蛋', activeEggsCount, 'text-warning'],
+          ['扫描记录', scanRunsCount, 'text-foreground'],
         ].map(([label, value, tone]) => (
           <div key={String(label)} className="rounded-xl border border-border/60 bg-muted/25 px-3 py-2">
             <div className={cn('font-mono text-lg font-semibold tabular-nums', String(tone))}>{value}</div>
@@ -627,14 +648,13 @@ export function DiscoveriesPanel() {
           {message && <p role="status" className="rounded-lg border border-primary/25 bg-primary/5 px-2.5 py-1.5 text-primary">{message}</p>}
         </div>
       )}
-      {/* 统一发现列表（同列表展示：已确认 + 疑似 + 纯闪烁未知） */}
+      {/* 类别筛选：全部 / 特殊奇波 / 奇波蛋 */}
       <div className="mt-3 flex items-center justify-between gap-2">
         <div className="flex flex-1 items-center gap-1 rounded-xl bg-muted/60 p-1 text-xs" role="group" aria-label="按类别筛选发现">
           {([
-            ['all', `全部 ${unarchivedCount}`],
+            ['all', `全部 ${categoryAllCount}`],
             ['sightings', `特殊奇波 ${sightingsCount}`],
             ['eggs', `奇波蛋 ${eggsCount}`],
-            ...(suspectedEntries.length ? [['suspected', `疑似 ${suspectedEntries.length}`] as const] : []),
           ] as const).map(([key, label]) => (
             <button
               key={key}
@@ -654,6 +674,32 @@ export function DiscoveriesPanel() {
         </div>
       </div>
 
+      {/* 状态筛选：全部 / 确认·疑似 / 已消失 / 已捕获 / 已归档（误报） */}
+      <div className="mt-1.5 flex flex-wrap items-center gap-1 rounded-xl bg-muted/45 p-1 text-xs" role="group" aria-label="按状态筛选发现">
+        {([
+          ['all', `全部 ${statusCounts.all}`],
+          ['active', `确认/疑似 ${statusCounts.active}`],
+          ['captured', `已捕获 ${statusCounts.captured}`],
+          ['vanished', `已消失 ${statusCounts.vanished}`],
+          ['false_positive', `误报 ${statusCounts.false_positive}`],
+        ] as const).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => {
+              if (selected) setSelected(null)
+              setStatusFilter(key)
+            }}
+            className={cn(
+              'rounded-lg px-2 py-1 text-center text-[11px] font-medium transition-all outline-none focus-visible:ring-[3px] focus-visible:ring-ring',
+              statusFilter === key ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground',
+            )}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
       <div className="mt-2.5 flex flex-col gap-2">
         {sightings.isPending || eggs.isPending ? (
           <p className="py-6 text-center text-xs text-muted-foreground">加载发现…</p>
@@ -665,8 +711,9 @@ export function DiscoveriesPanel() {
         ) : (
           activeCards.map(({ item, kind }) => {
             const key = `${kind}:${item.group_id ?? item.ref}`
+            const eggResult = kind === 'eggs' && isFresh(item, refreshCycle) ? eggThiefResultForDiscovery(eggThiefResults.index, item) : null
             const isLoc = located(item)
-            const pos = isLoc ? (item.position as [number, number]) : estimatedPoint(item)
+            const pos = eggResult?.position ?? (isLoc ? (item.position as [number, number]) : estimatedPoint(item))
             const isUnknownFlash = item.classification === 'unknown_flashing'
             const possible = kind === 'sightings' && !isUnknownFlash && pos ? nearbyPossibleSpecies(pos, geometry.data?.spawns) : []
             const expiry = !isUnknownFlash ? specialKiboExpiry(item.last_seen) : null
@@ -729,11 +776,14 @@ export function DiscoveriesPanel() {
                       ?
                     </span>
                   ) : (
-                    <SpeciesPortrait
-                      icon={kind === 'eggs' ? 'egg' : 'special'}
-                      name={kind === 'eggs' ? '奇波蛋' : '特殊奇波'}
-                      className={cn('size-6 shrink-0', isSus && 'opacity-55')}
-                    />
+                    <span className="relative size-6 shrink-0">
+                      <SpeciesPortrait
+                        icon={kind === 'eggs' ? 'egg' : 'special'}
+                        name={kind === 'eggs' ? '奇波蛋' : '特殊奇波'}
+                        className={cn('size-6', isSus && 'opacity-55')}
+                      />
+                      {eggThiefResultCross(eggResult) && <X aria-hidden className="absolute inset-0 size-6 text-red-600" strokeWidth={3} />}
+                    </span>
                   )}
                   {kind === 'sightings' && possible.length > 0 && (
                     <div className="flex shrink-0 items-center -space-x-1" title={`可能刷新：${possible.map((s) => s.name).join(' / ')}`}>
@@ -795,6 +845,7 @@ export function DiscoveriesPanel() {
                   )}
                 </div>
 
+
                 {/* 第二行：截图证据 + 任务编号 + 观测/时间 + 误报/已捕获 */}
                 <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
                   {item.evidence_image?.status === 'available' && runTag && (
@@ -822,38 +873,60 @@ export function DiscoveriesPanel() {
                       {item.observations}次观测{stamp(item.last_seen) ? ` · ${stamp(item.last_seen)}` : ''}
                     </span>
                   )}
-                  {Boolean(item.suspected_review) && kindFilter === 'suspected' ? (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="h-6 border-destructive/40 px-2 text-[11px] text-destructive hover:bg-destructive/10"
-                      disabled={locked}
-                      onClick={() => void apply(kind, item.members?.map((m) => m.ref) ?? [item.ref], 'dismiss', true)}
-                    >
-                      删除
-                    </Button>
-                  ) : (
-                    <>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="h-6 px-2 text-[11px]"
-                        disabled={reviewLocked}
-                        onClick={() => void handleReview(key, 'false_positive')}
-                      >
-                        误报
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="default"
-                        className="h-6 px-2 text-[11px]"
-                        disabled={reviewLocked}
-                        onClick={() => void handleReview(key, 'captured')}
-                      >
-                        已捕获
-                      </Button>
-                    </>
-                  )}
+                  {(() => {
+                    const cardStatus = getDiscoveryStatus(item, kind)
+                    const hasReview = Boolean(reviews[key])
+                    if (hasReview) {
+                      return (
+                        <div className="flex items-center gap-1.5">
+                          <span className={cn(
+                            'rounded-full px-2 py-0.5 text-[10px] font-medium',
+                            cardStatus === 'captured'
+                              ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                              : 'bg-warning/15 text-warning',
+                          )}>
+                            {cardStatus === 'captured' ? '已捕获' : '误报'}
+                          </span>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-6 px-2 text-[11px]"
+                            disabled={reviewLocked}
+                            onClick={() => void handleReview(key, 'active')}
+                          >
+                            恢复
+                          </Button>
+                        </div>
+                      )
+                    }
+                    return (
+                      <div className="flex items-center gap-1.5">
+                        {cardStatus === 'vanished' && (
+                          <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                            {kind === 'eggs' && item.vanished ? '已消失' : '已过期'}
+                          </span>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-6 px-2 text-[11px]"
+                          disabled={reviewLocked}
+                          onClick={() => void handleReview(key, 'false_positive')}
+                        >
+                          误报
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="default"
+                          className="h-6 px-2 text-[11px]"
+                          disabled={reviewLocked}
+                          onClick={() => void handleReview(key, 'captured')}
+                        >
+                          已捕获
+                        </Button>
+                      </div>
+                    )
+                  })()}
                 </div>
 
                 {/* 展开截图证据 */}
@@ -893,92 +966,6 @@ export function DiscoveriesPanel() {
         )}
       </div>
 
-      {/* 已归档记录（默认折叠） */}
-      {archivedCards.length > 0 && (
-        <details className="mt-3 rounded-xl border border-border/60 bg-muted/15 px-3 py-2 text-xs">
-          <summary className="cursor-pointer select-none font-medium text-muted-foreground hover:text-foreground">
-            已归档记录（{archivedCards.length}）
-          </summary>
-          <div className="mt-2 flex flex-col gap-1.5">
-            {archivedCards.map(({ item, kind }) => {
-              const key = `${kind}:${item.group_id ?? item.ref}`
-              const rev = reviews[key]
-              const isCaptured = rev?.status === 'captured'
-              const pos = located(item) ? (item.position as [number, number]) : estimatedPoint(item)
-              const runTag = String(item.evidence_run_id ?? item.run_id ?? '').trim()
-              const isChecked = selectedExportKeys.includes(key)
-              const toggleOrFocus = () => {
-                if (exportMode && runTag) {
-                  toggleExportKey(key)
-                  return
-                }
-                setSelected(key)
-                if (pos) mapController.flyTo(pos[0], pos[1])
-              }
-              return (
-                <div
-                  key={key}
-                  role="button"
-                  tabIndex={0}
-                  onClick={toggleOrFocus}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault()
-                      toggleOrFocus()
-                    }
-                  }}
-                  className={cn(
-                    'flex cursor-pointer items-center gap-1.5 rounded-lg border px-2 py-1.5 transition-colors hover:bg-muted/45',
-                    exportMode && isChecked
-                      ? 'border-primary/65 bg-primary/[0.08]'
-                      : 'border-border/50 bg-background/70',
-                  )}
-                >
-                  {exportMode && runTag && (
-                    <span onClick={(e) => e.stopPropagation()} className="flex shrink-0 items-center">
-                      <Checkbox
-                        checked={isChecked}
-                        onCheckedChange={() => toggleExportKey(key)}
-                        aria-label={`选择导出已归档任务 #${runTag.slice(0, 8)}`}
-                      />
-                    </span>
-                  )}
-                  <SpeciesPortrait
-                    icon={kind === 'eggs' ? 'egg' : 'special'}
-                    name={kind === 'eggs' ? '奇波蛋' : '特殊奇波'}
-                    className="size-5 shrink-0"
-                  />
-                  <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground tabular-nums">
-                    {pos ? `(${pos[0].toFixed(1)}, ${pos[1].toFixed(1)})` : '未定位'}
-                  </span>
-                  <span
-                    className={cn(
-                      'shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium',
-                      isCaptured
-                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                        : 'bg-warning/15 text-warning',
-                    )}
-                  >
-                    {isCaptured ? '已捕获' : '误报'}
-                  </span>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-6 px-1.5 text-[11px] text-muted-foreground"
-                    disabled={reviewLocked}
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      void handleReview(key, 'active')
-                    }}
-                  >
-                    恢复
-                  </Button>
-                </div>
-              )
-            })}
-          </div>
-        </details>
-      )}
 
       {/* 列表管理：直接展开，快速清空 / 恢复特殊奇波与奇波蛋 */}
       <div className="mt-3 rounded-xl border border-border/60 bg-card/60 p-2.5 text-xs">

@@ -289,24 +289,30 @@ class PatrolFailureEvidence:
 
     def _write_images(self, directory: Path, result: dict) -> None:
         # 延迟导入；缓存/冻结路径不调用编码器或文件 API。
+        # 失败调试图不用于 CNN 训练，采用接近无损的 JPG（质量 88）以大幅降低磁盘占用。
         import cv2
 
         for kind, entry in self._frozen["slots"].items():
             row = result["frames"][kind]
-            phase = "png_encode_failed"
+            phase = "jpeg_encode_failed"
             try:
-                success, encoded = cv2.imencode(".png", entry.raw.image)
+                success, encoded = cv2.imencode(
+                    ".jpg",
+                    entry.raw.image,
+                    [int(cv2.IMWRITE_JPEG_QUALITY), 88],
+                )
                 if (not success or not isinstance(encoded, np.ndarray) or encoded.dtype != np.uint8
                         or not 0 < encoded.nbytes <= 2 * MAX_FRAME_BYTES):
-                    raise ValueError("PNG 编码失败或编码结果越界")
+                    raise ValueError("JPG 编码失败或编码结果越界")
                 payload = memoryview(encoded).cast("B")
                 digest = hashlib.sha256(payload).hexdigest()
-                phase = "png_write_failed"
-                filename = kind + ".png"
+                phase = "jpeg_write_failed"
+                filename = kind + ".jpg"
                 with (directory / filename).open("xb") as stream:
                     if stream.write(payload) != len(payload):
-                        raise OSError("PNG 未完整写入")
-                row.update(image=filename, png_bytes=len(payload), png_sha256=digest)
+                        raise OSError("JPG 未完整写入")
+                row.update(image=filename, image_format="jpeg", jpeg_quality=88,
+                           png_bytes=len(payload), png_sha256=digest)
             except Exception as exc:
                 row["missing"].append(phase)
                 self._write_error(result, phase, kind, exc)

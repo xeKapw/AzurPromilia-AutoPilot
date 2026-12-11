@@ -1,5 +1,5 @@
 import { LAYER_GROUPS, PAGE_TITLES } from '@/lib/layer-profiles'
-import { ChevronDown, ChevronRight, Layers, LocateFixed, Maximize, Minus, Plus } from 'lucide-react'
+import { ChevronDown, ChevronRight, Crosshair, Layers, LocateFixed, Maximize, Minus, PanelRightClose, PanelRightOpen, Plus } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -18,18 +18,21 @@ import {
   useMaps,
   useManualObservation,
   useOfficialPoints,
+  useRoutes,
   useUiPreferences,
   useUiPreferencesSet,
 } from '@/lib/queries'
 import { useUi } from '@/stores/ui'
 import { useEngine } from '@/stores/engine'
 import { confirmAllRouteLeave } from '@/stores/routeDraft'
-import { isTaskActive } from '@/lib/patrol-state'
+import { resolvePatrolFlightMode, isTaskActive, selectedRecordedFollowRoute, summarizeRoutes } from '@/lib/patrol-state'
+import { ROUTE_KEY } from '@/features/patrol/RouteList'
 import { mapController } from './controller'
 import { getEffectiveElevation, sampleElevation } from './elevation-utils'
 import { glass, pill } from './overlay-style'
 import { MapSearch } from './MapSearch'
 import { MapLegend } from './MapLegend'
+import { PreviewNotice } from './PreviewNotice'
 import { Input } from '@/components/ui/input'
 import { Checkbox } from '@/components/ui/checkbox'
 import { useGeometry } from '@/lib/queries'
@@ -42,15 +45,28 @@ import { SpeciesPortrait } from './portraits'
 export { glass, pill } from './overlay-style'
 
 export function MapOverlay() {
+  const page = useUi((s) => s.page)
+  const panelOpen = useUi((s) => s.panelOpen)
   return (
     <div className="pointer-events-none absolute inset-0 z-[800] [&>*]:pointer-events-auto">
-      <div data-map-name-occluder className="absolute top-3 left-3 flex items-center gap-2">
+      <div
+        data-map-name-occluder
+        className="absolute top-3 left-3 flex max-w-[calc(100%-13rem)] flex-wrap items-center gap-2"
+      >
         <MapSwitcher />
         <ReadonlyBadge />
         <MapSearch />
+        <PreviewNotice />
       </div>
-      <div data-map-name-occluder className="absolute top-3 right-3">
+      <div data-map-name-occluder className="absolute top-3 right-3 flex items-center gap-2 whitespace-nowrap">
         <LayersButton />
+        {(page === 'patrol' || page === 'farm') && panelOpen && (
+          <>
+            <FocusRoutesButton />
+            <CollapsePanelButton />
+          </>
+        )}
+        {!panelOpen && <ExpandPanelButton />}
       </div>
       <CursorReadout />
       <div
@@ -74,13 +90,15 @@ export function MapOverlay() {
           </Button>
         </Tip>
         <FollowButton />
+        <div className="mx-1.5 my-0.5 h-px bg-border" />
+        <GameMapOverlayToggle />
       </div>
     </div>
   )
 }
 
 /** 游戏常驻HUD、常驻扫描（含覆盖范围浮窗）与自动刷新按钮栏；点击名称直接切换，开启呈半透明绿。 */
-export function CoordinatesPreference() {
+export function CoordinatesPreference({ embedded = false }: { embedded?: boolean }) {
   const query = useUiPreferences(), write = useUiPreferencesSet(), health = useHealth()
   const mid = useUi(s => s.mapId)
   const manual = useManualObservation(mid)
@@ -105,13 +123,11 @@ export function CoordinatesPreference() {
         ? 'border-emerald-500/45 bg-emerald-500/20 text-emerald-700 dark:text-emerald-400'
         : 'border-transparent bg-transparent text-foreground hover:bg-muted'
     }`
-  const handleToggleHud = () => {
-    const next = !hudChecked
+  const handleToggleHud = (next: boolean) => {
     if (next) setFollowPlayer(true)
     write.mutate({ persistent_coordinates: next })
   }
-  const handleToggleScan = () => {
-    const next = !scanChecked
+  const handleToggleScan = (next: boolean) => {
     if (next) setFollowPlayer(true)
     write.mutate({ persistent_scan: next })
   }
@@ -125,13 +141,93 @@ export function CoordinatesPreference() {
       ? `${scanChecked ? (autoRefreshChecked ? '常驻扫描·自动刷新中 · ' : '常驻扫描中 · ') : ''}X ${manual.current.x.toFixed(1)} · Y ${manual.current.y.toFixed(1)}${manual.current.heading === null ? ' · 朝向未确认' : ''}${scanChecked && manual.scanStats && manual.scanStats.visited > 0 ? ` · 今日已访 ${manual.scanStats.visited}` : ''}`
       : manual.stage
     : '常驻HUD仅显示坐标；常驻扫描在后台静默记录已访问刷新点、特殊奇波与奇波蛋'
+  const status = (
+    <span role="status" aria-label="常驻观察状态" className="flex min-w-0 items-center gap-1.5 truncate">
+      <span aria-hidden className={anyChecked ? (manual.current ? 'size-1.5 shrink-0 rounded-full bg-primary' : 'size-1.5 shrink-0 animate-pulse rounded-full bg-warning') : 'size-1.5 shrink-0 rounded-full bg-muted-foreground/35'} />
+      <span className={anyChecked && manual.current ? 'font-mono font-medium text-foreground tabular-nums truncate' : 'truncate'}>
+        {statusText}{query.data?.readonly ? ' · 仅本次会话' : ''}
+      </span>
+    </span>
+  )
+  if (embedded) {
+    const offOn = [
+      { value: 'off', label: '关', disabled },
+      { value: 'on', label: '开', disabled },
+    ]
+    return <footer className="flex flex-col gap-2.5 text-[11px] text-muted-foreground">
+      <div className="flex items-center justify-between gap-3">
+        <Tip content="显示坐标并自动锁定地图跟随当前位置" side="top">
+          <span className="cursor-default">常驻HUD</span>
+        </Tip>
+        <Segmented
+          aria-label="常驻HUD"
+          className="w-32 shrink-0"
+          value={hudChecked ? 'on' : 'off'}
+          options={offOn}
+          onValueChange={(val) => handleToggleHud(val === 'on')}
+        />
+      </div>
+      <div className="flex items-center justify-between gap-3">
+        <Tip
+          content="自由探索时在后台持续识别特殊奇波与奇波蛋；开启巡航时自动关闭避免冲突。"
+          side="top"
+        >
+          <span className="cursor-default">常驻扫描</span>
+        </Tip>
+        <Segmented
+          aria-label="常驻扫描"
+          className="w-32 shrink-0"
+          value={scanChecked ? 'on' : 'off'}
+          options={offOn}
+          onValueChange={(val) => handleToggleScan(val === 'on')}
+        />
+      </div>
+      <div className="flex items-center justify-between gap-3">
+        <Tip
+          content="60m 为常规探索扫描圈，90m 为配合「自动刷新」时的估计范围；范围内特殊奇波与奇波蛋自动计入今日已访问（每日 04:00 清空）。开启常驻扫描时持续显示覆盖图层。"
+          side="top"
+        >
+          <span className="cursor-default">覆盖范围</span>
+        </Tip>
+        <Select
+          aria-label="常驻覆盖半径"
+          className="h-8 w-32 shrink-0 text-xs"
+          value={persistentCoverage}
+          disabled={disabled}
+          onValueChange={(val) => handleCoverageChange(val as 'off' | '60m' | '90m')}
+          options={[
+            { value: 'off', label: '关闭' },
+            { value: '60m', label: '60m' },
+            { value: '90m', label: '90m' },
+          ]}
+        />
+      </div>
+      <div className="flex items-center justify-between gap-3">
+        <Tip
+          content={`开启后将在游戏前台每 ${refreshInterval} 秒自动切换一次角色以刷新扫描（默认 4.5 秒）。可在设置页中修改该数值，但不建议修改；此数值与执行飞行巡航任务时的 1/2/3 切人刷新间隔通用。开启巡航时会自动关闭。`}
+          side="top"
+        >
+          <span className="cursor-default">自动刷新</span>
+        </Tip>
+        <Segmented
+          aria-label="自动刷新"
+          className="w-32 shrink-0"
+          value={autoRefreshChecked ? 'on' : 'off'}
+          options={offOn}
+          onValueChange={(val) => write.mutate({ persistent_auto_refresh: val === 'on' })}
+        />
+      </div>
+      {status}
+      {(write.error || query.error) && <span role="alert" className="truncate text-destructive">{write.error?.message ?? query.error?.message}</span>}
+    </footer>
+  }
   return <footer className="flex min-h-8 shrink-0 items-center gap-2 border-t bg-chrome px-4 py-1 text-[11px] text-muted-foreground">
     <Tip content="显示坐标并自动锁定地图跟随当前位置" side="top">
       <button
         type="button"
         aria-pressed={hudChecked}
         disabled={disabled}
-        onClick={handleToggleHud}
+        onClick={() => handleToggleHud(!hudChecked)}
         className={toggleBtnCls(hudChecked)}
       >
         常驻HUD
@@ -147,7 +243,7 @@ export function CoordinatesPreference() {
           type="button"
           aria-pressed={scanChecked}
           disabled={disabled}
-          onClick={handleToggleScan}
+          onClick={() => handleToggleScan(!scanChecked)}
           className={toggleBtnCls(scanChecked)}
         >
           常驻扫描
@@ -227,12 +323,7 @@ export function CoordinatesPreference() {
       </button>
     </Tip>
     <span className="h-3 w-px shrink-0 bg-border" aria-hidden />
-    <span role="status" aria-label="常驻观察状态" className="flex min-w-0 items-center gap-1.5 truncate">
-      <span aria-hidden className={anyChecked ? (manual.current ? 'size-1.5 shrink-0 rounded-full bg-primary' : 'size-1.5 shrink-0 animate-pulse rounded-full bg-warning') : 'size-1.5 shrink-0 rounded-full bg-muted-foreground/35'} />
-      <span className={anyChecked && manual.current ? 'font-mono font-medium text-foreground tabular-nums truncate' : 'truncate'}>
-        {statusText}{query.data?.readonly ? ' · 仅本次会话' : ''}
-      </span>
-    </span>
+    {status}
     {(write.error || query.error) && <span role="alert" className="truncate text-destructive">{write.error?.message ?? query.error?.message}</span>}
   </footer>
 }
@@ -367,6 +458,97 @@ const ITEMIZED_LAYER_KEYS = new Set([...COLLECTIBLE_LAYER_KEYS, ...EXPLORATION_L
 
 const POINT_LAYER_KEYS = new Set(['spawns', 'visited', 'officialEggs', 'visitedEggs', ...ITEMIZED_LAYER_KEYS])
 
+/** 巡航页浮层：聚焦已选线路。 */
+/** 游戏内大地图发现叠加开关（默认开启）；点击即时切换并持久化到界面偏好。 */
+function GameMapOverlayToggle() {
+  const query = useUiPreferences()
+  const write = useUiPreferencesSet()
+  const health = useHealth()
+  const connected = useEngine((s) => s.connected)
+  const enabled = useUi((s) => s.gameMapOverlayEnabled)
+  const disabled = write.isPending || !connected || !health.data || !query.data
+  const tip = enabled
+    ? '游戏大地图叠加（已开启）：游戏内打开大地图时叠加显示发现图标，点击关闭'
+    : '游戏大地图叠加（已关闭）：点击开启，游戏内打开大地图时叠加显示发现图标'
+  return (
+    <Tip content={tip} side="left">
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label="游戏大地图叠加"
+        aria-pressed={enabled}
+        disabled={disabled}
+        className={enabled ? 'text-primary' : 'text-muted-foreground'}
+        onClick={() => write.mutate({ game_map_overlay_enabled: !enabled })}
+      >
+        <Layers />
+      </Button>
+    </Tip>
+  )
+}
+
+function FocusRoutesButton() {
+  const item = useConfigItem(ROUTE_KEY)
+  const mode = useConfigItem('运行模式')
+  const scan = useConfigItem('扫描方式')
+  const { mapId } = useUi()
+  const stored = useRoutes(mapId).data?.route_store?.routes ?? []
+  const following = resolvePatrolFlightMode(item?.value, stored) === 'recorded_follow'
+  const target = following ? selectedRecordedFollowRoute(item?.value, stored).route : undefined
+  const routes = following ? (target ? [target] : []) : summarizeRoutes(mode?.value, scan?.value, item?.value, stored).routes
+  const pts = routes.flatMap((r) => r.waypoints.map((w) => [w.x, w.y] as [number, number]))
+  return (
+    <Tip content="地图聚焦到已选线路">
+      <Button
+        variant="ghost"
+        aria-label="聚焦线路"
+        disabled={!pts.length}
+        onClick={() => mapController.fitPoints(pts)}
+        className={`size-10 shrink-0 rounded-full ${pill}`}
+      >
+        <Crosshair />
+      </Button>
+    </Tip>
+  )
+}
+
+/** 巡航页浮层：收起右侧任务面板。 */
+function CollapsePanelButton() {
+  const setPanelOpen = useUi((s) => s.setPanelOpen)
+  return (
+    <Tip content="收起面板">
+      <Button
+        variant="ghost"
+        aria-label="收起面板"
+        onClick={() => setPanelOpen(false)}
+        className={`size-10 shrink-0 rounded-full ${pill}`}
+      >
+        <PanelRightClose />
+      </Button>
+    </Tip>
+  )
+}
+
+/** 面板收起时展开右侧任务面板，与图层按钮同排。 */
+function ExpandPanelButton() {
+  const page = useUi((s) => s.page)
+  const setPanelOpen = useUi((s) => s.setPanelOpen)
+  const label =
+    { patrol: '展开巡航', farm: '展开刷闪', routes: '展开线路', shinylab: '展开刷闪工坊', eggthief: '展开偷蛋大王', discoveries: '展开发现', gathering: '展开采集', history: '展开记录' }[
+      page as 'patrol' | 'farm' | 'routes' | 'shinylab' | 'eggthief' | 'discoveries' | 'gathering' | 'history'
+    ] ?? '展开面板'
+  return (
+    <Button
+      variant="ghost"
+      onClick={() => setPanelOpen(true)}
+      className={`h-10 shrink-0 gap-2 px-3.5 text-xs font-medium shadow-sm ${pill}`}
+    >
+      <PanelRightOpen className="size-4 text-primary" />
+      {label}
+    </Button>
+  )
+}
+
 /** 图层由 MapView 统一实现与开关。 */
 function LayersButton() {
   const defs = useLayerDefs()
@@ -468,7 +650,7 @@ function LayersButton() {
   const locked = (key: string) => layerProfilePage === 'routes' && key === 'planned'
   const label = (key: string, fallback: string) =>
     key === 'planned'
-      ? { patrol: '巡航航线', discoveries: '参考航线', gathering: '采集航线', routes: '当前编辑航线', history: '规划航线' }[layerProfilePage]
+      ? { patrol: '巡航航线', farm: '刷闪航线', discoveries: '参考航线', eggthief: '参考航线', gathering: '采集航线', routes: '当前编辑航线', shinylab: '刷闪线路', history: '规划航线' }[layerProfilePage]
       : fallback.split(' · ')[0]
   const on = (defs.data?.layers ?? []).filter((l) => locked(l.key) || (layers[l.key] ?? l.default)).length
   const toggleGroup = (title: string, defaultOpen = false) =>
@@ -851,7 +1033,7 @@ function CursorReadout() {
           ref.current.textContent = '—'
           return
         }
-        let z: number | null = null
+        let z: number | null
         try {
           z = sampleElevation(effectiveElev, c.x, c.y)
         } catch {

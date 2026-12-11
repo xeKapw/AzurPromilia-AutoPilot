@@ -1,7 +1,10 @@
 import { useEngine } from '@/stores/engine'
+import { useEggThiefUi } from '@/stores/eggThief'
+import { useRefreshCycle } from '@/lib/useRefreshCycle'
+import { eggThiefActive } from '@/lib/egg-thief'
+import { EggThiefPanel } from '@/features/egg-thief/EggThiefPanel'
 import { useQueryClient } from '@tanstack/react-query'
 import { Component, useEffect, type CSSProperties, type ReactNode, lazy, Suspense } from 'react'
-import { PanelRightOpen } from 'lucide-react'
 import { DesktopTitleBar } from '@/components/shell/DesktopTitleBar'
 import { Rail } from '@/components/shell/Rail'
 import { Button } from '@/components/ui/button'
@@ -10,7 +13,6 @@ import { DiscoveriesPanel } from '@/features/discoveries/DiscoveriesPanel'
 import { GatheringPanel } from '@/features/gathering/GatheringPanel'
 import { HistoryPanel } from '@/features/history/HistoryPanel'
 import { CoordinatesPreference, MapOverlay } from '@/features/map/MapOverlay'
-import { pill } from '@/features/map/overlay-style'
 import { PatrolPanel } from '@/features/patrol/PatrolPanel'
 import { RoutesPanel } from '@/features/routes/RoutesPanel'
 import { useAppearanceSync, useUiPreferencesSync } from '@/lib/useAppearance'
@@ -24,6 +26,7 @@ import { MAP_PAGES, type Page, useUi } from '@/stores/ui'
 
 const MapView = lazy(() => import('@/features/map/MapView').then((module) => ({ default: module.MapView })))
 const Terrain3DPage = lazy(() => import('@/features/terrain/Terrain3DPage').then((module) => ({ default: module.Terrain3DPage })))
+const ShinyLabPage = lazy(() => import('@/features/shiny-lab/ShinyLabPage').then((module) => ({ default: module.ShinyLabPage })))
 const RouteHubPage = lazy(() => import('@/features/routes/RouteHubPage').then((module) => ({ default: module.RouteHubPage })))
 const AiAssistantPage = lazy(() => import('@/features/ai/AiAssistantPage').then((module) => ({ default: module.AiAssistantPage })))
 const SettingsPage = lazy(() => import('@/features/settings/SettingsPage').then((module) => ({ default: module.SettingsPage })))
@@ -52,13 +55,23 @@ class DeferredPageBoundary extends Component<{ children: ReactNode }, { failed: 
 function TaskPanel({ page }: { page: Page }) {
   switch (page) {
     case 'patrol':
-      return <PatrolPanel />
+      return <PatrolPanel purpose="patrol" />
+    case 'farm':
+      return <PatrolPanel purpose="farm" />
     case 'discoveries':
       return <DiscoveriesPanel />
+    case 'eggthief':
+      return <EggThiefPanel />
     case 'gathering':
       return <GatheringPanel />
     case 'routes':
       return <RoutesPanel />
+    case 'shinylab':
+      return (
+        <Suspense fallback={<div className="grid h-full place-items-center text-xs text-muted-foreground">加载刷闪工坊…</div>}>
+          <ShinyLabPage />
+        </Suspense>
+      )
     case 'history':
       return <HistoryPanel />
     default:
@@ -72,8 +85,10 @@ export default function App() {
   useAppearanceSync()
   useUiPreferencesSync()
   const qc = useQueryClient()
-  const patrolMapId = useEngine((s) => ((s.snapshot.running || s.snapshot.paused || s.snapshot.enabled || s.snapshot.preparing) ? s.snapshot.patrol?.active_plan?.map_id ?? null : null))
-  const { page, panelOpen, setPanelOpen, navCollapsed, mapId, syncPatrolMapId } = useUi()
+  const patrolMapId = useEngine((s) => eggThiefActive(s.snapshot.egg_thief) ? s.snapshot.egg_thief?.map_id ?? null : ((s.snapshot.running || s.snapshot.paused || s.snapshot.enabled || s.snapshot.preparing) ? s.snapshot.patrol?.active_plan?.map_id ?? null : null))
+  const { page, panelOpen, navCollapsed, mapId, syncPatrolMapId } = useUi()
+  const refreshCycle = useRefreshCycle()
+  useEffect(() => useEggThiefUi.getState().scope(mapId, refreshCycle), [mapId, refreshCycle])
   useEffect(() => {
     if (!patrolMapId || patrolMapId === mapId) return
     syncPatrolMapId(patrolMapId)
@@ -104,17 +119,6 @@ export default function App() {
               </Suspense>
             </div>
             <MapOverlay />
-            {!panelOpen && (
-              <Button
-                data-map-name-occluder
-                variant="ghost"
-                className={cn('absolute top-3 right-14 z-[500] h-10 gap-2 px-3.5 text-xs font-medium shadow-sm', pill)}
-                onClick={() => setPanelOpen(true)}
-              >
-                <PanelRightOpen className="size-4 text-primary" />
-                {{ patrol: '展开巡航', routes: '展开线路', discoveries: '展开发现', gathering: '展开采集', history: '展开记录' }[page as 'patrol' | 'routes' | 'discoveries' | 'gathering' | 'history'] ?? '展开面板'}
-              </Button>
-            )}
           </section>
           <aside
             className={cn(
@@ -124,7 +128,7 @@ export default function App() {
           >
             <div className="flex h-full w-[400px] flex-col">
               <div className="min-h-0 flex-1"><TaskPanel page={page} /></div>
-              {(page === 'routes' || page === 'patrol') && <CoordinatesPreference />}
+              {(page === 'routes' || page === 'patrol' || page === 'farm' || page === 'shinylab') && <CoordinatesPreference />}
             </div>
           </aside>
           {(page === 'settings' || page === 'appearance' || page === 'terrain3d' || page === 'routehub' || page === 'ai') && (

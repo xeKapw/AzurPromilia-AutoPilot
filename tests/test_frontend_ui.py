@@ -49,9 +49,9 @@ class FrontendUiContracts(unittest.TestCase):
         self.assertEqual((tap_scale['type'],tap_scale['default'],tap_scale['value']),('float',1.0,1.0))
         self.assertEqual((tap_scale['min'],tap_scale['max'],tap_scale['step']),(0.6,1.6,0.05))
         self.assertEqual(self.values(client)['镜头导航方案']['value'],'方案 AA Autopilot（及时领取实验）')
-        for key in ('A大角快速转向','A跟随宽容恢复','B大角两阶段转向','B预测偏航恢复'):
+        for key in ('A大角快速转向','A跟随宽容恢复','B大角两阶段转向','B预测偏航恢复','失败截图调试'):
             self.assertIs(self.values(client)[key]['value'],False,key)
-        for key in ('B实测航迹镜头纠正','失败截图调试'):
+        for key in ('B实测航迹镜头纠正',):
             self.assertIs(self.values(client)[key]['value'],True,key)
         self.assertEqual(self.values(client)['地图']['value'],'验收甲地图')
         self.assertEqual((self.values(client)['急停热键']['type'],self.values(client)['急停热键']['value']),('hotkey',''))

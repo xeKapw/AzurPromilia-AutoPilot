@@ -42,16 +42,14 @@ export function RoutePurposeBadge({ route }: { route?: Route | null }) {
     <Badge
       tone="neutral"
       className={
-        shiny
+        shiny || farm
           ? 'h-4.5 shrink-0 rounded-full border border-amber-500/40 bg-amber-500/15 px-2 text-[10px] font-medium text-amber-700 dark:text-amber-300'
-          : farm
-            ? 'h-4.5 shrink-0 rounded-full border border-orange-500/35 bg-orange-500/12 px-2 text-[10px] font-medium text-orange-700 dark:text-orange-400'
-            : gather
-              ? 'h-4.5 shrink-0 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 text-[10px] font-medium text-emerald-700 dark:text-emerald-400'
-              : 'h-4.5 shrink-0 rounded-full border border-primary/30 bg-primary/10 px-2 text-[10px] font-medium text-primary'
+          : gather
+            ? 'h-4.5 shrink-0 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 text-[10px] font-medium text-emerald-700 dark:text-emerald-400'
+            : 'h-4.5 shrink-0 rounded-full border border-primary/30 bg-primary/10 px-2 text-[10px] font-medium text-primary'
       }
     >
-      {shiny ? '刷闪' : farm ? '刷怪' : gather ? '采集' : '巡航'}
+      {shiny || farm ? '刷闪' : gather ? '采集' : '巡航'}
     </Badge>
   )
 }
@@ -59,7 +57,7 @@ export function RoutePurposeBadge({ route }: { route?: Route | null }) {
 export function routeLibraryOption(route: Route, draft = false) {
   const name = route.name || route.id
   const folder = (route.folder || '').trim()
-  const purpose = isShinyFarmRoute(route) ? '刷闪' : isFarmRoute(route) ? '刷怪' : isGatherRoute(route) ? '采集' : '巡航'
+  const purpose = isShinyFarmRoute(route) || isFarmRoute(route) ? '刷闪' : isGatherRoute(route) ? '采集' : '巡航'
   const kindText = route.macro_track ? '按键宏' : isRecordedRoute(route) ? '录制跟飞' : routeKindLabel[routeKind(route)]
   return {
     value: route.id,

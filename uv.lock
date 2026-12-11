@@ -44,7 +44,7 @@ wheels = [
 
 [[package]]
 name = "azurpromilia-autopilot"
-version = "0.2.7.post88"
+version = "0.3.0.post89"
 source = { virtual = "." }
 dependencies = [
     { name = "comtypes" },

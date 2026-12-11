@@ -259,6 +259,22 @@ class GroundHybridLocalizer:
             return None, score, margin, 'non_finite_world'
         return (float(wx), float(wy)), score, margin, 'ok'
 
+    def _get_direct_localizer(self):
+        """懒加载方案 D（4 通道 Huber 直接法），仅在慢速/静止/精确态启用。"""
+        cached = getattr(self, '_direct_loc', None)
+        if cached is not None:
+            return cached
+        if getattr(self, '_direct_init_failed', False):
+            return None
+        try:
+            from .experimental_localizers import DirectGaussNewtonLocalizer
+            cached = DirectGaussNewtonLocalizer(self.corridor, icon_mask_enabled=self.icon_mask_enabled)
+            self._direct_loc = cached
+            return cached
+        except Exception:
+            self._direct_init_failed = True
+            return None
+
     def locate(
         self,
         frame: np.ndarray,
@@ -268,6 +284,7 @@ class GroundHybridLocalizer:
         force_sift: bool = False,
         moving: bool = False,
         heading_hint: float | None = None,
+        precision: bool = False,
     ) -> GroundFix:
         t0 = time.perf_counter()
         heading = None
@@ -282,6 +299,37 @@ class GroundHybridLocalizer:
 
         pred_pos = self._predict_position(prior, stamp, moving=moving, heading=eff_heading)
         search_center = pred_pos if pred_pos is not None else prior
+
+        # 慢速步行/静止/精校态（<= 6.5 m/s）优先使用方案 D（4 通道 Huber 直接法），
+        # 高速陆行坐骑（> 6.5 m/s）或强行全图重抓时走快层 + SIFT 路径。
+        speed_m_s = self._speed_u_s / max(self.units_per_meter, 1e-3)
+        if search_center is not None and not force_sift and (precision or not moving or speed_m_s <= 6.5):
+            direct = self._get_direct_localizer()
+            if direct is not None:
+                try:
+                    dt_d = max(0.08, float(stamp - self._last_pose_at)) if math.isfinite(self._last_pose_at) else 0.5
+                    max_step_d = max(7.0, min(28.0, dt_d * max(11.0, speed_m_s * 1.6))) * self.units_per_meter
+                    dfix = direct.locate(frame, stamp, prior=search_center, search_radius=max_step_d)
+                    if (dfix is not None and dfix.accepted and dfix.position is not None
+                            and not str(dfix.reason or '').startswith('direct_sift')):
+                        dx_p = float(dfix.position[0]) - float(search_center[0])
+                        dy_p = float(dfix.position[1]) - float(search_center[1])
+                        if math.hypot(dx_p, dy_p) <= max_step_d:
+                            out_pos = (float(dfix.position[0]), float(dfix.position[1]))
+                            self._last_pose_at = stamp
+                            self._update_speed_ema(out_pos, stamp, moving=moving)
+                            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                            return GroundFix(
+                                position=out_pos, accepted=True, backend='direct_d',
+                                captured_at=stamp, heading=heading,
+                                score=float(dfix.inliers) / 100.0, margin=0.25,
+                                inliers=int(dfix.inliers),
+                                error_units=min(2.5, float(dfix.sigma or 1.5)),
+                                elapsed_ms=elapsed_ms, blind_seconds=0.0,
+                                speed_u_s=self._speed_u_s, reason='ok',
+                            )
+                except Exception:
+                    pass
 
         fast_pos = None
         fast_score = 0.0

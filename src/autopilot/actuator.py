@@ -198,7 +198,7 @@ class Actuator:
         if type(duration) not in (int,float) or not math.isfinite(duration) or not .05 <= duration <= .3:
             raise ActuatorError('刹车点按时长无效')
         self.flight.release_all()
-        self.clock.sleep(0.04)
+        self.clock.sleep(0.10)
         if not (self.input_allowed(self.task) and self.strict()):
             self.stats["brakes_skipped"] += 1
             return False
@@ -240,7 +240,13 @@ class Actuator:
             except Exception:
                 restore = False
         try:
-            self.task.active_and_send_mouse_delta(dx, 0, activate=False, steps=1, delay=0.0)
+            # 单拍大步长（>120px）在派发内部拆成 2~4 个微步（每步间隔 6ms），
+            # 既不增加控制拍延迟，又避开游戏引擎单帧大位移镜头阻尼衰减。
+            if abs(dx) > 120:
+                sub_steps = min(4, max(2, math.ceil(abs(dx) / 110.0)))
+                self.task.active_and_send_mouse_delta(dx, 0, activate=False, steps=sub_steps, delay=0.006)
+            else:
+                self.task.active_and_send_mouse_delta(dx, 0, activate=False, steps=1, delay=0.0)
         except Exception:
             self.stats["denied"] += 1
             return False

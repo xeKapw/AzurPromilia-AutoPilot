@@ -1,11 +1,12 @@
 import { actionDescription, altitudeAction, isRecordedRoute } from '@/lib/route-departure'
-import { computeFenceRing, resolveDiscoveryDisplay } from '@/lib/discovery-utils'
+import { computeFenceRing, isValidXY, resolveDiscoveryDisplay } from '@/lib/discovery-utils'
 import { computeSmoothAltitudeEndPoints } from './elevation-utils'
 import { moveRecordedPoint } from '@/lib/recorded-edit'
 import { api } from '@/lib/api'
 import { isTaskActive } from '@/lib/patrol-state'
 import { recordedMarkers, routePaths } from '@/lib/route-geometry'
 import L from 'leaflet'
+import { useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import {
@@ -25,9 +26,13 @@ import {
   useTiles,
   useViewer,
 } from '@/lib/queries'
-import type { MapGeometry, MapPointDetails, PlannedWaypoint, TilesMeta, TpLanding, WorldPoint } from '@/lib/types'
-import { useUi } from '@/stores/ui'
-import { useRouteDraft } from '@/stores/routeDraft'
+import type { Discovery, MapGeometry, MapPointDetails, PlannedWaypoint, TilesMeta, TpLanding, WorldPoint } from '@/lib/types'
+import { MAP_PAGES, useUi } from '@/stores/ui'
+import { useEggThiefUi } from '@/stores/eggThief'
+import { useEggThiefResults, useEggThiefSelection, useEggThiefStatus } from '@/lib/useEggThiefResults'
+import { eggThiefActive, eggThiefPlanForDisplay, eggThiefResultForDiscovery, eggThiefResultLabel, eggThiefSelectable, eggThiefTargetForDiscovery, type EggThiefResult } from '@/lib/egg-thief'
+import { appendEggThiefResultMarker, setEggThiefSelectedMarker, syncEggThiefSelectionLayer } from './egg-thief-markers'
+import { isPointInPolygon, useRouteDraft } from '@/stores/routeDraft'
 import { useTrackPreview } from '@/stores/trackPreview'
 import { useEngine } from '@/stores/engine'
 import {
@@ -199,7 +204,7 @@ const consumeMapEvent = (event: L.LeafletMouseEvent) => {
 /** divIcon marker 有真实像素高度，circleMarker 的 path 高度为 0；取不到时交给 popup 用默认值。 */
 const markerIconHeight = (marker: L.Marker | L.Path) => (marker.getElement() as HTMLElement | null)?.offsetHeight || undefined
 
-/** 收集物/官方点位图层的弹窗分类名，与 skibo/server/api.py DESKTOP_LAYERS 的显示名对齐（col* 逐项一致；officialEggs 用短名「奇波蛋」）。 */
+/** 收集物/基准点位图层的弹窗分类名，与 skibo/server/api.py DESKTOP_LAYERS 的显示名对齐（col* 逐项一致；officialEggs 用短名「奇波蛋」）。 */
 const COLLECTIBLE_CATEGORY: Record<string, string> = {
   officialEggs: '奇波蛋',
   colBerry: '浆果',
@@ -222,6 +227,7 @@ export function MapView() {
   const maps = useMaps()
   const tiles = useTiles(mapId)
   const geometry = useGeometry(mapId)
+  const childSession = useChildSessionStatus()
   const setMapId = useUi((s) => s.setMapId)
   useEffect(() => {
     if (preferencesReady && maps.isSuccess && maps.data?.length && !maps.data.some((m) => m.id === mapId)) setMapId(maps.data[0].id)
@@ -237,7 +243,6 @@ export function MapView() {
         </div>
       </div>
     )
-  const childSession = useChildSessionStatus()
   const childStandby = childSession.data?.mode === 'child' && !childSession.data?.worker_ready
   if (maps.data?.length === 0 && childStandby)
     return (
@@ -524,6 +529,8 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
       'eggs',
       'weakSignals',
       'eggCatalog',
+      'eggThiefPreview',
+      'eggThiefSelection',
       'officialEggs',
       'visitedEggs',
       'colTrees',
@@ -541,6 +548,7 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
       'player',
       'edit',
       'routeIssues',
+      'shinyHistory',
     ])
       groups.current[key] = (key === 'names' ? new NameLabelLayer([]) : L.layerGroup()).addTo(map)
     map.setView([0, 0], 0) // 先给个视图，真正的 fitBounds 等容器有尺寸后再做
@@ -614,26 +622,46 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
   }, [tiles, viewportReady])
 
   const refreshCycle = useRefreshCycle()
+  const page = useUi(s => s.page)
+  const onEggThief = page === 'eggthief'
+  const eggThiefDisplayPlan = useEggThiefUi(s => s.displayPlan)
+  const eggThiefDisplayConsumed = useEggThiefUi(s => s.displayConsumed)
+  const eggThiefPreview = eggThiefPlanForDisplay(eggThiefDisplayPlan, eggThiefDisplayConsumed, geometry.id, refreshCycle)
   const onPatrolPage = useUi((s) => s.page === 'patrol')
   const historic = useUi((s) => s.page === 'history')
-  const editing = useUi(s => s.page === 'routes' && !s.recordingGuide)
+  const onShinyLab = useUi((s) => s.page === 'shinylab')
+  const shinyLabTab = useUi((s) => s.shinyLabTab)
+  const selectedShinyRecordId = useUi((s) => s.selectedShinyRecordId)
+  const setSelectedShinyRecordId = useUi((s) => s.setSelectedShinyRecordId)
+  const taskLocked = useEngine(s => isTaskActive(s.snapshot) || s.snapshot.recording_active === true)
+  const draftRoute = useRouteDraft((s) => s.route)
+  const editing = useUi(s => s.page === 'routes' && !s.recordingGuide) || (onShinyLab && shinyLabTab === 'editor' && Boolean(draftRoute) && !taskLocked)
   const recording = useUi(s => s.page === 'routes' && s.recordingGuide)
   const derivedEdit = useRecordedEdit(geometry.id)
   const deriveRequest = useRef(derivedEdit.mutateAsync)
   deriveRequest.current = derivedEdit.mutateAsync
   const [editError, setEditError] = useState('')
-  const taskLocked = useEngine(s => isTaskActive(s.snapshot) || s.snapshot.recording_active === true)
-  const draftRoute = useRouteDraft((s) => s.route)
   const draftPaths = useMemo(() => draftRoute && routePaths(draftRoute), [draftRoute])
   const trackPreview = useTrackPreview(s => s.preview)
   const draftDirty = useRouteDraft(s => s.dirty)
   const selectedWaypoint = useRouteDraft((s) => s.selected)
   const validation = useRouteDraft((s) => s.validation)
   const mapEditing = useRouteDraft((s) => s.mapEditing)
+  const fenceEditMode = useRouteDraft((s) => s.fenceEditMode)
+  const activeHardFenceId = useRouteDraft((s) => s.activeHardFenceId)
+  const selectedFenceVertex = useRouteDraft((s) => s.selectedFenceVertex)
+  const drawingHardFence = useRouteDraft((s) => s.drawingHardFence)
+  const spawnPickMode = useRouteDraft((s) => s.spawnPickMode)
+  const pickedSpawns = useRouteDraft((s) => s.pickedSpawns)
   const routeSaving = useRouteDraft((s) => s.saving) || derivedEdit.isPending || taskLocked
   const layers = useUi((s) => s.layers)
   const persistentScan = useUi((s) => s.persistentScan)
   const persistentCoverage = useUi((s) => s.persistentCoverage)
+  const eggThiefResults = useEggThiefResults(geometry.id, MAP_PAGES.includes(page) && (layers.eggs === true || page === 'discoveries' || onEggThief))
+  const eggThiefSelection = useEggThiefSelection(geometry.id, onEggThief)
+  const eggThiefStatus = useEggThiefStatus(geometry.id, onEggThief)
+  const eggThiefLocked = eggThiefActive(eggThiefStatus.data)
+  const selectedEggTargets = useMemo(() => new Map(eggThiefSelection.selected.map(item => [item.target_id, item])), [eggThiefSelection.selected])
   const initLayers = useUi((s) => s.initLayers)
   const defs = useLayerDefs()
   useEffect(() => {
@@ -644,11 +672,15 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
     if (!map) return
     coverageRef.current?.setVisibility({ ...layers, persistentCoverage: persistentScan && persistentCoverage !== 'off' })
     for (const [key, group] of Object.entries(groups.current)) {
+      if (key === 'eggThiefSelection') {
+        syncEggThiefSelectionLayer(map, group, onEggThief, layers.eggs === true, selectedEggTargets.size)
+        continue
+      }
       const layerKey = key === 'eggCatalog' ? 'eggs' : key
       if ((layers[layerKey] ?? layerKey !== 'diagnostics') === false && !(key === 'planned' && editing)) group.remove()
       else if (!map.hasLayer(group)) group.addTo(map)
     }
-  }, [layers, persistentScan, persistentCoverage, editing])
+  }, [layers, persistentScan, persistentCoverage, editing, onEggThief, selectedEggTargets])
   const runId = useUi((s) => s.runId)
   const hoverRoute = useUi((s) => s.hoverRoute)
   const patrolFolderFilter = useUi((s) => s.patrolFolderFilter)
@@ -681,6 +713,27 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
   const trackDisplay = useEngine((s) => s.trackDisplay)
   const runGeneration = useEngine((s) => s.runGeneration)
   const followPlayer = useUi((s) => s.followPlayer)
+  useEffect(() => {
+    const group = groups.current.eggThiefPreview
+    if (!group) return
+    group.clearLayers()
+    if (!onEggThief || !eggThiefPreview?.legs.length) return
+    const targets = new Map(eggThiefPreview.targets.map(target => [target.target_id, target]))
+    for (const leg of eggThiefPreview.legs) {
+      if (!targets.has(leg.target_id) || !leg.from?.every(Number.isFinite) || !leg.to?.every(Number.isFinite)) continue
+      // 每段只从服务端实际出发点连到当前目标；传送前后的两点永不当作飞行航线连接。
+      L.polyline([toLatLng(leg.from[0], leg.from[1]), toLatLng(leg.to[0], leg.to[1])], {
+        color: '#f97316', weight: 3, opacity: .9, interactive: false,
+      }).addTo(group)
+      L.circleMarker(toLatLng(leg.from[0], leg.from[1]), {
+        radius: 4, color: '#ffffff', weight: 1.5, fillColor: '#f97316', fillOpacity: 1,
+      }).bindTooltip(tooltip(leg.departure.kind === 'teleport' ? `传送出发 · ${leg.departure.name || '传送点'}` : '继续飞行')).addTo(group)
+      L.circleMarker(toLatLng(leg.to[0], leg.to[1]), {
+        radius: 6, color: '#f97316', weight: 2, fillColor: '#fff7ed', fillOpacity: .8,
+      }).bindTooltip(tooltip(targets.get(leg.target_id)?.label || '所选蛋巢')).addTo(group)
+    }
+    return () => { group.clearLayers() }
+  }, [onEggThief, eggThiefPreview, geometry.id, refreshCycle, viewportReady])
   const quickScanOn = useMemo(() => {
     const items = schema.data?.categories?.flatMap((category) => category.items) ?? []
     return items.find((item) => item.key === '快速扫描刷新')?.value === true
@@ -692,6 +745,25 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
     if (Array.isArray(raw) && raw.length === 0) return new Set<string>()
     return plannedRouteIds(value('运行模式'), value('扫描方式'), raw, savedStore)
   }, [schema.data, savedStore])
+  const isFarmFollow = useMemo(() => {
+    const routes = savedStore?.routes ?? []
+    const activeId = (activePlan as { route_id?: string } | null | undefined)?.route_id
+    if (activeId) {
+      const r = routes.find((x) => x.id === activeId)
+      if (r) return Boolean(r.farm_profile)
+    }
+    if (selected.size > 0) {
+      let hasSelected = false
+      for (const id of selected) {
+        const r = routes.find((x) => x.id === id)
+        if (!r) continue
+        hasSelected = true
+        if (!r.farm_profile) return false
+      }
+      if (hasSelected) return true
+    }
+    return false
+  }, [savedStore, activePlan, selected])
   const colors = useMemo(() => Object.fromEntries((defs.data?.layers ?? []).map((d) => [d.key, d.color])), [defs.data])
   useEffect(
     () => guideRef.current?.setDisplay(layers, { grid: colors.grid ?? '#94a3b8', origin: colors.origin ?? '#e2e8f0' }),
@@ -864,7 +936,7 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
       }
     }
     return () => { cancelled = true }
-  }, [officialPoints.data, layers, colors, officialLayerKeys, hiddenCollectibles, collectibleIcons, geometry.units_per_meter, trajectory, viewer.data?.trajectory, viewer.data?.visited, viewer.data?.persistent_scan_trail, viewer.data?.coverage?.radius_units, viewer.data?.report_coverage?.radius_units, manualObservation.scanTrail, persistentCoverage])
+  }, [officialPoints.data, layers, colors, officialLayerKeys, hiddenCollectibles, collectibleIcons, geometry.id, geometry.units_per_meter, trajectory, viewer.data?.trajectory, viewer.data?.visited, viewer.data?.persistent_scan_trail, viewer.data?.coverage?.radius_units, viewer.data?.report_coverage?.radius_units, manualObservation.scanTrail, persistentCoverage])
 
   // 巢穴目录仍可在发现面板查看；地图只画实际检测到且允许定位的蛋。
   const portraitSelections = useUi((state) => state.portraitSpecies[geometry.id])
@@ -964,6 +1036,8 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
     for (const sp of geometry.spawns) {
       if (sp.point_id in visitedMap) visitedCoords.push([sp.x, sp.y])
     }
+    const pickingOnShiny = onShinyLab && spawnPickMode
+    const pickedIndexById = new Map(pickedSpawns.map((item, idx) => [item.id, idx + 1]))
     let cancelled = false
     for (const p of displaySpawns(geometry)) {
       const habitat = habitatForSpawn(p, geometry)
@@ -980,39 +1054,78 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
         : p.name && !p.name.startsWith('未知种类')
           ? p.name
           : '奇波刷新点'
+      const pickedOrder = pickingOnShiny ? pickedIndexById.get(p.point_id) : undefined
       const marker = portrait ? (() => {
         const element = document.createElement('span')
-        element.className = 'grid size-8 place-items-center rounded-full border-2 bg-card shadow-sm transition-transform duration-150 hover:scale-110'
-        element.style.borderColor = statusColor
-        element.style.boxShadow = visited
-          ? `0 0 0 1.5px ${statusColor}55, 0 2px 5px rgba(0,0,0,0.32)`
-          : '0 2px 5px rgba(0,0,0,0.28)'
+        element.className = 'relative grid size-8 place-items-center rounded-full border-2 bg-card shadow-sm transition-transform duration-150 hover:scale-110'
+        element.style.borderColor = pickedOrder ? '#f59e0b' : statusColor
+        element.style.boxShadow = pickedOrder
+          ? '0 0 0 3px rgba(245,158,11,0.55), 0 3px 8px rgba(0,0,0,0.45)'
+          : visited
+            ? `0 0 0 1.5px ${statusColor}55, 0 2px 5px rgba(0,0,0,0.32)`
+            : '0 2px 5px rgba(0,0,0,0.28)'
         element.textContent = portrait.name.slice(0, 1)
+        const appendBadge = () => {
+          if (!pickedOrder) return
+          const badge = document.createElement('span')
+          badge.className = 'absolute -top-1.5 -right-1.5 grid size-4 place-items-center rounded-full bg-amber-500 text-[10px] font-bold text-white shadow'
+          badge.textContent = String(pickedOrder)
+          element.appendChild(badge)
+        }
+        appendBadge()
         void portraitSource(portrait.portrait_key).then((url) => {
           if (cancelled || !url) return
           const image = document.createElement('img')
           image.src = url; image.alt = portrait.name; image.className = 'size-6 rounded-full object-contain'
           element.replaceChildren(image)
+          appendBadge()
         })
         return L.marker(toLatLng(p.x, p.y), {
           pane: 'spawnsPane',
-          zIndexOffset: visited ? 120 : 100,
+          zIndexOffset: pickedOrder ? 300 : visited ? 120 : 100,
           icon: L.divIcon({ html: element, className: '', iconSize: [32, 32], iconAnchor: [16, 16] }),
+        })
+      })() : pickedOrder ? (() => {
+        const element = document.createElement('span')
+        element.className = 'grid size-6 place-items-center rounded-full border-2 border-white bg-amber-500 text-[11px] font-bold text-white shadow-md'
+        element.style.boxShadow = '0 0 0 3px rgba(245,158,11,0.45), 0 2px 6px rgba(0,0,0,0.4)'
+        element.textContent = String(pickedOrder)
+        return L.marker(toLatLng(p.x, p.y), {
+          pane: 'spawnsPane',
+          zIndexOffset: 300,
+          icon: L.divIcon({ html: element, className: '', iconSize: [24, 24], iconAnchor: [12, 12] }),
         })
       })() : L.circleMarker(toLatLng(p.x, p.y), {
         pane: 'spawnsPane',
-        radius: visited ? 4.5 : 3.8, weight: 1.2, color: '#0b0f14',
-        fillColor: statusColor, fillOpacity: 0.92,
+        radius: pickingOnShiny ? 5.5 : visited ? 4.5 : 3.8,
+        weight: pickingOnShiny ? 1.8 : 1.2,
+        color: pickingOnShiny ? '#f59e0b' : '#0b0f14',
+        fillColor: statusColor,
+        fillOpacity: 0.92,
       })
       const zVal = typeof p.z === 'number' ? p.z : typeof habitat?.z === 'number' ? habitat.z : undefined
       const visitTag = visited ? ' · 今日已访问' : ''
-      marker.bindTooltip(pointTooltip(`${name}${visitTag}`, p.x, p.y, zVal !== undefined ? zVal * (geometry.units_per_meter || 3.2768) : undefined))
-        .on('click', event => { consumeMapEvent(event); openPointPopup({ id: p.point_id, mapId: geometry.id, name,
-          category: '奇波栖息地', kind: 'spawn', x: p.x, y: p.y, z: zVal, habitat }, geometry.units_per_meter || 3.2768, markerIconHeight(marker)) })
+      const pickHint = pickingOnShiny ? (pickedOrder ? ` · 已选 #${pickedOrder}（再点取消）` : ' · 点击选中') : ''
+      marker.bindTooltip(pointTooltip(`${name}${visitTag}${pickHint}`, p.x, p.y, zVal !== undefined ? zVal * (geometry.units_per_meter || 3.2768) : undefined))
+        .on('click', event => {
+          consumeMapEvent(event)
+          if (pickingOnShiny) {
+            useRouteDraft.getState().togglePickedSpawn({
+              id: p.point_id,
+              x: p.x,
+              y: p.y,
+              name,
+              species: speciesNames,
+            })
+            return
+          }
+          openPointPopup({ id: p.point_id, mapId: geometry.id, name,
+            category: '奇波栖息地', kind: 'spawn', x: p.x, y: p.y, z: zVal, habitat }, geometry.units_per_meter || 3.2768, markerIconHeight(marker))
+        })
         .addTo(g[visited ? 'visited' : 'spawns'])
     }
     return () => { cancelled = true }
-  }, [geometry, colors, viewer.data?.visited, portraitSelections, replacementSites])
+  }, [geometry, colors, viewer.data?.visited, portraitSelections, replacementSites, onShinyLab, spawnPickMode, pickedSpawns])
 
   const target = historic ? viewer.data?.current_target : activePlan ? snapshot.patrol?.current_target : null
   const targetX = target?.x, targetY = target?.y
@@ -1042,6 +1155,7 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
       'weakSignals',
     ])
       g[key].clearLayers()
+    g.eggThiefSelection?.clearLayers()
     const color = (key: string) => colors[key] ?? '#63b6ff'
     const coverage: CoverageSpec[] = []
     const band = (
@@ -1246,27 +1360,87 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
             .addTo(g.planned)
         }
         const fp = savedForSmooth?.farm_profile ?? ('farm_profile' in r ? r.farm_profile : undefined)
-        const farmWps = (savedForSmooth?.waypoints ?? wps) as { x: number; y: number; farm_fence_radius_m?: number; farm_seconds?: number }[]
+        const farmWps = (savedForSmooth?.waypoints ?? wps) as {
+          x: number
+          y: number
+          farm_fence_radius_m?: number
+          farm_seconds?: number
+          soft_fence?: [number, number][]
+          patrol_loop?: [number, number][]
+          patrol_loop_repeats?: number
+        }[]
         if (fp && farmWps.length >= 1) {
           const anchors = farmWps.length >= 2 ? farmWps.slice(1) : farmWps
-          const accent = fp.purpose === 'shiny' ? '#f59e0b' : '#f97316'
-          const zoned = anchors.filter((w) => (w.farm_fence_radius_m ?? 0) > 0 || (w.farm_seconds ?? 0) > 0)
-          const circleTargets = zoned.length > 0 ? zoned : (fp.roam_shape === 'zone' && anchors[0] ? [anchors[0]] : [])
-          for (const z of circleTargets) {
+          const accent = '#f59e0b'
+          const upm = geometry.units_per_meter || 3.2768
+          const makeOct = (cx: number, cy: number, rM: number): [number, number][] => {
+            const rU = Math.max(8, rM) * upm
+            return Array.from({ length: 8 }, (_, k) => {
+              const ang = (2 * Math.PI * k) / 8 - Math.PI / 2
+              return [Number((cx + rU * Math.cos(ang)).toFixed(2)), Number((cy + rU * Math.sin(ang)).toFixed(2))]
+            })
+          }
+          // 硬围栏（障碍碰撞多边形）
+          for (const hf of fp.hard_fences ?? []) {
+            if (!hf.points || hf.points.length < 3) continue
+            L.polygon(
+              hf.points.map((pt) => toLatLng(pt[0], pt[1])),
+              {
+                color: '#ef4444',
+                weight: 1.8,
+                fillColor: '#ef4444',
+                fillOpacity: 0.2,
+                interactive: false,
+              },
+            ).addTo(g.planned)
+          }
+          // 软围栏多边形 + 炭灰虚线巡逻环
+          const zoned = anchors.filter(
+            (w) => (w.farm_fence_radius_m ?? 0) > 0 || (w.farm_seconds ?? 0) > 0 || (w.soft_fence?.length ?? 0) >= 3,
+          )
+          for (const z of zoned) {
             const rM = (z.farm_fence_radius_m ?? 0) > 0 ? (z.farm_fence_radius_m as number) : fp.fence_radius_m
-            const { fenceRadiusU, ringRadiusU, ringPoints } = computeFenceRing(z.x, z.y, rM, geometry.units_per_meter)
-            L.circle(toLatLng(z.x, z.y), {
-              radius: fenceRadiusU, color: accent, weight: 2, dashArray: '6 5',
-              fillColor: accent, fillOpacity: 0.14, interactive: false,
-            }).addTo(g.planned)
-            L.circle(toLatLng(z.x, z.y), {
-              radius: ringRadiusU, color: '#38bdf8', weight: 1.5, dashArray: '4 4',
-              fill: false, opacity: 0.85, interactive: false,
-            }).addTo(g.planned)
-            for (const pt of ringPoints) {
-              L.circleMarker(toLatLng(pt.x, pt.y), {
-                radius: 3, color: '#38bdf8', weight: 1.2, fillColor: '#0284c7', fillOpacity: 0.9, interactive: false,
-              }).addTo(g.planned)
+            const softPts: [number, number][] =
+              z.soft_fence && z.soft_fence.length >= 3 ? z.soft_fence : makeOct(z.x, z.y, rM)
+            L.polygon(
+              softPts.map((pt) => toLatLng(pt[0], pt[1])),
+              {
+                color: accent,
+                weight: 2,
+                dashArray: '6 5',
+                fillColor: accent,
+                fillOpacity: 0.14,
+                interactive: false,
+              },
+            ).addTo(g.planned)
+            const loopPts: [number, number][] =
+              z.patrol_loop_repeats === 0
+                ? []
+                : z.patrol_loop && z.patrol_loop.length >= 2
+                  ? z.patrol_loop
+                  : computeFenceRing(z.x, z.y, rM, upm).ringPoints.map((p) => [p.x, p.y])
+            if (loopPts.length >= 2) {
+              L.polygon(
+                loopPts.map((pt) => toLatLng(pt[0], pt[1])),
+                {
+                  color: '#334155',
+                  weight: 1.8,
+                  dashArray: '5 4',
+                  fill: false,
+                  opacity: 0.9,
+                  interactive: false,
+                },
+              ).addTo(g.planned)
+              for (const pt of loopPts) {
+                L.circleMarker(toLatLng(pt[0], pt[1]), {
+                  radius: 2.8,
+                  color: '#1e293b',
+                  weight: 1.2,
+                  fillColor: '#64748b',
+                  fillOpacity: 0.9,
+                  interactive: false,
+                }).addTo(g.planned)
+              }
             }
           }
         }
@@ -1366,7 +1540,7 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
       }
     let cancelledIcons = false
     const reviewMap = discoveryReviews.data?.reviews ?? {}
-    const roughPosition = (item: typeof sightings.data extends { groups: (infer T)[] } | undefined ? T : never): [number, number] | null => {
+    const roughPosition = (item: Discovery): [number, number] | null => {
       const candidates = [item.position, item.estimated_position, item.player_pose, item.estimated_player_pose]
       for (const c of candidates) {
         if (Array.isArray(c) && c.length === 2 && c.every((v) => typeof v === 'number' && Number.isFinite(v))) {
@@ -1376,6 +1550,8 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
       return null
     }
     const hoverTimers: number[] = []
+    const drawnEggResults = new Set<string>()
+    const drawnSelectedEggs = new Set<string>()
     for (const [data, key] of [
       [sightings.data, 'sightings'],
       [eggs.data, 'eggs'],
@@ -1387,9 +1563,21 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
             const pending = (data?.pending ?? []).filter((p) => !seenRefs.has(p.ref))
             return [...groups, ...pending]
           })()
-        : (data?.groups ?? [])
+        : (() => {
+            const groups = data?.groups ?? []
+            const seenRefs = new Set(groups.flatMap((g) => g.members?.map((m) => m.ref) ?? [g.ref]))
+            const extraSuspected = (data?.sightings ?? []).filter((item) => {
+              if (item.map_id !== geometry.id || item.dismissed || seenRefs.has(item.ref)) return false
+              if (item.classification === 'egg' || item.classification === 'puzzle' || item.classification === 'background') return false
+              return item.suspected === true
+                || item.classification === 'special_kibo_suspected'
+                || item.classification === 'unknown_flashing'
+            })
+            return [...groups, ...extraSuspected]
+          })()
       const visibleGroups = rawPool.filter((item) => {
         if (!located(item) && !roughPosition(item)) return false
+        if (key === 'eggs' && item.vanished) return false
         // 特殊奇波与奇波蛋统一按北京时间每日 04:00 刷新过期，过期记录自动从地图隐藏（仍保留在「发现」全部历史）
         if (!isFresh(item, refreshCycle)) return false
         const rkey = `${key}:${item.group_id ?? item.ref}`
@@ -1400,9 +1588,14 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
       const drawnSites = new Set<string>()
       for (const item of visibleGroups) {
         const resolved = resolveDiscoveryDisplay(item)
+        const eggResult = key === 'eggs' && onEggThief ? eggThiefResultForDiscovery(eggThiefResults.index, item) : null
+        const eggTarget = key === 'eggs' && onEggThief ? eggThiefTargetForDiscovery(eggThiefSelection.items, item) : null
+        const selectedEgg = eggTarget && selectedEggTargets.has(eggTarget.target_id) ? eggTarget : null
         const isLoc = resolved.isLocated
-        const pos = resolved.pos
-        if (!pos) continue
+        const pos = eggResult?.position ?? selectedEgg?.position ?? resolved.pos
+        if (!pos || (eggResult && drawnEggResults.has(eggResult.target_id)) || (selectedEgg && drawnSelectedEggs.has(selectedEgg.target_id))) continue
+        if (eggResult) drawnEggResults.add(eggResult.target_id)
+        if (selectedEgg) drawnSelectedEggs.add(selectedEgg.target_id)
         const siteId = isLoc && key === 'sightings' ? item.fixed_site_id : undefined
         if (siteId && drawnSites.has(siteId)) continue
         if (siteId) drawnSites.add(siteId)
@@ -1416,44 +1609,28 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
           ? speciesForDiscovery(geometry, item.fixed_site_id, pos, item.fixed_site_label)
           : []
         const el = document.createElement('span')
-        const useDirectionArrow = isSuspected && !isUnknownFlash
-        el.className = useDirectionArrow
-          ? 'map-discovery-arrow'
-          : `map-discovery map-discovery-marker ${isEggDiscovery ? 'map-egg' : ''} ${isRegionMerged ? 'map-discovery-region' : ''} ${isUnknownFlash ? 'map-suspected' : ''}`.trim()
+        const isSusStyle = isSuspected || isUnknownFlash
+        el.className = `map-discovery map-discovery-marker ${isEggDiscovery ? 'map-egg' : ''} ${isRegionMerged ? 'map-discovery-region' : ''} ${isSusStyle ? 'map-suspected' : ''}`.trim()
         el.style.position = 'relative'
-        if (useDirectionArrow) {
-          const arrowFill = isEggDiscovery ? '#facc15' : '#a855f7'
-          const arrowStroke = isEggDiscovery ? '#713f12' : '#3b0764'
-          const hasBearing = typeof item.bearing_deg === 'number' && Number.isFinite(item.bearing_deg)
-          const rotDeg = hasBearing ? (((item.bearing_deg as number) % 360) + 360) % 360 : 0
-          el.style.display = 'inline-flex'
-          el.style.alignItems = 'center'
-          el.style.justifyContent = 'center'
-          el.style.width = '28px'
-          el.style.height = '28px'
-          el.style.cursor = 'pointer'
-          el.innerHTML = `<svg width="28" height="28" viewBox="0 0 28 28" style="display:block;overflow:visible;filter:drop-shadow(0 1px 3px rgba(0,0,0,0.65))">${
-            hasBearing
-              ? ''
-              : `<circle cx="14" cy="14" r="11" fill="none" stroke="${arrowFill}" stroke-width="1.5" stroke-dasharray="3 2.5" opacity="0.85" />`
-          }<g transform="rotate(${rotDeg.toFixed(1)} 14 14)"><path d="M14 2.5 L21.5 22 L14 17.6 L6.5 22 Z" fill="${arrowFill}" stroke="${arrowStroke}" stroke-width="1.6" stroke-linejoin="round" /></g></svg>`
-        } else {
-          // 发现图标（特殊奇波与奇波蛋）统一使用浅橙底 + 橙描边，与官方点位图标清晰区分
-          el.style.borderColor =
-            isUnknownFlash ? '#f59e0b' : key === 'eggs' ? '#fb923c' : isFresh(item, refreshCycle) ? '#fb923c' : '#fdba74'
-          if (isUnknownFlash) {
-            el.style.opacity = '0.78'
-            el.style.borderStyle = 'dashed'
-          }
-          if (isLoc && !isSuspected && !isUnknownFlash && (key === 'eggs' || isFresh(item, refreshCycle)))
-            el.style.boxShadow = '0 0 0 2px rgba(251, 146, 60, 0.45), 0 2px 6px rgba(0, 0, 0, 0.28)'
+        el.style.borderColor =
+          isSusStyle ? '#f59e0b' : key === 'eggs' ? '#fb923c' : isFresh(item, refreshCycle) ? '#fb923c' : '#fdba74'
+        if (isSusStyle) {
+          el.style.opacity = '0.78'
+          el.style.borderStyle = 'dashed'
+        }
+        if (isLoc && !isSuspected && !isUnknownFlash && (key === 'eggs' || isFresh(item, refreshCycle)))
+          el.style.boxShadow = '0 0 0 2px rgba(251, 146, 60, 0.45), 0 2px 6px rgba(0, 0, 0, 0.28)'
+        const appendSuspectedQuestionBadge = () => {
+          if (!isSuspected || isUnknownFlash) return
+          const q = document.createElement('span')
+          q.textContent = '?'
+          q.style.cssText = 'position:absolute;right:-4px;top:-4px;width:13px;height:13px;border-radius:9999px;background:#f59e0b;color:#0f1722;border:1.2px solid #0f1722;display:inline-flex;align-items:center;justify-content:center;font-size:9px;font-weight:800;line-height:1;pointer-events:none;'
+          el.append(q)
         }
         let baseImgEl: HTMLImageElement | null = null
         let hoverAvatarEl: HTMLImageElement | null = null
         const portraitUrls: string[] = []
-        if (useDirectionArrow) {
-          // 疑似/未落位目标保持方向箭头图标，保留完整悬停卡片、截图与点击复核能力
-        } else if (isUnknownFlash) {
+        if (isUnknownFlash) {
           el.textContent = '?'
           el.style.fontWeight = '700'
           el.style.fontSize = '15px'
@@ -1461,6 +1638,7 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
           el.style.background = 'rgba(24, 24, 27, 0.78)'
         } else {
           el.textContent = key === 'eggs' ? '◇' : '!'
+          appendSuspectedQuestionBadge()
           void portraitSource(key === 'eggs' ? 'egg' : 'special').then((url) => {
             if (cancelledIcons || !url) return
             const image = document.createElement('img')
@@ -1476,6 +1654,8 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
             avatar.style.cssText = `position:absolute;inset:0;margin:auto;width:${avatarPx}px;height:${avatarPx}px;border-radius:9999px;object-fit:contain;transition:opacity 280ms ease;opacity:0;pointer-events:none;`
             hoverAvatarEl = avatar
             el.replaceChildren(image, avatar)
+            appendSuspectedQuestionBadge()
+            appendEggThiefResultMarker(el, eggResult)
             if (siteCount > 1) {
               const badge = document.createElement('span')
               badge.textContent = String(siteCount)
@@ -1496,6 +1676,8 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
             }
           }
         }
+        appendEggThiefResultMarker(el, eggResult)
+        setEggThiefSelectedMarker(el, selectedEgg?.target_id)
         const speciesList = [
           ...new Set(candidateSpecies.map((s) => s.name?.trim()).filter((n): n is string => Boolean(n) && n.toLowerCase() !== 'special')),
         ]
@@ -1518,11 +1700,9 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
         const suspectTag = isWorldFallback
           ? '3D浮标兜底·玩家附近'
           : !isLoc ? '未精确定位' : (item as { boss_suspect?: unknown }).boss_suspect ? '临近Boss待复核' : '疑似待复核'
-        const accentColor = isUnknownFlash
+        const accentColor = isUnknownFlash || isSuspected
           ? '#f59e0b'
-          : useDirectionArrow
-            ? (isEggDiscovery ? '#facc15' : '#a855f7')
-            : key === 'eggs' ? color('eggs') : '#fb923c'
+          : key === 'eggs' ? color('eggs') : '#fb923c'
 
         const tipBox = document.createElement('div')
         tipBox.className = 'map-discovery-tip-card'
@@ -1597,6 +1777,7 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
           true,
         )
         if (distText) addMetaRow('3D浮标', distText)
+        if (eggResult) addMetaRow('偷蛋结果', eggThiefResultLabel(eggResult))
         addMetaRow('观测', `${item.observations} 次${runTag ? ` · #${runTag.slice(0, 8)}` : ''}`)
         if (timeText) addMetaRow('时间', timeText, true)
         tipBox.append(metaGrid)
@@ -1635,7 +1816,19 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
             opacity: 0.98,
             className: 'map-discovery-tooltip',
           })
-          .on('click', () => useUi.getState().selectDiscovery(`${key}:${item.group_id ?? item.ref}`))
+          .on('click', () => {
+            if (onEggThief && key === 'eggs') {
+              if (!eggThiefLocked && eggTarget) {
+                const ui = useEggThiefUi.getState()
+                const isSelected = selectedEggTargets.has(eggTarget.target_id)
+                if (isSelected || eggThiefSelectable(eggTarget, ui.includeSuspected)) {
+                  ui.choose({ [eggTarget.target_id]: !isSelected })
+                }
+              }
+              return
+            }
+            useUi.getState().selectDiscovery(`${key}:${item.group_id ?? item.ref}`)
+          })
         const setHovered = (hovered: boolean) => {
           marker.getElement()?.classList.toggle('is-hovered', hovered)
         }
@@ -1706,8 +1899,71 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
               })
           })
         }
-        marker.addTo(g[key])
+        marker.addTo(selectedEgg && !layers.eggs ? g.eggThiefSelection : g[key])
       }
+    }
+    // 结果和未匹配到唯一发现组的勾选目标都使用独立实际点，多巢区域不整组高亮。
+    const drawEggPoint = (position: [number, number], label: string, result?: EggThiefResult, selectedId?: string, targetId?: string) => {
+      const el = document.createElement('span')
+      el.className = 'map-discovery map-discovery-marker map-egg'
+      el.style.position = 'relative'
+      el.textContent = '◇'
+      appendEggThiefResultMarker(el, result)
+      setEggThiefSelectedMarker(el, selectedId)
+      void portraitSource('egg').then(url => {
+        if (cancelledIcons || !url) return
+        const image = document.createElement('img')
+        image.src = url; image.alt = '奇波蛋'; image.width = 18; image.height = 18
+        image.style.cssText = 'width:18px;height:18px;object-fit:contain;'
+        el.replaceChildren(image)
+        appendEggThiefResultMarker(el, result)
+      })
+      L.marker(toLatLng(...position), {
+        pane: 'discoveriesPane', icon: L.divIcon({ html: el, className: 'map-discovery-icon map-discovery-icon-egg', iconSize: [26, 26], iconAnchor: [13, 13] }),
+      }).bindTooltip(tooltip(label), { direction: 'top', offset: [0, -13] })
+        .on('click', () => {
+          if (onEggThief) {
+            if (!eggThiefLocked && targetId) {
+              const candidate = eggThiefSelection.items.find(c => c.target_id === targetId)
+              if (candidate) {
+                const ui = useEggThiefUi.getState()
+                const isSelected = selectedEggTargets.has(candidate.target_id)
+                if (isSelected || eggThiefSelectable(candidate, ui.includeSuspected)) {
+                  ui.choose({ [candidate.target_id]: !isSelected })
+                }
+              }
+            }
+            return
+          }
+          void useUi.getState().setPage('eggthief')
+        })
+        .addTo(selectedId && !layers.eggs ? g.eggThiefSelection : g.eggs)
+    }
+    const vanishedEggRefs = new Set(
+      (eggs.data?.groups ?? [])
+        .filter((g) => Boolean(g.vanished))
+        .flatMap((g) => [g.ref, ...(g.members ?? []).map((m) => m.ref)].filter((r): r is string => Boolean(r))),
+    )
+    const vanishedEggPositions = (eggs.data?.groups ?? [])
+      .filter((g) => Boolean(g.vanished) && isValidXY(g.position))
+      .map((g) => g.position as [number, number])
+    const isVanishedResult = (res: EggThiefResult) =>
+      (res.source_refs ?? []).some((ref) => vanishedEggRefs.has(ref))
+      || vanishedEggPositions.some(([vx, vy]) => Math.hypot(vx - res.position[0], vy - res.position[1]) <= 6)
+    if (onEggThief) {
+      for (const result of eggThiefResults.data?.items ?? []) {
+        if (drawnEggResults.has(result.target_id) || !isValidXY(result.position) || isVanishedResult(result)) continue
+        const selectedId = selectedEggTargets.has(result.target_id) ? result.target_id : undefined
+        const label = result.status === 'failed'
+          ? `奇波蛋 (${result.position[0].toFixed(1)}, ${result.position[1].toFixed(1)})`
+          : eggThiefResultLabel(result)
+        drawEggPoint(result.position, label, result, selectedId, result.target_id)
+        if (selectedId) drawnSelectedEggs.add(selectedId)
+      }
+    }
+    for (const target of selectedEggTargets.values()) {
+      if (drawnSelectedEggs.has(target.target_id) || !target.site_id || !isValidXY(target.position)) continue
+      drawEggPoint(target.position, `${target.label || '蛋巢'} · 已选择`, target.result ?? undefined, target.target_id, target.target_id)
     }
     // 候选弱信号（最低档置信度 >= 0.45）：淡色小圆点，默认图层关闭；跳过已存在正式/疑似发现 12m 内的重叠点
     const weakList = sightings.data?.weak_signals ?? []
@@ -1771,8 +2027,17 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
     sightings.data,
     refreshCycle,
     eggs.data,
+    eggThiefResults.data,
+    eggThiefResults.index,
+    eggThiefSelection.items,
+    selectedEggTargets,
+    layers.eggs,
+    onEggThief,
+    eggThiefLocked,
     discoveryReviews.data,
     onPatrolPage,
+    patrolFolderFilter,
+    routeFolderFilter,
     editing,
     recording,
     draftRoute,
@@ -1980,23 +2245,319 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
       const fp = draftRoute.farm_profile
       const anchors = draftRoute.waypoints.length >= 2 ? draftRoute.waypoints.slice(1) : draftRoute.waypoints
       const accent = fp.purpose === 'shiny' ? '#f59e0b' : '#f97316'
-      const zoned = anchors.filter((w) => (w.farm_fence_radius_m ?? 0) > 0 || (w.farm_seconds ?? 0) > 0)
-      const circleTargets = zoned.length > 0 ? zoned : (fp.roam_shape === 'zone' && anchors[0] ? [anchors[0]] : [])
-      for (const z of circleTargets) {
-        const rM = (z.farm_fence_radius_m ?? 0) > 0 ? (z.farm_fence_radius_m as number) : fp.fence_radius_m
-        const { fenceRadiusU, ringRadiusU, ringPoints } = computeFenceRing(z.x, z.y, rM, geometry.units_per_meter)
-        L.circle(toLatLng(z.x, z.y), {
-          radius: fenceRadiusU, color: accent, weight: 2, dashArray: '6 5',
-          fillColor: accent, fillOpacity: 0.14, interactive: false,
-        }).addTo(group)
-        L.circle(toLatLng(z.x, z.y), {
-          radius: ringRadiusU, color: '#38bdf8', weight: 1.5, dashArray: '4 4',
-          fill: false, opacity: 0.85, interactive: false,
-        }).addTo(group)
-        for (const pt of ringPoints) {
-          L.circleMarker(toLatLng(pt.x, pt.y), {
-            radius: 3, color: '#38bdf8', weight: 1.2, fillColor: '#0284c7', fillOpacity: 0.9, interactive: false,
+      const upm = geometry.units_per_meter || 3.2768
+      const makeOct = (cx: number, cy: number, rM: number): [number, number][] => {
+        const rU = Math.max(8, rM) * upm
+        return Array.from({ length: 8 }, (_, k) => {
+          const ang = (2 * Math.PI * k) / 8 - Math.PI / 2
+          return [Number((cx + rU * Math.cos(ang)).toFixed(2)), Number((cy + rU * Math.sin(ang)).toFixed(2))]
+        })
+      }
+      const makeHandleIcon = (color: string, size = 10, border = '#ffffff') =>
+        L.divIcon({
+          className: '',
+          iconSize: [size, size],
+          iconAnchor: [size / 2, size / 2],
+          html: `<span style="display:block;width:${size}px;height:${size}px;border-radius:9999px;background:${color};border:2px solid ${border};box-shadow:0 1px 3px rgba(0,0,0,.45);cursor:grab;"></span>`,
+        })
+      const makeMidIcon = (color: string) =>
+        L.divIcon({
+          className: '',
+          iconSize: [12, 12],
+          iconAnchor: [6, 6],
+          html: `<span style="display:grid;place-items:center;width:12px;height:12px;border-radius:9999px;background:rgba(15,23,42,.75);color:${color};border:1px solid ${color};font-size:10px;line-height:1;font-weight:700;cursor:pointer;">+</span>`,
+        })
+
+      // 1) 渲染与编辑硬围栏（碰撞障碍多边形，红色）
+      const hardFences = fp.hard_fences ?? []
+      for (const hf of hardFences) {
+        if (!hf.points || hf.points.length < 3) continue
+        const isActiveHf = activeHardFenceId === hf.id
+        const poly = L.polygon(
+          hf.points.map((pt) => toLatLng(pt[0], pt[1])),
+          {
+            color: isActiveHf ? '#f43f5e' : '#ef4444',
+            weight: isActiveHf ? 2.5 : 1.8,
+            fillColor: '#ef4444',
+            fillOpacity: isActiveHf ? 0.3 : 0.2,
+            interactive: fenceEditMode === 'hard_fence',
+          },
+        ).addTo(group)
+        if (fenceEditMode === 'hard_fence') {
+          poly.on('click', (e) => {
+            consumeMapEvent(e)
+            useRouteDraft.getState().setActiveHardFenceId(hf.id)
+          })
+          if (!routeSaving) {
+            hf.points.forEach((pt, vi) => {
+              const isSelV =
+                selectedFenceVertex?.kind === 'hard_fence' &&
+                selectedFenceVertex.ownerId === hf.id &&
+                selectedFenceVertex.index === vi
+              const handle = L.marker(toLatLng(pt[0], pt[1]), {
+                draggable: true,
+                bubblingMouseEvents: false,
+                icon: makeHandleIcon(isSelV ? '#fbbf24' : '#ef4444', isSelV ? 13 : 10, '#ffffff'),
+              })
+                .bindTooltip(tooltip(`${hf.name || '硬围栏'} 顶点 ${vi + 1}（点选 · 拖动 · 右键删）`))
+                .addTo(group)
+              handle.on('click', (e) => {
+                consumeMapEvent(e)
+                useRouteDraft.setState({
+                  activeHardFenceId: hf.id,
+                  selectedFenceVertex: { kind: 'hard_fence', ownerId: hf.id, index: vi },
+                })
+              })
+              handle.on('dragend', () => {
+                const ll = handle.getLatLng()
+                useRouteDraft.getState().edit((r) => {
+                  const item = r.farm_profile?.hard_fences?.find((x) => x.id === hf.id)
+                  if (item && item.points[vi]) {
+                    item.points[vi] = [Number(ll.lng.toFixed(2)), Number(ll.lat.toFixed(2))]
+                  }
+                })
+              })
+              handle.on('contextmenu', (e) => {
+                consumeMapEvent(e)
+                if (hf.points.length <= 3) return
+                useRouteDraft.getState().setSelectedFenceVertex(null)
+                useRouteDraft.getState().edit((r) => {
+                  const item = r.farm_profile?.hard_fences?.find((x) => x.id === hf.id)
+                  if (item && item.points.length > 3) item.points.splice(vi, 1)
+                })
+              })
+              // 边中点加点手柄
+              const nextPt = hf.points[(vi + 1) % hf.points.length]
+              const mx = (pt[0] + nextPt[0]) / 2
+              const my = (pt[1] + nextPt[1]) / 2
+              const midMarker = L.marker(toLatLng(mx, my), {
+                bubblingMouseEvents: false,
+                icon: makeMidIcon('#fca5a5'),
+              })
+                .bindTooltip(tooltip('点击在此边插入新顶点'))
+                .addTo(group)
+              midMarker.on('click', (e) => {
+                consumeMapEvent(e)
+                useRouteDraft.getState().edit((r) => {
+                  const item = r.farm_profile?.hard_fences?.find((x) => x.id === hf.id)
+                  if (item) item.points.splice(vi + 1, 0, [Number(mx.toFixed(2)), Number(my.toFixed(2))])
+                })
+              })
+            })
+          }
+        }
+      }
+
+      // 正在手绘的新硬围栏预览
+      if (fenceEditMode === 'hard_fence' && drawingHardFence.length > 0) {
+        const latlngs = drawingHardFence.map((pt) => toLatLng(pt[0], pt[1]))
+        if (latlngs.length >= 2) {
+          L.polyline(latlngs, {
+            color: '#f43f5e',
+            weight: 2,
+            dashArray: '5 4',
+            interactive: false,
           }).addTo(group)
+        }
+        for (const pt of drawingHardFence) {
+          L.circleMarker(toLatLng(pt[0], pt[1]), {
+            radius: 4.5,
+            color: '#ffffff',
+            weight: 1.5,
+            fillColor: '#f43f5e',
+            fillOpacity: 1,
+            interactive: false,
+          }).addTo(group)
+        }
+      }
+
+      // 2) 渲染与编辑多边形软围栏 + 40% 内缩巡逻环线
+      const zoned = anchors.filter((w) => (w.farm_fence_radius_m ?? 0) > 0 || (w.farm_seconds ?? 0) > 0 || (w.soft_fence?.length ?? 0) >= 3)
+      for (const z of zoned) {
+        const isSelZone = selectedWaypoint === z.id
+        const rM = (z.farm_fence_radius_m ?? 0) > 0 ? (z.farm_fence_radius_m as number) : fp.fence_radius_m
+        const softPts: [number, number][] = z.soft_fence && z.soft_fence.length >= 3 ? z.soft_fence : makeOct(z.x, z.y, rM)
+        const softPoly = L.polygon(
+          softPts.map((pt) => toLatLng(pt[0], pt[1])),
+          {
+            color: accent,
+            weight: fenceEditMode === 'soft_fence' ? (isSelZone ? 2.8 : 2.2) : 2,
+            dashArray: '6 5',
+            fillColor: accent,
+            fillOpacity: fenceEditMode === 'soft_fence' && isSelZone ? 0.24 : 0.14,
+            interactive: fenceEditMode === 'soft_fence',
+          },
+        ).addTo(group)
+        if (fenceEditMode === 'soft_fence') {
+          softPoly.on('click', (e) => {
+            consumeMapEvent(e)
+            useRouteDraft.getState().select(z.id)
+            useRouteDraft.getState().setSelectedFenceVertex(null)
+          })
+        }
+
+        if (fenceEditMode === 'soft_fence' && !routeSaving) {
+          softPts.forEach((pt, vi) => {
+            const isSelV =
+              selectedFenceVertex?.kind === 'soft_fence' &&
+              selectedFenceVertex.ownerId === z.id &&
+              selectedFenceVertex.index === vi
+            const handle = L.marker(toLatLng(pt[0], pt[1]), {
+              draggable: true,
+              bubblingMouseEvents: false,
+              icon: makeHandleIcon(isSelV ? '#ef4444' : accent, isSelV ? 14 : 11, '#ffffff'),
+            })
+              .bindTooltip(tooltip(`软围栏顶点 ${vi + 1}（点选 · 拖动 · 右键删）`))
+              .addTo(group)
+            handle.on('click', (e) => {
+              consumeMapEvent(e)
+              useRouteDraft.getState().select(z.id)
+              useRouteDraft.getState().setSelectedFenceVertex({ kind: 'soft_fence', ownerId: z.id, index: vi })
+            })
+            handle.on('dragend', () => {
+              const ll = handle.getLatLng()
+              const nextSoft: [number, number][] = softPts.map((p, idx) =>
+                idx === vi ? [Number(ll.lng.toFixed(2)), Number(ll.lat.toFixed(2))] : [p[0], p[1]],
+              )
+              useRouteDraft.getState().edit((r) => {
+                const target = r.waypoints.find((w) => w.id === z.id)
+                if (target) target.soft_fence = nextSoft
+              })
+            })
+            handle.on('contextmenu', (e) => {
+              consumeMapEvent(e)
+              if (softPts.length <= 3) return
+              useRouteDraft.getState().setSelectedFenceVertex(null)
+              const nextSoft = softPts.filter((_, idx) => idx !== vi)
+              useRouteDraft.getState().edit((r) => {
+                const target = r.waypoints.find((w) => w.id === z.id)
+                if (target) target.soft_fence = nextSoft
+              })
+            })
+            // 软围栏边中点加点手柄
+            const nextPt = softPts[(vi + 1) % softPts.length]
+            const mx = (pt[0] + nextPt[0]) / 2
+            const my = (pt[1] + nextPt[1]) / 2
+            const midMarker = L.marker(toLatLng(mx, my), {
+              bubblingMouseEvents: false,
+              icon: makeMidIcon('#fcd34d'),
+            })
+              .bindTooltip(tooltip('点击在此边插入新软围栏顶点'))
+              .addTo(group)
+            midMarker.on('click', (e) => {
+              consumeMapEvent(e)
+              const nextSoft = [...softPts]
+              nextSoft.splice(vi + 1, 0, [Number(mx.toFixed(2)), Number(my.toFixed(2))])
+              useRouteDraft.getState().edit((r) => {
+                const target = r.waypoints.find((w) => w.id === z.id)
+                if (target) target.soft_fence = nextSoft
+              })
+            })
+          })
+        }
+
+        // 内缩巡逻锁定怪环线（支持手动拖拽编辑；修改软围栏时不自动重算，仅高亮提示超出软围栏的顶点）
+        const loopPts: [number, number][] =
+          z.patrol_loop_repeats === 0
+            ? []
+            : z.patrol_loop && z.patrol_loop.length >= 2
+              ? z.patrol_loop
+              : computeFenceRing(z.x, z.y, rM, upm).ringPoints.map((p) => [p.x, p.y])
+        if (loopPts.length >= 2) {
+          const outCount = loopPts.filter(([px, py]) => !isPointInPolygon(px, py, softPts)).length
+          const loopPoly = L.polygon(
+            loopPts.map((pt) => toLatLng(pt[0], pt[1])),
+            {
+              color: outCount > 0 ? '#ef4444' : isSelZone && fenceEditMode === 'patrol_loop' ? '#0f172a' : '#334155',
+              weight: outCount > 0 ? 2.4 : fenceEditMode === 'patrol_loop' ? (isSelZone ? 2.8 : 2.2) : 1.8,
+              dashArray: '5 4',
+              fill: fenceEditMode === 'patrol_loop',
+              fillColor: outCount > 0 ? '#ef4444' : '#475569',
+              fillOpacity: fenceEditMode === 'patrol_loop' && isSelZone ? 0.16 : 0.05,
+              opacity: 0.92,
+              interactive: fenceEditMode === 'patrol_loop' || outCount > 0,
+            },
+          ).addTo(group)
+          if (outCount > 0) {
+            loopPoly.bindTooltip(tooltip(`巡逻环有 ${outCount} 个顶点超出软围栏，请手动调整`))
+          }
+          if (fenceEditMode === 'patrol_loop') {
+            loopPoly.on('click', (e) => {
+              consumeMapEvent(e)
+              useRouteDraft.getState().select(z.id)
+              useRouteDraft.getState().setSelectedFenceVertex(null)
+            })
+          }
+          if (fenceEditMode === 'patrol_loop' && !routeSaving) {
+            loopPts.forEach((pt, vi) => {
+              const isSelV =
+                selectedFenceVertex?.kind === 'patrol_loop' &&
+                selectedFenceVertex.ownerId === z.id &&
+                selectedFenceVertex.index === vi
+              const handle = L.marker(toLatLng(pt[0], pt[1]), {
+                draggable: true,
+                bubblingMouseEvents: false,
+                icon: makeHandleIcon(isSelV ? '#ef4444' : '#334155', isSelV ? 13 : 10, '#ffffff'),
+              })
+                .bindTooltip(tooltip(`巡逻环顶点 ${vi + 1}（点选 · 拖动 · 右键删）`))
+                .addTo(group)
+              handle.on('click', (e) => {
+                consumeMapEvent(e)
+                useRouteDraft.getState().select(z.id)
+                useRouteDraft.getState().setSelectedFenceVertex({ kind: 'patrol_loop', ownerId: z.id, index: vi })
+              })
+              handle.on('dragend', () => {
+                const ll = handle.getLatLng()
+                const nextLoop: [number, number][] = loopPts.map((p, idx) =>
+                  idx === vi ? [Number(ll.lng.toFixed(2)), Number(ll.lat.toFixed(2))] : [p[0], p[1]],
+                )
+                useRouteDraft.getState().edit((r) => {
+                  const target = r.waypoints.find((w) => w.id === z.id)
+                  if (target) target.patrol_loop = nextLoop
+                })
+              })
+              handle.on('contextmenu', (e) => {
+                consumeMapEvent(e)
+                if (loopPts.length <= 2) return
+                useRouteDraft.getState().setSelectedFenceVertex(null)
+                const nextLoop = loopPts.filter((_, idx) => idx !== vi)
+                useRouteDraft.getState().edit((r) => {
+                  const target = r.waypoints.find((w) => w.id === z.id)
+                  if (target) target.patrol_loop = nextLoop
+                })
+              })
+              // 巡逻环边中点加点手柄
+              const nextPt = loopPts[(vi + 1) % loopPts.length]
+              const mx = (pt[0] + nextPt[0]) / 2
+              const my = (pt[1] + nextPt[1]) / 2
+              const midMarker = L.marker(toLatLng(mx, my), {
+                bubblingMouseEvents: false,
+                icon: makeMidIcon('#cbd5e1'),
+              })
+                .bindTooltip(tooltip('点击在此边插入新巡逻环顶点'))
+                .addTo(group)
+              midMarker.on('click', (e) => {
+                consumeMapEvent(e)
+                const nextLoop = [...loopPts]
+                nextLoop.splice(vi + 1, 0, [Number(mx.toFixed(2)), Number(my.toFixed(2))])
+                useRouteDraft.getState().edit((r) => {
+                  const target = r.waypoints.find((w) => w.id === z.id)
+                  if (target) target.patrol_loop = nextLoop
+                })
+              })
+            })
+          } else {
+            for (const pt of loopPts) {
+              L.circleMarker(toLatLng(pt[0], pt[1]), {
+                radius: 2.8,
+                color: '#1e293b',
+                weight: 1.2,
+                fillColor: '#64748b',
+                fillOpacity: 0.9,
+                interactive: false,
+              }).addTo(group)
+            }
+          }
         }
       }
       if (fp.loop_mode !== 'once' && anchors.length >= 2) {
@@ -2114,13 +2675,19 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
     }
     const click = (event: L.LeafletMouseEvent) => {
       const state = useRouteDraft.getState(), snapshot = useEngine.getState().snapshot
-      if (!state.mapEditing || state.saving || routeSaving || isTaskActive(snapshot) || snapshot.recording_active ||
-          !state.route || isRecordedRoute(state.route)) return
+      if (state.saving || routeSaving || isTaskActive(snapshot) || snapshot.recording_active || !state.route) return
       const original = event.originalEvent
       const target = original?.target
       // 目录点、航点、诊断 marker 都消费命中，不能传播成空白加点。
       if ((original && consumedMapEvents.has(original)) ||
           (target instanceof Element && target.closest('.leaflet-marker-icon,.leaflet-control'))) return
+      // 硬围栏手绘模式：点击空白处追加硬围栏顶点
+      if (state.fenceEditMode === 'hard_fence' && state.route.farm_profile) {
+        const pt: [number, number] = [Number(event.latlng.lng.toFixed(2)), Number(event.latlng.lat.toFixed(2))]
+        state.setDrawingHardFence([...state.drawingHardFence, pt])
+        return
+      }
+      if (!state.mapEditing || isRecordedRoute(state.route)) return
       const hit = project(event)
       if (hit) state.insertPoint(hit.point, false, hit.index + 1)
       else state.insertPoint({ x: event.latlng.lng, y: event.latlng.lat })
@@ -2134,7 +2701,7 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
       map.off('mousemove', move)
       map.off('mouseout', leave)
     }
-  }, [editing, draftRoute, draftPaths, trackPreview, selectedWaypoint, mapEditing, routeSaving, geometry.units_per_meter, geometry.tp_landings])
+  }, [editing, draftRoute, draftPaths, trackPreview, selectedWaypoint, mapEditing, fenceEditMode, activeHardFenceId, selectedFenceVertex, drawingHardFence, routeSaving, geometry.id, geometry.units_per_meter, geometry.tp_landings])
 
   useEffect(() => {
     const group = groups.current.routeIssues
@@ -2281,16 +2848,6 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
       count += 1
       const mm = String(Math.floor(rem / 60)).padStart(2, '0')
       const ss = String(rem % 60).padStart(2, '0')
-      const rM = Number.isFinite(it.radius_m) && (it.radius_m ?? 0) > 0 ? (it.radius_m as number) : 25
-      L.circle(toLatLng(it.x, it.y), {
-        radius: rM * geometry.units_per_meter,
-        color: '#38bdf8',
-        weight: 1.5,
-        dashArray: '4 4',
-        fillColor: '#0ea5e9',
-        fillOpacity: 0.12,
-        interactive: false,
-      }).addTo(layer)
       const killsTag = (it.kills ?? 0) > 0 ? ` · 清${it.kills}` : ''
       const labelHtml = `<div style="display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:999px;background:rgba(15,23,42,0.38);backdrop-filter:blur(2px);border:1px solid rgba(56,189,248,0.45);color:rgba(224,242,254,0.92);font-size:11px;font-weight:700;white-space:nowrap;pointer-events:none;font-variant-numeric:tabular-nums;">⏱ ${mm}:${ss}${killsTag}</div>`
       L.marker(toLatLng(it.x, it.y), {
@@ -2307,7 +2864,7 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
       layer.addTo(group)
       farmCdLayerRef.current = layer
     }
-  }, [farmCdRaw, cdNowSec, geometry.units_per_meter])
+  }, [farmCdRaw, cdNowSec])
 
   useEffect(() => {
     const group = groups.current.player
@@ -2376,17 +2933,26 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
     if (!marker.getLatLng().equals(target, 0)) marker.setLatLng(target)
     if (marker.getTooltip()?.getContent() !== playerLabel) marker.setTooltipContent(playerLabel)
     if (!group.hasLayer(marker)) marker.addTo(group)
-    if (!followPlayer || !viewportReady) { followPan.current = null; return }
-    // 首次跟随定级，之后失焦/丢点/暂停恢复均尊重用户缩放；常驻 90m 覆盖与快扫宽走廊适当拉远视口。
+    if (!followPlayer || !viewportReady) {
+      followPan.current = null
+      if (!followPlayer) followZoomSet.current = false
+      return
+    }
+    // 首次跟随定级，之后失焦/丢点/暂停恢复均尊重用户缩放；
+    // 刷闪模式不走大范围巡航扫描，视口自动拉近以看清 20~28m 电子围栏与陆行细节；
+    // 常驻 90m 覆盖与快扫宽走廊适当拉远视口。
     if (!followZoomSet.current) {
       followZoomSet.current = true
       const size = map.getSize()
-      const wide90m = persistentScan && persistentCoverage === '90m'
-      const wide60m = persistentScan && persistentCoverage === '60m'
-      const denom = (wide90m ? 340 : (quickScanOn || wide60m) ? 245 : 150) * tile
+      const wide90m = !isFarmFollow && persistentScan && persistentCoverage === '90m'
+      const wide60m = !isFarmFollow && persistentScan && persistentCoverage === '60m'
+      const denom = (isFarmFollow ? 85 : wide90m ? 340 : (quickScanOn || wide60m) ? 245 : 150) * tile
       const wantZoom = Math.log2(Math.min(size.x * W, size.y * H) / denom)
-      const maxAutoZoom = wide90m ? 2 : (quickScanOn || wide60m) ? 3 : 4
-      map.setView(target, Math.max(0, Math.min(maxAutoZoom, Math.round(wantZoom))), { animate: false })
+      const maxAutoZoom = isFarmFollow ? 5 : wide90m ? 2 : (quickScanOn || wide60m) ? 3 : 4
+      const targetZoom = isFarmFollow
+        ? Math.max(0, Math.min(maxAutoZoom, Math.round(wantZoom * 2) / 2))
+        : Math.max(0, Math.min(maxAutoZoom, Math.round(wantZoom)))
+      map.setView(target, targetZoom, { animate: false })
       followPan.current = { at: performance.now(), target }
       return
     }
@@ -2398,7 +2964,71 @@ function LeafletMap({ tiles, tilesError, geometry }: { tiles?: TilesMeta; tilesE
       map.panTo(target, { animate: false })
       followPan.current = { at: now, target }
     }
-  }, [x, y, heading, headingConfirmed, playerLabel, poseToken, poseScope, followPlayer, viewportReady, W, H, tile, persistentScan, persistentCoverage, quickScanOn])
+  }, [x, y, heading, headingConfirmed, playerLabel, poseToken, poseScope, followPlayer, viewportReady, W, H, tile, persistentScan, persistentCoverage, quickScanOn, isFarmFollow])
+  const onPatrol = useUi((s) => s.page === 'patrol')
+  const showShinyHistory = (onShinyLab && shinyLabTab === 'history') || onPatrol
+  const shinyHistoryQuery = useQuery({
+    queryKey: ['shiny-workshop-history', geometry.id],
+    queryFn: () => api.shinyWorkshopHistory(geometry.id),
+    enabled: showShinyHistory,
+    refetchInterval: showShinyHistory ? 8_000 : false,
+  })
+
+  useEffect(() => {
+    const group = groups.current.shinyHistory
+    if (!group) return
+    group.clearLayers()
+    if (!showShinyHistory) return
+    const records = shinyHistoryQuery.data?.records ?? []
+    if (!records.length) return
+    let cancelled = false
+    const renderMarkers = (specialUrl: string) => {
+      if (cancelled) return
+      group.clearLayers()
+      for (const rec of records) {
+        if (!rec.position || !isValidXY(rec.position)) continue
+        const [rx, ry] = rec.position
+        const selected = rec.id === selectedShinyRecordId
+        const size = selected ? 38 : 32
+        const badgeSize = selected ? 20 : 18
+        const boltSize = selected ? 12 : 11
+        const ringShadow = selected
+          ? '0 0 0 3px rgba(251, 146, 60, 0.72), 0 2px 10px rgba(0, 0, 0, 0.42)'
+          : '0 0 0 2px rgba(251, 146, 60, 0.45), 0 2px 6px rgba(0, 0, 0, 0.28)'
+        const innerImg = specialUrl
+          ? `<img src="${specialUrl}" alt="特殊奇波" style="pointer-events:none;" />`
+          : `<span style="font-size:13px;line-height:1;">✦</span>`
+        const zapBadge = `<span style="position:absolute;top:-5px;right:-5px;width:${badgeSize}px;height:${badgeSize}px;border-radius:9999px;background:#f59e0b;border:1.5px solid #ffffff;box-shadow:0 1px 4px rgba(0,0,0,0.45);display:inline-flex;align-items:center;justify-content:center;pointer-events:none;"><svg viewBox="0 0 24 24" width="${boltSize}" height="${boltSize}" fill="#ffffff" stroke="#ffffff" stroke-width="1.2" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg></span>`
+        const html = `<span class="map-discovery map-discovery-marker" style="position:relative;width:${size}px;height:${size}px;border-color:#fb923c;box-shadow:${ringShadow};">${innerImg}${zapBadge}</span>`
+        const icon = L.divIcon({
+          html,
+          className: 'map-discovery-icon map-discovery-icon-special',
+          iconSize: [size, size],
+          iconAnchor: [size / 2, size / 2],
+        })
+        const timeStr = (rec.timestamp || '').replace('T', ' ').slice(0, 19)
+        const label = [
+          `★ 遇闪位置 · ${rec.route_name || rec.route_id || '刷闪线路'}`,
+          timeStr ? `时间: ${timeStr}` : '',
+          `角色坐标: (${Math.round(rx)}, ${Math.round(ry)})`,
+          rec.detail ? `识别: ${rec.detail}` : '',
+        ].filter(Boolean).join('<br/>')
+        L.marker(toLatLng(rx, ry), { icon, zIndexOffset: selected ? 900 : 600 })
+          .bindTooltip(label, { direction: 'top', offset: [0, -Math.round(size / 2)] })
+          .on('click', () => {
+            setSelectedShinyRecordId(rec.id)
+          })
+          .addTo(group)
+      }
+    }
+    void portraitSource('special')
+      .then((url) => renderMarkers(url || ''))
+      .catch(() => renderMarkers(''))
+    return () => {
+      cancelled = true
+    }
+  }, [showShinyHistory, shinyHistoryQuery.data, selectedShinyRecordId, setSelectedShinyRecordId])
+
   const baseFailed = baseState === 'failed' || (!tiles?.available &&
     (tilesError || tiles?.state === 'failed' || tiles?.state === 'cancelled' || tiles?.state === 'changed'))
   const baseMessage = baseState === 'ready' ? null : tiles?.state === 'unavailable' ? '此地图尚无底图'

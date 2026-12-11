@@ -1,10 +1,11 @@
-import { Bot, Compass, Globe, History, Mountain, Palette, PanelLeftClose, PanelLeftOpen, Route, Settings, Sparkles, Sprout } from 'lucide-react'
+import { Bot, Compass, Egg, Globe, History, Mountain, Palette, PanelLeftClose, PanelLeftOpen, Route, Settings, Sparkles, Sprout, Swords, Zap } from 'lucide-react'
 import type { ComponentType } from 'react'
 import { Tip } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { useHealth } from '@/lib/queries'
 import { runtimePresentation } from '@/lib/patrol-state'
-import { PRODUCT_NAME } from '@/lib/product'
+import { eggThiefActive, eggThiefPhase } from '@/lib/egg-thief'
+import { PRODUCT_NAME, PRODUCT_VERSION_SHORT } from '@/lib/product'
 import { useEngine } from '@/stores/engine'
 import { RuntimeTools } from '@/features/patrol/RuntimeTools'
 import { type Page, useUi } from '@/stores/ui'
@@ -12,18 +13,26 @@ import { BrandMark } from './BrandMark'
 import { BrandWordmark } from './BrandWordmark'
 
 type Icon = ComponentType<{ className?: string; strokeWidth?: number }>
-const GROUPS: { title: string; items: { page: Page; label: string; icon: Icon }[] }[] = [
+const GROUPS: { title: string; items: { page: Page; label: string; icon: Icon; beta?: boolean }[] }[] = [
+  {
+    title: '任务',
+    items: [
+      { page: 'patrol', label: '巡航', icon: Compass },
+      { page: 'farm', label: '刷闪', icon: Swords, beta: true },
+      { page: 'gathering', label: '采集', icon: Sprout },
+      { page: 'discoveries', label: '发现', icon: Sparkles },
+      { page: 'eggthief', label: '偷蛋大王', icon: Egg, beta: true },
+    ],
+  },
   {
     title: '工作台',
     items: [
-      { page: 'patrol', label: '巡航', icon: Compass },
       { page: 'routes', label: '线路', icon: Route },
+      { page: 'shinylab', label: '刷闪工坊', icon: Zap, beta: true },
       { page: 'routehub', label: '线路库', icon: Globe },
-      { page: 'terrain3d', label: '地形', icon: Mountain },
-      { page: 'discoveries', label: '发现', icon: Sparkles },
-      { page: 'gathering', label: '采集', icon: Sprout },
       { page: 'history', label: '记录', icon: History },
       { page: 'ai', label: 'AI 助手', icon: Bot },
+      { page: 'terrain3d', label: '地形', icon: Mountain },
     ],
   },
   {
@@ -39,16 +48,16 @@ const GROUPS: { title: string; items: { page: Page; label: string; icon: Icon }[
 export function Rail() {
   const { page, setPage, navCollapsed: mini, toggleNav, showTerrain3D } = useUi()
 
-  const item = (p: Page, label: string, Icon: Icon) => {
+  const item = (p: Page, label: string, Icon: Icon, beta?: boolean) => {
     const active = page === p
     const button = (
       <button
         key={p}
         onClick={() => setPage(p)}
         aria-current={active ? 'page' : undefined}
-        aria-label={mini ? label : undefined}
+        aria-label={mini ? (beta ? `${label} (Beta)` : label) : undefined}
         className={cn(
-          'flex h-9 w-full items-center gap-3 rounded-xl border px-3 text-sm transition-colors outline-none',
+          'relative flex h-9 w-full items-center gap-3 rounded-xl border px-3 text-sm transition-colors outline-none',
           'focus-visible:ring-[3px] focus-visible:ring-ring',
           mini && 'justify-center px-0',
           active
@@ -58,10 +67,18 @@ export function Rail() {
       >
         <Icon className={cn('size-[18px] shrink-0', active && 'text-primary')} strokeWidth={active ? 2.2 : 1.8} />
         {!mini && <span className="truncate">{label}</span>}
+        {!mini && beta && (
+          <span
+            title="测试功能"
+            className="ml-auto mt-1 shrink-0 self-start rounded-full border border-muted-foreground/20 bg-muted/50 px-1.5 py-[1px] text-[9px] font-medium leading-tight text-muted-foreground/80"
+          >
+            Beta
+          </span>
+        )}
       </button>
     )
     return mini ? (
-      <Tip key={p} content={label} side="right">
+      <Tip key={p} content={beta ? `${label} · Beta` : label} side="right">
         {button}
       </Tip>
     ) : (
@@ -104,7 +121,7 @@ export function Rail() {
           <>
             <BrandMark size={46} className="shrink-0" />
             <div className="min-w-0 flex-1" title={`${PRODUCT_NAME}`}>
-              <BrandWordmark />
+              <BrandWordmark showVersion={false} />
             </div>
             <CollapseButton icon={PanelLeftClose} onClick={toggleNav} label="收起侧栏" />
           </>
@@ -118,12 +135,13 @@ export function Rail() {
             {mini && g !== GROUPS[0] && <div className="mx-3 mb-2 h-px bg-border" />}
             {g.items
               .filter((n) => n.page !== 'terrain3d' || showTerrain3D)
-              .map((n) => item(n.page, n.label, n.icon))}
+              .map((n) => item(n.page, n.label, n.icon, n.beta))}
           </div>
         ))}
       </div>
 
       <StatusCard mini={mini} />
+      <RailVersion />
     </nav>
   )
 }
@@ -139,6 +157,17 @@ function CollapseButton({ icon: Icon, onClick, label }: { icon: Icon; onClick: (
         <Icon className="size-[18px]" strokeWidth={1.8} />
       </button>
     </Tip>
+  )
+}
+
+/** 侧栏最底部的版本行：展开与收起都水平居中一行小号版本号。 */
+function RailVersion() {
+  return (
+    <div className="mt-2 flex shrink-0 justify-center border-t border-border/60 px-1 pt-2">
+      <span className="whitespace-nowrap rounded-md border border-border/60 bg-muted/40 px-2 py-0.5 font-mono text-[10px] text-muted-foreground">
+        {PRODUCT_VERSION_SHORT}
+      </span>
+    </div>
   )
 }
 
@@ -164,6 +193,8 @@ function EngineDot({ mini }: { mini: boolean }) {
     ? ['bg-muted-foreground/50', '未连接后端', '未连接']
     : error
       ? ['bg-destructive', `引擎异常：${error}`, '引擎异常']
+      : eggThiefActive(snapshot.egg_thief)
+        ? ['bg-primary animate-pulse', `偷蛋大王 · ${eggThiefPhase(snapshot.egg_thief)}`, eggThiefPhase(snapshot.egg_thief)]
       : mode.kind === 'demo'
         ? [
             'bg-warning',

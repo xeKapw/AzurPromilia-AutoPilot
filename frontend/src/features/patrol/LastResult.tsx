@@ -1,3 +1,5 @@
+import { ChevronDown } from 'lucide-react'
+import { useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Tip } from '@/components/ui/tooltip'
 import { formatDuration, formatPatrolError, formatRouteSummary, formatShortTime } from '@/lib/patrol-error'
@@ -20,6 +22,8 @@ export function LastResult() {
   const health = useHealth()
   const result = query.data?.result
   const demo = health.data?.simulate === true
+  // 默认只显示标题行，详情（线路、原因、建议）收起。
+  const [open, setOpen] = useState(false)
 
   if (!result) {
     const emptyText = query.error
@@ -46,6 +50,7 @@ export function LastResult() {
   const finishClock = formatShortTime(result.finished_at)
   const shortId = result.run_id ? result.run_id.slice(0, 8) : ''
   const metaParts = [finishClock, dur, shortId ? `#${shortId}` : ''].filter(Boolean).join(' · ')
+  const hasRoute = Boolean(result.map_name || result.route_ids.length)
   const fullTip = [
     `状态：${labels[result.outcome]} · ${title}`,
     `线路：${result.map_name} · ${result.route_ids.join('、') || '未记录'}`,
@@ -60,7 +65,7 @@ export function LastResult() {
         data-patrol-last-result
         role="region"
         aria-label="上一轮巡航结果"
-        className={`mb-3 rounded-lg border px-3 py-2 text-xs leading-snug ${
+        className={`mb-3 rounded-lg border px-3 py-2.5 text-xs leading-snug ${
           result.outcome === 'failure'
             ? 'border-destructive/30 bg-destructive/5'
             : result.outcome === 'bounded'
@@ -68,42 +73,56 @@ export function LastResult() {
               : 'border-border/70 bg-muted/30'
         }`}
       >
-        <div className="flex flex-wrap items-center justify-between gap-1.5">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <Badge tone={tones[result.outcome]} className="shrink-0 text-[10px]">
-              {labels[result.outcome]}
-            </Badge>
-            <span className={`font-medium break-words ${result.outcome === 'failure' ? 'text-destructive' : 'text-foreground'}`}>
-              {title}
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-label="展开或收起上一轮巡航结果详情"
+          onClick={() => setOpen((value) => !value)}
+          className="flex w-full flex-col gap-1 rounded text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring"
+        >
+          <span className="flex items-center justify-between gap-1.5">
+            <span className="flex min-w-0 items-center gap-1.5">
+              <Badge tone={tones[result.outcome]} className="shrink-0 text-[10px]">
+                {labels[result.outcome]}
+              </Badge>
+              <span className={`font-medium break-words ${result.outcome === 'failure' ? 'text-destructive' : 'text-foreground'}`}>
+                {title}
+              </span>
             </span>
+            <ChevronDown
+              aria-hidden
+              className={`size-3.5 shrink-0 opacity-70 transition-transform ${open ? 'rotate-180' : ''}`}
+            />
+          </span>
+          <span className="flex flex-wrap items-center gap-x-1 gap-y-0.5 text-[10px] text-muted-foreground tabular-nums">
+            {hasRoute && <span className="break-words">{routeLine}</span>}
+            {hasRoute && metaParts && <span aria-hidden>·</span>}
+            {metaParts && <span className="font-mono">{metaParts}</span>}
+          </span>
+        </button>
+        {open && (
+          <div className="mt-1.5 space-y-0.5 text-[11px] leading-relaxed text-muted-foreground">
+            <p className="break-words">
+              <span className="text-foreground/75">线路：</span>
+              {routeLine}
+            </p>
+            {result.outcome !== 'success' && parsed.cause && (
+              <p className={`break-words ${result.outcome === 'failure' ? 'text-destructive/90' : 'text-foreground/85'}`}>
+                <span className="text-foreground/75">原因：</span>
+                {parsed.cause}
+              </p>
+            )}
+            {result.outcome === 'failure' && parsed.tip && (
+              <p className="break-words text-foreground/80">
+                <span className="text-foreground/75">建议：</span>
+                {parsed.tip}
+              </p>
+            )}
+            {query.error && (
+              <p className="break-words text-warning">刷新失败（显示上次缓存）</p>
+            )}
           </div>
-          {metaParts && (
-            <span className="shrink-0 font-mono text-[10px] text-muted-foreground tabular-nums">
-              {metaParts}
-            </span>
-          )}
-        </div>
-        <div className="mt-1.5 space-y-0.5 text-[11px] leading-relaxed text-muted-foreground">
-          <p className="break-words">
-            <span className="text-foreground/75">线路：</span>
-            {routeLine}
-          </p>
-          {result.outcome !== 'success' && parsed.cause && (
-            <p className={`break-words ${result.outcome === 'failure' ? 'text-destructive/90' : 'text-foreground/85'}`}>
-              <span className="text-foreground/75">原因：</span>
-              {parsed.cause}
-            </p>
-          )}
-          {result.outcome === 'failure' && parsed.tip && (
-            <p className="break-words text-foreground/80">
-              <span className="text-foreground/75">建议：</span>
-              {parsed.tip}
-            </p>
-          )}
-          {query.error && (
-            <p className="break-words text-warning">刷新失败（显示上次缓存）</p>
-          )}
-        </div>
+        )}
       </div>
     </Tip>
   )

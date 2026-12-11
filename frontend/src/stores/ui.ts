@@ -17,8 +17,8 @@ import { persist } from 'zustand/middleware'
  *   巡航 / 发现 / 航线 / 记录 —— 共用同一张常驻地图，右侧换任务面板；
  *   设置/外观 —— 独立整页覆盖（任务参数/纯UI偏好）。
  * 图层不再是导航项，而是地图右上角的浮层。 */
-export type Page = 'patrol' | 'discoveries' | 'gathering' | 'routes' | 'routehub' | 'terrain3d' | 'history' | 'ai' | 'settings' | 'appearance'
-export const MAP_PAGES: Page[] = ['patrol', 'discoveries', 'gathering', 'routes', 'history']
+export type Page = 'patrol' | 'farm' | 'discoveries' | 'eggthief' | 'gathering' | 'routes' | 'routehub' | 'terrain3d' | 'shinyplus' | 'shinylab' | 'history' | 'ai' | 'settings' | 'appearance'
+export const MAP_PAGES: Page[] = ['patrol', 'farm', 'discoveries', 'eggthief', 'gathering', 'routes', 'shinylab', 'history']
 
 export type Theme = AppearanceSettings['theme']
 
@@ -29,6 +29,7 @@ export type RouteHubIntent =
       route: Route
       document: RouteDocument
       filename: string
+      routeKind?: 'patrol' | 'shiny'
     }
   | {
       action: 'upload_diag'
@@ -51,6 +52,7 @@ interface UiState {
   routeHubIntent: RouteHubIntent
   setRouteHubIntent: (intent: RouteHubIntent) => void
   persistentCoordinates: boolean
+  gameMapOverlayEnabled: boolean
   persistentScan: boolean
   persistentAutoRefresh: boolean
   persistentCoverage: 'off' | '60m' | '90m'
@@ -63,6 +65,12 @@ interface UiState {
   setExperimentalUnlocked: (enabled: boolean) => void
   showTerrain3D: boolean
   setShowTerrain3D: (enabled: boolean) => void
+  showShinyPlus: boolean
+  setShowShinyPlus: (enabled: boolean) => void
+  shinyLabTab: 'history' | 'editor'
+  setShinyLabTab: (tab: 'history' | 'editor') => void
+  selectedShinyRecordId: string | null
+  setSelectedShinyRecordId: (id: string | null) => void
   panelOpen: boolean
   /** 左侧导航收起为图标轨（DESIGN.md §3） */
   navCollapsed: boolean
@@ -130,6 +138,7 @@ export const useUi = create<UiState>()(
       routeHubIntent: null,
       setRouteHubIntent: routeHubIntent => set({ routeHubIntent }),
       persistentCoordinates: false,
+      gameMapOverlayEnabled: true,
       persistentScan: false,
       persistentAutoRefresh: false,
       persistentCoverage: '60m',
@@ -144,6 +153,7 @@ export const useUi = create<UiState>()(
         const cov = preferences.persistent_coverage
         const validCov = cov === 'off' || cov === '60m' || cov === '90m' ? cov : state.persistentCoverage
         set({ preferencesReady: true, persistentCoordinates: preferences.persistent_coordinates === true,
+          gameMapOverlayEnabled: preferences.game_map_overlay_enabled !== false,
           persistentScan: preferences.persistent_scan === true,
           persistentAutoRefresh: preferences.persistent_auto_refresh === true,
           persistentCoverage: validCov,
@@ -161,6 +171,15 @@ export const useUi = create<UiState>()(
         showTerrain3D,
         page: !showTerrain3D && state.page === 'terrain3d' ? 'patrol' : state.page,
       })),
+      showShinyPlus: false,
+      setShowShinyPlus: (showShinyPlus) => set((state) => ({
+        showShinyPlus,
+        page: !showShinyPlus && state.page === 'shinyplus' ? 'patrol' : state.page,
+      })),
+      shinyLabTab: 'history',
+      setShinyLabTab: (shinyLabTab) => set({ shinyLabTab }),
+      selectedShinyRecordId: null,
+      setSelectedShinyRecordId: (selectedShinyRecordId) => set({ selectedShinyRecordId }),
       panelOpen: true,
       navCollapsed: false,
       toggleNav: () => set((s) => ({ navCollapsed: !s.navCollapsed })),
@@ -264,7 +283,13 @@ export const useUi = create<UiState>()(
       merge: (persisted, current) => {
         const saved = migrateLayers(persisted) as Partial<UiState>
         const showTerrain3D = saved.showTerrain3D === true
-        const safePage = saved.page === 'terrain3d' && !showTerrain3D ? 'patrol' : saved.page
+        const showShinyPlus = saved.showShinyPlus === true
+        const safePage =
+          saved.page === 'shinyplus'
+            ? 'shinylab'
+            : (saved.page === 'terrain3d' && !showTerrain3D)
+              ? 'patrol'
+              : saved.page
         const layerProfilePage = mapViewFor(safePage, saved.layerProfilePage)
         const layerProfiles = cleanProfiles(saved.layerProfiles)
         return {
@@ -272,6 +297,8 @@ export const useUi = create<UiState>()(
           ...saved,
           page: safePage ?? current.page,
           showTerrain3D,
+          showShinyPlus,
+          shinyLabTab: saved.shinyLabTab === 'editor' ? 'editor' : 'history',
           experimentalUnlocked: false,
           routeModeTouched: false,
           mapTouched: false,
@@ -285,6 +312,8 @@ export const useUi = create<UiState>()(
         page: s.page,
         navCollapsed: s.navCollapsed,
         showTerrain3D: s.showTerrain3D,
+        showShinyPlus: s.showShinyPlus,
+        shinyLabTab: s.shinyLabTab,
         theme: s.theme,
         palette: s.palette,
         reducedMotion: s.reducedMotion,

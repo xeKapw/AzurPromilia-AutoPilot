@@ -34,7 +34,18 @@ WP_TARGET_AGL = 35.0              # 航点目标离地高度（m）
 MID_MIN_AGL = 15.0                # 航段中段最低净空（m）
 CRUISE_GUARD_MIN_AGL = 12.0       # 巡航前瞻触发自动补爬升的净空阈值（m）
 CRUISE_GUARD_RECOVER_AGL = 20.0   # 触发自动补爬升后的目标净空（m）
+CRUISE_OBS_MIN_CLEAR_M = 6.5      # 巡航前瞻针对建筑/全高巨树顶高的最低净空（m）
+CRUISE_OBS_RECOVER_CLEAR_M = 11.0 # 触发防撞爬升后距建筑/树顶的目标净空（m）
 TAKEOFF_BASE_AGL = 4.03           # 起飞/落地重新起飞的实测离地基准（m）
+
+# 绝对 Z 观测（如追踪距离反解）准入上限
+ABS_Z_MAX_SIGMA_M = 30.0          # 观测 1σ 上限，超过视为不可信
+ABS_Z_MAX_JUMP_M = 40.0           # 相对当前估计的最大跳变；覆盖 2s 内 8.74 m/s 合法最快变化（约 17.5m）的余量
+
+# 绝对 Z 估计自身的不确定度（1σ，米）：地面重置初值 + 升降死推算累积
+ABS_Z_SIGMA_GROUND_M = 2.0        # 地面重置后的初始 1σ：地形采样 + 起飞基准误差
+ABS_Z_SIGMA_RATE_PER_SEC = 0.15   # 升降死推算每秒累积的 σ，约为 8.74 m/s 的 1.7%
+ABS_Z_SIGMA_UNKNOWN_M = 10.0      # 观测 σ 未知时的保守值
 
 
 def _vertical_params(sign: float, mode: str) -> tuple[float, float]:
@@ -99,19 +110,30 @@ def effective_waypoint_altitude_seconds(entry: dict) -> float:
 class TerrainAltitudeLoop:
     """基于 256×256 融合地形的实时高度软闭环控制器。"""
 
-    def __init__(self, data_root: Path | str | None, map_id: str | None, start_xy: tuple[float, float] | None = None):
+    def __init__(
+        self,
+        data_root: Path | str | None,
+        map_id: str | None,
+        start_xy: tuple[float, float] | None = None,
+        boosts_enabled: bool = True,
+    ):
         self.field = None
         self.enabled = False
+        # 仅控制巡航自动补升派发；绝对 Z 观测/实时估计与 HUD 预览始终可用。
+        self.boosts_enabled = bool(boosts_enabled)
         self.upm = 3.2768
         self.ceiling_z = 9999.0
         self.est_z: float | None = None
+        self.z_sigma: float | None = None  # 绝对 Z 估计的 1σ（米）；None 表示未知
         self._active_vertical: tuple[float, float, str] | None = None  # (sign, started_at, mode)
         self.boosts = 0
         self.trims = 0
         self.resets = 0
+        self.z_corrections = 0
         self.events: list[dict] = []
         self._last_check_at = -1e9
         self._boost_cooldown_until = -1e9
+        self._nav = None
 
         if data_root and map_id:
             try:
@@ -124,6 +146,11 @@ class TerrainAltitudeLoop:
                         self.ceiling_z = float(field['ceiling_z'])
             except Exception:
                 self.enabled = False
+            try:
+                from src.map.nav_astar import get_nav_astar
+                self._nav = get_nav_astar(Path(data_root), str(map_id))
+            except Exception:
+                self._nav = None
         if self.enabled and start_xy is not None:
             self.reset_at_ground(start_xy, reason='departure_init')
 
@@ -132,6 +159,17 @@ class TerrainAltitudeLoop:
             return None
         v = sample_elevation(self.field, float(xy[0]), float(xy[1]))
         return float(v) if v is not None and math.isfinite(v) else None
+
+    def obstacle_top_z(self, xy: tuple[float, float], *, corridor_m: float = 6.0) -> tuple[float | None, bool]:
+        """返回 (3D建筑+全高树顶高, 是否贴近空气墙)；未加载 3D 碰撞图时回退地表高度。"""
+        if self._nav is not None:
+            try:
+                o_top, _g_top, near_aw = self._nav.sample_air_obstacle_top(float(xy[0]), float(xy[1]), corridor_m=corridor_m)
+                if math.isfinite(o_top):
+                    return o_top, near_aw
+            except Exception:
+                pass
+        return self.ground_z(xy), False
 
     def _record(self, event: dict):
         self.events.append(event)
@@ -143,6 +181,7 @@ class TerrainAltitudeLoop:
         if g is None:
             return self.est_z
         self.est_z = min(self.ceiling_z, g + TAKEOFF_BASE_AGL)
+        self.z_sigma = ABS_Z_SIGMA_GROUND_M
         self.resets += 1
         self._record(dict(event=reason, x=round(xy[0], 1), y=round(xy[1], 1),
                           ground_z=round(g, 1), est_z=round(self.est_z, 1)))
@@ -181,6 +220,8 @@ class TerrainAltitudeLoop:
         if self.est_z is None:
             return
         self.est_z = self._clamp_z(self.est_z + vertical_delta_m(signed_held_seconds, 'stop'), xy)
+        if self.z_sigma is not None:
+            self.z_sigma += ABS_Z_SIGMA_RATE_PER_SEC * abs(signed_held_seconds)
 
     def on_smooth_vertical(self, signed_held_seconds: float, xy: tuple[float, float] | None = None):
         self._active_vertical = None
@@ -191,6 +232,76 @@ class TerrainAltitudeLoop:
         if self.est_z is None:
             return
         self.est_z = self._clamp_z(self.est_z + vertical_delta_m(signed_held_seconds, 'smooth'), xy)
+        if self.z_sigma is not None:
+            self.z_sigma += ABS_Z_SIGMA_RATE_PER_SEC * abs(signed_held_seconds)
+
+    def observe_absolute_z(
+        self,
+        z: float,
+        *,
+        xy: tuple[float, float] | None = None,
+        at: float | None = None,
+        sigma: float | None = None,
+        source: str = 'tracked_range',
+        max_sigma: float = ABS_Z_MAX_SIGMA_M,
+        max_jump: float = ABS_Z_MAX_JUMP_M,
+    ) -> bool:
+        """按 σ 逆方差融合一次绝对 Z 观测（如追踪距离反解），采纳返回 True，拒绝返回 False。
+
+        仅允许控制线程调用；本方法不加锁，与 begin_vertical/live_est_z 等方法的
+        线程边界由调用方保证（与高度环其余接口一致）。
+
+        拒绝条件：升降插值进行中（``_active_vertical`` 非空，避免与 end_vertical
+        的整段 delta 双重计数）；z 非有限；sigma 非有限或为负、超过 max_sigma；
+        at 非有限；观测经 _clamp_z 限幅后与 live_est_z(at) 的差超过 max_jump
+        （离群观测，避免一次性把估计拉飞）。sigma 缺省按
+        ``ABS_Z_SIGMA_UNKNOWN_M`` 保守处理。
+
+        采纳时按逆方差加权：w=1/σ²，est=(est*w_e+obs*w_o)/(w_e+w_o)，
+        融合后 σ=sqrt(1/(w_e+w_o))。估计或 σ 未知时直接采纳观测。
+        """
+        if self._active_vertical is not None:
+            return False
+        if not math.isfinite(z):
+            return False
+        if sigma is not None and (not math.isfinite(sigma) or sigma < 0.0 or sigma > max_sigma):
+            return False
+        if at is not None and not math.isfinite(at):
+            return False
+        z_obs = self._clamp_z(float(z), xy)
+        est_live = self.live_est_z(at)
+        if est_live is not None and abs(z_obs - est_live) > max_jump:
+            return False
+        sigma_obs = float(sigma) if sigma is not None else ABS_Z_SIGMA_UNKNOWN_M
+        est_before = self.est_z
+        sigma_before = self.z_sigma
+        if est_before is None or sigma_before is None:
+            self.est_z = z_obs
+            self.z_sigma = sigma_obs
+            weight_obs = 1.0
+        else:
+            # 1e-9 下限仅防御 σ=0 的除零；正常观测远大于该值。
+            w_e = 1.0 / max(float(sigma_before), 1e-9) ** 2
+            w_o = 1.0 / max(sigma_obs, 1e-9) ** 2
+            self.est_z = (est_before * w_e + z_obs * w_o) / (w_e + w_o)
+            self.z_sigma = math.sqrt(1.0 / (w_e + w_o))
+            weight_obs = w_o / (w_e + w_o)
+        self.z_corrections += 1
+        self._record(dict(
+            event='absolute_z',
+            source=source,
+            z=round(z_obs, 1),
+            sigma=round(float(sigma), 2) if sigma is not None else None,
+            at=round(float(at), 2) if at is not None else None,
+            est_before=round(est_before, 2) if est_before is not None else None,
+            z_obs=round(z_obs, 2),
+            sigma_obs=round(sigma_obs, 2),
+            sigma_est_before=round(sigma_before, 2) if sigma_before is not None else None,
+            z_after=round(self.est_z, 2),
+            sigma_after=round(self.z_sigma, 2),
+            weight_obs=round(weight_obs, 3),
+        ))
+        return True
 
     def leg_max_ground(self, a_xy: tuple[float, float], b_xy: tuple[float, float]) -> float | None:
         if not self.enabled:
@@ -205,6 +316,20 @@ class TerrainAltitudeLoop:
                 max_g = g if max_g is None else max(max_g, g)
         return max_g
 
+    def leg_max_obstacle(self, a_xy: tuple[float, float], b_xy: tuple[float, float]) -> float | None:
+        if not self.enabled:
+            return None
+        dist_m = math.hypot(b_xy[0] - a_xy[0], b_xy[1] - a_xy[1]) / self.upm
+        steps = max(4, int(math.ceil(dist_m / 6.0)))
+        max_o = None
+        for s in range(steps + 1):
+            t = s / steps
+            pt = (a_xy[0] + (b_xy[0] - a_xy[0]) * t, a_xy[1] + (b_xy[1] - a_xy[1]) * t)
+            o, _ = self.obstacle_top_z(pt, corridor_m=6.0)
+            if o is not None:
+                max_o = o if max_o is None else max(max_o, o)
+        return max_o
+
     def trim_waypoint_seconds(
         self,
         route: list[dict],
@@ -213,7 +338,7 @@ class TerrainAltitudeLoop:
         mode: str,
         cur_xy: tuple[float, float],
     ) -> float:
-        """评估航点显式升降与估算 3D 地形净空的关系。
+        """评估航点显式升降与估算 3D 地形/建筑/全高树净空的关系。
 
         安全原则：绝不静默反转用户显式升降方向、不加长显式动作、也不归零跳过显式动作；
         仅在估算模型认为存在净空冲突时单列告警事件，巡航自动补升仍由独立链路负责。
@@ -225,9 +350,13 @@ class TerrainAltitudeLoop:
         nxt_xy = (float(nxt['x']), float(nxt['y']))
         nxt_g = self.ground_z(nxt_xy)
         leg_g = self.leg_max_ground(cur_xy, nxt_xy)
+        leg_o = self.leg_max_obstacle(cur_xy, nxt_xy)
         if nxt_g is None:
             return planned_seconds
-        min_safe_z = (leg_g if leg_g is not None else nxt_g) + MID_MIN_AGL
+        min_safe_z = max(
+            (leg_g if leg_g is not None else nxt_g) + MID_MIN_AGL,
+            (leg_o + CRUISE_OBS_MIN_CLEAR_M) if leg_o is not None else -1e9,
+        )
         projected_z = self.est_z + vertical_delta_m(planned_seconds, mode)
         if projected_z < min_safe_z:
             self._record(dict(
@@ -238,6 +367,7 @@ class TerrainAltitudeLoop:
                 est_z=round(self.est_z, 1),
                 projected_z=round(projected_z, 1),
                 min_safe_z=round(min_safe_z, 1),
+                leg_obs_top=round(leg_o, 1) if leg_o is not None else None,
             ))
         return planned_seconds
 
@@ -247,7 +377,7 @@ class TerrainAltitudeLoop:
         xy: tuple[float, float],
         heading_deg: float,
     ) -> tuple[float, float, float] | None:
-        """巡航前瞻（0m/18m/36m）：净空低于 12m 时返回 (boost_seconds, clearance_m, ahead_ground_z)。"""
+        """巡航前瞻（0m/14m/28m/42m）：同时检测裸地净空(<12m)与3D建筑/全高树顶净空(<6.5m)，不足时自动平滑补爬升。"""
         if not self.enabled or self.est_z is None:
             return None
         if now - self._last_check_at < 0.5 or now < self._boost_cooldown_until:
@@ -255,34 +385,54 @@ class TerrainAltitudeLoop:
         self._last_check_at = now
         ux, uy = unit(heading_deg)
         ahead_g = None
-        for d_m in (0.0, 18.0, 36.0):
+        ahead_o = None
+        near_air_wall = False
+        for d_m in (0.0, 14.0, 28.0, 42.0):
             px = xy[0] + ux * d_m * self.upm
             py = xy[1] + uy * d_m * self.upm
             g = self.ground_z((px, py))
             if g is not None:
                 ahead_g = g if ahead_g is None else max(ahead_g, g)
-        if ahead_g is None:
+            o, aw = self.obstacle_top_z((px, py), corridor_m=6.0)
+            if o is not None:
+                ahead_o = o if ahead_o is None else max(ahead_o, o)
+            if aw:
+                near_air_wall = True
+        if ahead_g is None and ahead_o is None:
             return None
-        clearance = self.est_z - ahead_g
-        if clearance >= CRUISE_GUARD_MIN_AGL:
+        g_ref = ahead_g if ahead_g is not None else (ahead_o or 0.0)
+        o_ref = ahead_o if ahead_o is not None else g_ref
+        clear_g = self.est_z - g_ref
+        clear_o = self.est_z - o_ref
+        need_g = max(0.0, CRUISE_GUARD_RECOVER_AGL - clear_g) if clear_g < CRUISE_GUARD_MIN_AGL else 0.0
+        need_o = max(0.0, CRUISE_OBS_RECOVER_CLEAR_M - clear_o) if clear_o < CRUISE_OBS_MIN_CLEAR_M else 0.0
+        need_m = max(need_g, need_o)
+        if need_m <= 0.1:
             return None
         if self.est_z >= self.ceiling_z - 2.0:
             return None
-        boost_m = min(self.ceiling_z - self.est_z, CRUISE_GUARD_RECOVER_AGL - clearance)
-        boost_s = round(max(0.8, min(4.0, vertical_seconds_for_delta(boost_m, 'smooth'))), 1)
-        self._boost_cooldown_until = now + boost_s + 3.0
+        boost_m = min(self.ceiling_z - self.est_z, need_m)
+        boost_s = round(max(0.8, min(4.5, vertical_seconds_for_delta(boost_m, 'smooth'))), 1)
+        self._boost_cooldown_until = now + boost_s + 2.8
         self.boosts += 1
-        self._record(dict(event='cruise_boost', x=round(xy[0], 1), y=round(xy[1], 1),
-                          est_z=round(self.est_z, 1), ahead_ground_z=round(ahead_g, 1),
-                          clearance_m=round(clearance, 1), boost_s=boost_s))
-        return boost_s, clearance, ahead_g
+        trigger_by = 'obstacle_3d' if need_o > need_g else 'terrain'
+        effective_clear = min(clear_g, clear_o)
+        effective_top = max(g_ref, o_ref)
+        self._record(dict(event='cruise_boost', trigger=trigger_by, x=round(xy[0], 1), y=round(xy[1], 1),
+                          est_z=round(self.est_z, 1), ahead_ground_z=round(g_ref, 1),
+                          ahead_obs_z=round(o_ref, 1), clearance_m=round(effective_clear, 1),
+                          near_air_wall=near_air_wall, boost_s=boost_s))
+        return boost_s, effective_clear, effective_top
 
     def summary(self) -> dict:
         return dict(
             enabled=self.enabled,
+            boosts_enabled=self.boosts_enabled,
             est_z=round(self.est_z, 1) if self.est_z is not None else None,
+            z_sigma=round(self.z_sigma, 2) if self.z_sigma is not None else None,
             boosts=self.boosts,
             trims=self.trims,
             resets=self.resets,
+            z_corrections=self.z_corrections,
             events=self.events[-20:],
         )

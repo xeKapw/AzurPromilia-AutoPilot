@@ -116,7 +116,7 @@ export function PatrolScheduleCard({ readonly }: { readonly: boolean }) {
   }
 
   return (
-    <div className="mt-3 rounded-xl border border-border/60 bg-muted/25 text-xs">
+    <div className="rounded-xl border border-border/60 bg-muted/25 text-xs">
       <button
         type="button"
         aria-expanded={open}
@@ -125,7 +125,7 @@ export function PatrolScheduleCard({ readonly }: { readonly: boolean }) {
       >
         <span className="flex min-w-0 items-center gap-2">
           <Clock className="size-3.5 shrink-0 text-muted-foreground" />
-          <span className="font-medium text-foreground">定时自动巡航</span>
+          <span className="text-xs font-medium whitespace-nowrap text-foreground">定时自动巡航</span>
         </span>
         <span className="flex shrink-0 items-center gap-1.5">
           {nextArmed ? (

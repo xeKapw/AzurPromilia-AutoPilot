@@ -3,6 +3,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import App from './App'
+import { GameMapOverlay } from './features/discoveries/GameMapOverlay'
 import './index.css'
 
 const queryClient = new QueryClient({
@@ -16,7 +17,7 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <TooltipProvider delayDuration={300}>
-        <App />
+        {new URLSearchParams(window.location.search).get('view') === 'game-map' ? <GameMapOverlay /> : <App />}
       </TooltipProvider>
     </QueryClientProvider>
   </StrictMode>,

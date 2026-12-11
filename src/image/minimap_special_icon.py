@@ -533,7 +533,14 @@ def _in_world_buoy_ellipse(cx: float, cy: float, width: int, height: int) -> boo
     return (dx * dx + dy * dy) <= 1.0
 
 
-def detect_world_marker(frame, *, world_visible=True):
+def detect_world_marker(
+    frame,
+    *,
+    world_visible=True,
+    min_confidence: float = 0.80,
+    min_margin: float = 0.40,
+    min_template_score: float = 0.74,
+):
     """世界画面紫奇波浮标检测（两阶段极速检索：半分辨率颜色连通域初筛 + 原分辨率多尺度带掩码高清模板匹配）。
 
     Returns:
@@ -591,7 +598,7 @@ def detect_world_marker(frame, *, world_visible=True):
             for cand_i, hit_xy in enumerate(cnn_centers):
                 cpred = cnn_preds[cand_i] if cand_i < len(cnn_preds) else None
                 if (cpred is not None and cpred.label == "special_kibo"
-                        and cpred.confidence >= 0.80 and cpred.margin >= 0.40
+                        and cpred.confidence >= min_confidence and cpred.margin >= min_margin
                         and not _in_ui_excl(hit_xy[0], hit_xy[1])):
                     raw_hits.append((hit_xy, round(float(cpred.confidence), 4)))
         else:
@@ -619,7 +626,7 @@ def detect_world_marker(frame, *, world_visible=True):
                     if s_idx == 0 and (best_score >= 0.80 or best_score < 0.38):
                         break
                 hit_xy = best_xy if best_xy is not None else cnn_centers[cand_i]
-                if hit_xy is not None and not _in_ui_excl(hit_xy[0], hit_xy[1]) and best_score >= 0.74:
+                if hit_xy is not None and not _in_ui_excl(hit_xy[0], hit_xy[1]) and best_score >= min_template_score:
                     raw_hits.append((hit_xy, round(best_score, 4)))
     if raw_hits:
         raw_hits.sort(key=lambda item: item[1], reverse=True)
@@ -1018,7 +1025,7 @@ def _predict_world_buoy_batch(frame, centers, scale: float):
         return []
 
 
-def world_buoy_matches_kind(frame, center, kind: str, *, margin: float = 0.02) -> bool:
+def world_buoy_matches_kind(frame, center, kind: str, *, margin: float = 0.02, min_confidence: float = 0.72) -> bool:
     """3D 浮标互斥复核：优先使用 3D 浮标 CNN 分类互斥，回退双模板打分，只保留明显胜出的类别。"""
     if frame is None or getattr(frame, "ndim", 0) != 3 or kind not in ("special", "egg"):
         return True
@@ -1027,7 +1034,7 @@ def world_buoy_matches_kind(frame, center, kind: str, *, margin: float = 0.02) -
     preds = _predict_world_buoy_batch(frame, [center], scale)
     if preds:
         p = preds[0]
-        if p.confidence >= 0.72 and p.label in ("special_kibo", "egg"):
+        if p.confidence >= min_confidence and p.label in ("special_kibo", "egg"):
             return (p.label == "special_kibo") if kind == "special" else (p.label == "egg")
     cx, cy = float(center[0]), float(center[1])
     half = max(28, int(round(42.0 * scale)))

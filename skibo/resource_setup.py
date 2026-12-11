@@ -234,10 +234,18 @@ class ResourceSetup:
     def _checks(self):
         map_sets=[('assets/map/felis.json','assets/map/felis.png'),('assets/map/sprout_valley.json','assets/map/sprout_valley.png')]
         map_available=any(all(safe_path(self.root,p).is_file() for p in paths) for paths in map_sets)
-        groups=[('maps','至少一张地图与配套底图',()),
-                ('templates','识别模板',('assets/coco_annotations.json','assets/map/special_kibo_core8_source.png')),
-                ('ocr','OCR模型',('local-ocr/det/det.onnx','local-ocr/rec/rec.onnx','local-ocr/ppocrv5_dict.txt'))]
-        return [dict(key=key,label=label,available=map_available if key=='maps' else all(safe_path(self.root,p).is_file() for p in paths),detail='仅检查文件存在，实际可用性仍须启动自检。') for key,label,paths in groups]
+        baked_egg_available=safe_path(self.root,'assets/map/official_tables/egg_thief_baked_routes.json').is_file()
+        groups=[('maps','至少一张地图及配套底图',(),True),
+                ('templates','识别模板',('assets/coco_annotations.json','assets/map/special_kibo_core8_source.png'),True),
+                ('ocr','OCR模型',('local-ocr/det/det.onnx','local-ocr/rec/rec.onnx','local-ocr/ppocrv5_dict.txt'),True),
+                ('egg_thief_routes','偷蛋固化航路表（无Mesh可跑）',(),False)]
+        out=[]
+        for key,label,paths,required in groups:
+            if key=='maps': avail=map_available
+            elif key=='egg_thief_routes': avail=baked_egg_available
+            else: avail=all(safe_path(self.root,p).is_file() for p in paths)
+            out.append(dict(key=key,label=label,available=avail,required=required,detail='自动检测本地资源状态，无需手动切换。'))
+        return out
 
     @staticmethod
     def _identity(path):

@@ -87,15 +87,24 @@ const GAME_KEY_LABELS: Record<string, string> = {
   end: 'End',
   page_up: 'PageUp',
   page_down: 'PageDown',
+  xbutton1: '侧键1 (X1)',
+  xbutton2: '侧键2 (X2)',
 }
 
-/** 格式化游戏单键显示（如 space -> Space, ctrl -> Ctrl, m -> M）。 */
+/** 格式化游戏单键显示（如 space -> Space, ctrl -> Ctrl, m -> M, xbutton1 -> 侧键1 (X1)）。 */
 export function formatGameKeyLabel(raw: string): string {
   const k = String(raw ?? '').trim().toLowerCase()
   if (!k) return ''
   if (k in GAME_KEY_LABELS) return GAME_KEY_LABELS[k]
   if (/^f([1-9]|1[0-2])$/.test(k)) return k.toUpperCase()
   return k.length === 1 ? k.toUpperCase() : k
+}
+
+/** 捕获鼠标侧键（button 3 = 后退/XButton1, button 4 = 前进/XButton2）。 */
+export function captureGameMouseButton(button: number): HotkeyCapture | null {
+  if (button === 3) return { kind: 'bound', value: 'xbutton1' }
+  if (button === 4) return { kind: 'bound', value: 'xbutton2' }
+  return null
 }
 
 /** 游戏内单键换绑：捕获任意单个物理键（含 Space/Ctrl/Shift/Alt/Tab/字母/数字/F1-F12）；Esc 取消。 */
@@ -105,5 +114,5 @@ export function captureGameKey(e: HotkeyEventLike): HotkeyCapture {
   if (/^Key([A-Z])$/.test(e.code)) return { kind: 'bound', value: e.code.slice(3).toLowerCase() }
   if (/^Digit(\d)$/.test(e.code)) return { kind: 'bound', value: e.code.slice(5) }
   if (/^F([1-9]|1[0-2])$/.test(e.code)) return { kind: 'bound', value: e.code.toLowerCase() }
-  return { kind: 'invalid', reason: `不支持“${e.key}”，请按字母、数字、Space、Ctrl、Shift、Alt、Tab 或 F1–F12` }
+  return { kind: 'invalid', reason: `不支持“${e.key}”，请按字母、数字、Space、Ctrl、Shift、Alt、Tab、F1–F12 或鼠标侧键` }
 }

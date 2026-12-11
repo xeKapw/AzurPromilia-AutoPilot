@@ -2,7 +2,7 @@
   "name": "azurpromilia-autopilot-frontend",
   "private": true,
   "license": "AGPL-3.0-only",
-  "version": "0.2.7-88",
+  "version": "0.3.0-89",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -31,6 +31,7 @@
     "test:evidence": "node scripts/check-discovery-evidence.mjs",
     "test:trial-discoveries": "node scripts/check-trial-discoveries.mjs",
     "test:fixed-egg-catalog": "node scripts/check-fixed-egg-catalog.mjs",
+    "test:egg-thief": "node scripts/check-egg-thief.mjs",
     "test:performance": "node scripts/check-map-performance.mjs",
     "test:readiness": "node scripts/check-map-readiness.mjs",
     "test:names": "node scripts/check-name-layout.mjs",

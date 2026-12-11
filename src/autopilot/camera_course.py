@@ -111,7 +111,7 @@ class CameraCourseObserver:
         if len(fixes) < 3:
             return None
         if (fixes[-1][0]-fixes[0][0] < .50 or now-fixes[-1][0] > .65
-                or self.last_mouse > fixes[-1][0]
+                or sum(deg for t, deg in self.mouse if t > fixes[-1][0]) > 2.0
                 or max(b[0]-a[0] for a,b in zip(fixes,fixes[1:])) > .65):
             return None
         motion = sum(deg for t,deg in self.mouse if cutoff <= t <= now)
@@ -137,7 +137,8 @@ class CameraCourseObserver:
         if residual > max(2.*self.units, 2.5*sigma):
             return None
         has_arrows = (len(arrows) >= 5 and arrows[-1][0]-arrows[0][0] >= .65
-                      and now-arrows[-1][0] <= .35 and self.last_mouse <= arrows[-1][0]
+                      and now-arrows[-1][0] <= .35
+                      and sum(deg for t, deg in self.mouse if t > arrows[-1][0]) <= 2.0
                       and max(b[0]-a[0] for a,b in zip(arrows,arrows[1:])) <= .35)
         if has_arrows:
             reference = arrows[-1][1]
@@ -159,7 +160,12 @@ class CameraCourseObserver:
                         arrow_spread_deg=spread, fix_from=first[0], fix_to=last[0], fix_count=len(fixes),
                         displacement_m=distance/self.units, residual_m=residual/self.units,
                         mouse_degrees=motion, sigma_deg=max(3.,min(6.,max(r[2] for r in arrows))))
-        # 黄色路面/黄岛遮挡黄色箭头时，直接用连续直飞的 SIFT 航迹位移方向校正镜头偏置。
+        # 仅在窗口内完全无有效箭头（如黄色路面/黄岛遮挡）时才启用纯 SIFT 位移兜底，
+        # 绝不在已有新鲜箭头但窗口尚未攒满时绕过箭头校验，避免单次 SIFT 抖动把正常镜头角拽偏 45°+。
+        if arrows:
+            return None
+        if len(fixes) < 4 or duration < 0.75 or distance < max(10.0 * self.units, 4.0 * sigma):
+            return None
         innovation = angle_diff(course, camera)
         if abs(innovation) < 6.:
             return None

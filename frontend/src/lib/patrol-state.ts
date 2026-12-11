@@ -10,8 +10,9 @@ import type {
   Snapshot,
 } from './types'
 
-export const isTaskActive = (snapshot: Pick<Snapshot, 'enabled' | 'running' | 'paused' | 'preparing'>) =>
-  snapshot.enabled || snapshot.running || snapshot.paused || snapshot.preparing === true
+export const isTaskActive = (snapshot: Pick<Snapshot, 'enabled' | 'running' | 'paused' | 'preparing'> & Partial<Pick<Snapshot, 'task_kind' | 'egg_thief'>>) =>
+  snapshot.enabled || snapshot.running || snapshot.paused || snapshot.preparing === true ||
+  snapshot.egg_thief?.status === 'preparing' || snapshot.egg_thief?.status === 'running' || snapshot.egg_thief?.status === 'cancelling'
 
 /** 未收到有效门控结果，或本次刷新失败时，不能使用空数组推导“全部通过”。 */
 export function summarizeGates(rows: GateRow[] | undefined, pending: boolean, error: Error | null) {
@@ -266,7 +267,7 @@ export function patrolStartState(context: PatrolStartContext, ownWrites: Record<
   const problem = (() => {
     if (snapshot.recording_active) return '手飞录制进行中，请先到航线页停止录制，再开始巡航'
     if (isTaskActive(snapshot)) return '任务已启用，请停止后再开始'
-    if (context.page && context.page !== 'patrol') return '页面已切换，请返回巡航页重新开始'
+    if (context.page && context.page !== 'patrol' && context.page !== 'farm') return '页面已切换，请返回巡航或刷闪页重新开始'
     if (context.conversionProblem) return context.conversionProblem
     if (!connected) return '未连接后端'
     if (context.commandPending) return '正在提交任务操作，请稍候'

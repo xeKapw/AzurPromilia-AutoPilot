@@ -187,6 +187,7 @@ export function ModeSection({
   const needsConversion = Boolean(legacy || converting || conversion?.error)
   const disabled = locked || converting || saving || configPending || mapPending
   const navigationProblem = patrolNavigationProblem(steer, scheme, false, navigation)
+  const onlyReadonly = Boolean((conversion && !converting && conversion.readonly) || sessionOnly)
   const save = async (item: ConfigItem | undefined, value: string) => {
     if (
       disabled ||
@@ -245,24 +246,15 @@ export function ModeSection({
   }
   return (
     <>
-      <Section title="转向控制">
-        <fieldset disabled={disabled} className={cn('flex flex-col gap-3', disabled && 'opacity-60')}>
-          {needsConversion && (
-            <div className="space-y-2 text-xs text-warning">
-              <p>
-                {converting ? '切换前配置' : '当前配置'}：运行模式「
-                {converting ? conversion.previousMode : String(mode?.value ?? '未知')}
-                」；扫描方式「{converting ? conversion.previousScan : String(scan?.value ?? '未知')}」。
-              </p>
-              <p>新界面仅支持航线巡航，切换完成后才能开始。已选航线保持不变；全部不勾选表示执行库内全部航线。</p>
-              <Button size="sm" variant="outline" disabled={disabled || !mode || !scan} onClick={() => void convert()}>
-                {converting ? '正在切换…' : '切换为航线巡航'}
-              </Button>
-            </div>
-          )}
-          {steer && steer.options.length > 0 ? (
+      <Section
+        title={<span className="whitespace-nowrap text-xs font-medium text-foreground">转向控制</span>}
+        className="mt-0"
+        aside={
+          steer && steer.options.length > 0 ? (
             <Segmented
+              compact
               aria-label="转向控制"
+              className={cn('w-52 shrink-0 [&_button]:whitespace-nowrap', disabled && 'opacity-60')}
               value={String(steer.value ?? '')}
               options={patrolControlOptions(steer).map((option) => ({
                 ...option,
@@ -270,29 +262,46 @@ export function ModeSection({
               }))}
               onValueChange={(value) => void save(steer, value)}
             />
-          ) : (
-            <p role="status" className="text-xs text-warning">
-              转向控制不可用，等待任务配置。
-            </p>
-          )}
-          {conversion?.error && (
-            <p role="alert" className="text-xs text-destructive">
-              {conversion.error}
-            </p>
-          )}
-          {((conversion && !converting && conversion.readonly) || sessionOnly) && (
-            <p role="status" className="text-xs text-muted-foreground">
-              只读模式：已确认的配置仅对当前会话生效，未写盘。
-            </p>
-          )}
-        </fieldset>
+          ) : null
+        }
+      >
+        {(!steer || steer.options.length === 0) && (
+          <p role="status" className="text-xs text-warning">
+            转向控制不可用，等待任务配置。
+          </p>
+        )}
+        {(needsConversion || conversion?.error || onlyReadonly) && (
+          <div className="space-y-2">
+            {needsConversion && (
+              <div className="space-y-2 text-xs text-warning">
+                <p>
+                  {converting ? '切换前配置' : '当前配置'}：运行模式「
+                  {converting ? conversion.previousMode : String(mode?.value ?? '未知')}
+                  」；扫描方式「{converting ? conversion.previousScan : String(scan?.value ?? '未知')}」。
+                </p>
+                <p>新界面仅支持航线巡航，切换完成后才能开始。已选航线保持不变；全部不勾选表示执行库内全部航线。</p>
+                <Button size="sm" variant="outline" disabled={disabled || !mode || !scan} onClick={() => void convert()}>
+                  {converting ? '正在切换…' : '切换为航线巡航'}
+                </Button>
+              </div>
+            )}
+            {conversion?.error && <p role="alert" className="text-xs text-destructive">{conversion.error}</p>}
+            {onlyReadonly && (
+              <p role="status" className="text-xs text-muted-foreground">
+                只读模式：已确认的配置仅对当前会话生效，未写盘。
+              </p>
+            )}
+          </div>
+        )}
       </Section>
       {experimentalUnlocked ? (
-        <Section title="导航选择（实验）">
+        <Section title={<span className="whitespace-nowrap text-xs font-medium text-foreground">导航选择（实验）</span>} className="mt-0">
           <fieldset disabled={disabled} className={cn('flex flex-col gap-2', disabled && 'opacity-60')}>
             {scheme && scheme.options.length > 0 ? (
               <Segmented
+                compact
                 aria-label="导航选择"
+                className="[&_button]:whitespace-nowrap"
                 value={String(scheme.value ?? '')}
                 options={patrolControlOptions(scheme, experimentalUnlocked, navigation).map((option) => ({
                   ...option, disabled: disabled || option.disabled,

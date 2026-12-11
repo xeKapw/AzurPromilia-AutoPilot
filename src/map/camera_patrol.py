@@ -23,7 +23,7 @@ REASONS={
     'position_blind_budget':'盲推实际持键/距离预算耗尽',
     'W_follow_evidence_timeout':'角色 W 跟随确认超时',
     'route_end_confirmation':'航线终点实测确认',
-    'must_reach_confirmation':'必须到达航点的实测确认',
+    'must_reach_confirmation':'精确到达航点的实测确认',
     'no_measured_progress':'持续持键但没有实测航线进展',
     'arrival_uncertainty_exceeds_radius':'终点定位误差大于到点半径',
     'yaw_sign_mismatch':'实测转向与鼠标方向约定冲突',

@@ -13,6 +13,7 @@ from dataclasses import dataclass
 import math
 from pathlib import Path
 import sys
+import time
 import cv2
 import numpy as np
 
@@ -62,11 +63,14 @@ def _load_ring_template() -> tuple[np.ndarray, np.ndarray] | None:
 
 
 def _in_minimap_box(cx: float, cy: float, fw: int, fh: int) -> bool:
-    """排除游戏四周固定 HUD 干扰区（左上小地图、右上功能键栏、右侧队伍栏、左下聊天区、底部角色血条、右下技能区），只保留有效战斗视野。"""
+    """排除游戏四周固定 HUD 干扰区（左上小地图与下方任务列表图标、右上功能键栏、右侧队伍栏、左下聊天区、底部角色血条、右下技能区），只保留有效战斗视野。"""
     if fw < 640 or fh < 360:
         return False
     # 左上角小地图
     if cx < fw * 0.145 and cy < fh * 0.235:
+        return True
+    # 左上角小地图下方任务列表图标区（1080p: (0, 220) ~ (90, 380)，防止任务图标误识别为米字锁定等战斗目标）
+    if cx <= fw * (90.0 / 1920.0) and fh * (220.0 / 1080.0) <= cy <= fh * (380.0 / 1080.0):
         return True
     # 右上角一排游戏功能按键
     if cx > fw * 0.650 and cy < fh * 0.110:
@@ -653,7 +657,8 @@ def read_skill_readiness(frame: np.ndarray) -> SkillReadiness:
             elif w_ratio <= 0.08:
                 res[k] = False
         else:
-            # E 技能：正中央白色冷却数字（居中单/双位数字笔画）+ 顺时针黑罩导致的低分位变暗
+            # E 技能：正中央纯白粗体冷却数字（居中单/双位数字笔画）+ 顺时针黑罩导致的低分位变暗
+            # 提高纯白阈值并校验连通域笔画填充率，避免角色技能图标自身的细白线条被误判为冷却数字
             btn_m = dist2 <= (rad * 0.92) ** 2
             v_p25 = float(np.percentile(v_ch[btn_m], 25))
             c_rad = max(8, int(round(rad * 0.58)))
@@ -662,10 +667,10 @@ def read_skill_readiness(frame: np.ndarray) -> SkillReadiness:
             cx1, cy1 = min(patch.shape[1], cx_l + c_rad + 1), min(patch.shape[0], cy_l + c_rad + 1)
             c_patch_v = v_ch[cy0:cy1, cx0:cx1]
             c_patch_s = s_ch[cy0:cy1, cx0:cx1]
-            w_digit = ((c_patch_v >= 220) & (c_patch_s <= 45)).astype(np.uint8) * 255
+            w_digit = ((c_patch_v >= 235) & (c_patch_s <= 35)).astype(np.uint8) * 255
             n_cc, _, st_cc, cen_cc = cv2.connectedComponentsWithStats(w_digit, 8)
             has_center_digit = False
-            min_dh = max(7, int(round(rad * 0.28)))
+            min_dh = max(8, int(round(rad * 0.30)))
             max_dh = max(12, int(round(rad * 0.55)))
             max_dw = max(6, int(round(rad * 0.42)))
             local_cx, local_cy = float(cx_l - cx0), float(cy_l - cy0)
@@ -673,12 +678,14 @@ def read_skill_readiness(frame: np.ndarray) -> SkillReadiness:
                 bw_c = int(st_cc[idx, cv2.CC_STAT_WIDTH])
                 bh_c = int(st_cc[idx, cv2.CC_STAT_HEIGHT])
                 area_c = int(st_cc[idx, cv2.CC_STAT_AREA])
+                fill_c = float(area_c) / float(max(1, bw_c * bh_c))
                 ccx, ccy = float(cen_cc[idx][0]), float(cen_cc[idx][1])
-                if (min_dh <= bh_c <= max_dh and 2 <= bw_c <= max_dw and area_c >= 18
-                        and abs(ccx - local_cx) <= rad * 0.24 and abs(ccy - local_cy) <= rad * 0.24):
+                if (min_dh <= bh_c <= max_dh and 2 <= bw_c <= max_dw and area_c >= 20
+                        and fill_c >= 0.28
+                        and abs(ccx - local_cx) <= rad * 0.22 and abs(ccy - local_cy) <= rad * 0.22):
                     has_center_digit = True
                     break
-            if has_center_digit and v_p25 <= 148.0:
+            if has_center_digit and v_p25 <= 135.0:
                 res[k] = False
             else:
                 # 仅在明确出现“中央冷却倒计时数字 + 顺时针暗罩”时才判 E 冷却；其余视作就绪，避免深色/亮色技能图标长期返回 None 不放 E
@@ -793,42 +800,147 @@ class ComboObservation:
     hit_confirmed: bool
     glyph_pixels: int
     diff_ratio: float
+    box: tuple[int, int, int, int] | None = None
+
+
+_COMBO_TPL_CACHE: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
+
+
+def detect_combo_label(frame: np.ndarray) -> tuple[bool, float, tuple[int, int, int, int] | None]:
+    """检测右侧中上方固定位置「COMBO」连击标志（白字二值 + Sobel 边缘模板匹配，<0.3ms/帧）。"""
+    if frame is None or not isinstance(frame, np.ndarray) or frame.ndim != 3:
+        return False, 0.0, None
+    fh, fw = frame.shape[:2]
+    if fw < 640 or fh < 360:
+        return False, 0.0, None
+    sx, sy = fw / 1920.0, fh / 1080.0
+    key = (fw, fh)
+    tpl_pair = _COMBO_TPL_CACHE.get(key)
+    if tpl_pair is None:
+        from pathlib import Path
+        import sys as _sys
+        cands = [
+            Path(__file__).resolve().parents[2] / "assets" / "map" / "combo_label_1080p.png",
+            Path.cwd() / "assets" / "map" / "combo_label_1080p.png",
+        ]
+        mp = getattr(_sys, "_MEIPASS", None)
+        if mp:
+            cands.insert(0, Path(mp) / "assets" / "map" / "combo_label_1080p.png")
+        raw = None
+        for p in cands:
+            if p.is_file():
+                raw = cv2.imdecode(np.fromfile(str(p), dtype=np.uint8), cv2.IMREAD_COLOR)
+                if raw is not None:
+                    break
+        if raw is None:
+            return False, 0.0, None
+        tw = max(24, int(round(raw.shape[1] * sx)))
+        th = max(10, int(round(raw.shape[0] * sy)))
+        rs = cv2.resize(raw, (tw, th), interpolation=cv2.INTER_AREA if sx < 1.0 else cv2.INTER_LINEAR)
+        t_gray = cv2.cvtColor(rs, cv2.COLOR_BGR2GRAY)
+        t_edge = cv2.magnitude(cv2.Sobel(t_gray, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(t_gray, cv2.CV_32F, 0, 1, ksize=3))
+        t_hsv = cv2.cvtColor(rs, cv2.COLOR_BGR2HSV)
+        t_bin = (
+            (t_hsv[:, :, 0] >= 10) & (t_hsv[:, :, 0] <= 36)
+            & (t_hsv[:, :, 1] >= 50) & (t_hsv[:, :, 1] <= 210)
+            & (t_hsv[:, :, 2] >= 195)
+        ).astype(np.float32)
+        tpl_pair = (t_edge, t_bin)
+        _COMBO_TPL_CACHE[key] = tpl_pair
+    t_edge, t_bin = tpl_pair
+    th, tw = t_edge.shape[:2]
+    rx0, ry0 = int(fw * 0.19), int(fh * 0.28)
+    rx1, ry1 = int(fw * 0.33), int(fh * 0.40)
+    roi = frame[ry0:ry1, rx0:rx1]
+    if roi.shape[0] <= th + 2 or roi.shape[1] <= tw + 2:
+        return False, 0.0, None
+    p_gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+    p_edge = cv2.magnitude(cv2.Sobel(p_gray, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(p_gray, cv2.CV_32F, 0, 1, ksize=3))
+    p_hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+    p_bin = (
+        (p_hsv[:, :, 0] >= 10) & (p_hsv[:, :, 0] <= 36)
+        & (p_hsv[:, :, 1] >= 50) & (p_hsv[:, :, 1] <= 210)
+        & (p_hsv[:, :, 2] >= 195)
+    ).astype(np.float32)
+    re = cv2.matchTemplate(p_edge, t_edge, cv2.TM_CCOEFF_NORMED)
+    rb = cv2.matchTemplate(p_bin, t_bin, cv2.TM_CCOEFF_NORMED)
+    comb = 0.55 * re + 0.45 * rb
+    _, mx, _, loc = cv2.minMaxLoc(comb)
+    sc = float(mx)
+    sc_e = float(re[loc[1], loc[0]])
+    sc_b = float(rb[loc[1], loc[0]])
+    if sc >= 0.62 and sc_e >= 0.45 and sc_b >= 0.42:
+        bx, by = rx0 + int(loc[0]), ry0 + int(loc[1])
+        return True, sc, (bx, by, tw, th)
+    return False, sc, None
 
 
 class ComboHitTracker:
-    """自研连击 UI 战斗状态与「跳数字命中反馈」追踪器（零模板、零重 OCR、<0.4ms/帧）。
+    """基于实机 1080p 右侧固定位置「COMBO」模板的战斗态与跳数字命中追踪器（<0.3ms/帧）。"""
 
-    原理：
-    1. 在画面左侧中上部连击显示带提取「高亮白/金大字 + 暖色光晕描边」连通字块，判断 combo_active；
-    2. 维护上一帧字块二值掩膜，计算帧间异或变化率 (XOR diff ratio)：当数字跳变（如 12->13）时，
-       局部字块发生 4%~78% 像素翻转，即确认刚才的技能/普攻实打实命中了怪物！
-    """
-
-    def __init__(self, *, hold_seconds: float = 1.8):
-        self._hold_seconds = max(0.5, float(hold_seconds))
+    def __init__(self, *, hold_seconds: float = 0.40):
+        self._hold_seconds = max(0.15, float(hold_seconds))
         self._prev_mask: np.ndarray | None = None
         self._last_active_t: float = 0.0
         self._last_hit_t: float = 0.0
+        self._last_box: tuple[int, int, int, int] | None = None
 
     def reset(self) -> None:
         self._prev_mask = None
         self._last_active_t = 0.0
         self._last_hit_t = 0.0
+        self._last_box = None
 
     @property
     def last_hit_time(self) -> float:
         return self._last_hit_t
 
     def observe(self, frame: np.ndarray, now: float | None = None) -> ComboObservation:
-        # 连击 UI 尚未基于实机战斗连击截图完成位置/字形精标，暂搁置以避免把大世界背景/任务栏误判为常驻连击态
-        return ComboObservation(False, False, 0, 0.0)
+        t_now = time.perf_counter() if now is None else float(now)
+        ok, sc, box = detect_combo_label(frame)
+        if not ok or box is None:
+            still_held = (self._last_active_t > 0.0) and ((t_now - self._last_active_t) <= self._hold_seconds)
+            if not still_held:
+                self._prev_mask = None
+                self._last_box = None
+            return ComboObservation(still_held, False, 0, 0.0, box=self._last_box if still_held else None)
+        self._last_active_t = t_now
+        self._last_box = box
+        bx, by, bw, bh = box
+        fh, fw = frame.shape[:2]
+        dy0 = max(0, by - int(bh * 0.35))
+        dy1 = min(fh, by + bh + int(bh * 0.25))
+        dx0 = min(fw, bx + bw)
+        dx1 = min(fw, bx + bw + int(bw * 1.20))
+        digit_roi = frame[dy0:dy1, dx0:dx1]
+        hit_confirmed = False
+        diff_ratio = 0.0
+        glyph_px = 0
+        if digit_roi.size > 0:
+            dhsv = cv2.cvtColor(digit_roi, cv2.COLOR_BGR2HSV)
+            dmask = (
+                (dhsv[:, :, 0] >= 10) & (dhsv[:, :, 0] <= 36)
+                & (dhsv[:, :, 1] >= 45) & (dhsv[:, :, 1] <= 215)
+                & (dhsv[:, :, 2] >= 195)
+            ).astype(np.uint8)
+            glyph_px = int(np.count_nonzero(dmask))
+            if self._prev_mask is not None and self._prev_mask.shape == dmask.shape and glyph_px >= 12:
+                union = int(np.count_nonzero((self._prev_mask > 0) | (dmask > 0)))
+                if union > 0:
+                    xor_px = int(np.count_nonzero(self._prev_mask != dmask))
+                    diff_ratio = float(xor_px) / float(union)
+                    if 0.04 <= diff_ratio <= 0.85:
+                        hit_confirmed = True
+                        self._last_hit_t = t_now
+            self._prev_mask = dmask
+        return ComboObservation(True, hit_confirmed, glyph_px, round(diff_ratio, 3), box=box)
 
 
 _F_BREAK_TPL_CACHE: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
 
 
 def detect_f_break_prompt(frame: np.ndarray) -> tuple[bool, float, tuple[int, int, int, int] | None]:
-    """检测右侧交互区「[F] 失衡击破」按钮（宽垂直 ROI 兼容多交互项上下位移 + 白字二值 + Sobel 边缘兜底抗亮背景特效）。"""
+    """检测右侧交互区「[F] 星鸣合击」按钮（宽垂直 ROI 兼容多交互项/掉落物上下位移 + 去边框核心模板 + 白字二值/Sobel 边缘双匹配）。"""
     if frame is None or not isinstance(frame, np.ndarray) or frame.ndim != 3:
         return False, 0.0, None
     fh, fw = frame.shape[:2]
@@ -863,21 +975,21 @@ def detect_f_break_prompt(frame: np.ndarray) -> tuple[bool, float, tuple[int, in
         tgy = cv2.Sobel(t_gray, cv2.CV_32F, 0, 1, ksize=3)
         t_edge = cv2.magnitude(tgx, tgy)
         t_hsv = cv2.cvtColor(rs, cv2.COLOR_BGR2HSV)
-        t_bin = ((t_hsv[:, :, 2] >= 195) & (t_hsv[:, :, 1] <= 85)).astype(np.float32)
+        t_bin = ((t_hsv[:, :, 2] >= 190) & (t_hsv[:, :, 1] <= 95)).astype(np.float32)
         tpl_pair = (t_edge, t_bin)
         _F_BREAK_TPL_CACHE[key] = tpl_pair
     t_edge, t_bin = tpl_pair
     th, tw = t_edge.shape[:2]
-    # 固定死在「[F] 失衡击破」所在坐标（1080p: x=1266..1513, y=629..667，仅留 ±12px 缩放容差，<0.8ms）
-    rx0 = max(0, int(round((1266.0 - 12.0) * sx)))
-    ry0 = max(0, int(round((629.0 - 12.0) * sy)))
-    rx1 = min(fw, int(round((1513.0 + 12.0) * sx)))
-    ry1 = min(fh, int(round((667.0 + 12.0) * sy)))
+    # 实机 1080p 标定：「[F] 星鸣合击」独立固定在 x=1188..1352, y=554..586（与采集交互不共用位置，留 ±36px 缩放容差，<0.4ms）
+    rx0 = max(0, int(round(1150.0 * sx)))
+    ry0 = max(0, int(round(520.0 * sy)))
+    rx1 = min(fw, int(round(1410.0 * sx)))
+    ry1 = min(fh, int(round(625.0 * sy)))
     roi = frame[ry0:ry1, rx0:rx1]
     if roi.shape[0] < th + 1 or roi.shape[1] < tw + 1:
         return False, 0.0, None
     r_hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
-    r_bin = ((r_hsv[:, :, 2] >= 195) & (r_hsv[:, :, 1] <= 85)).astype(np.float32)
+    r_bin = ((r_hsv[:, :, 2] >= 190) & (r_hsv[:, :, 1] <= 95)).astype(np.float32)
     mx_b = 0.0
     if float(r_bin.sum()) >= 35.0 * sx * sy:
         res_b = cv2.matchTemplate(r_bin, t_bin, cv2.TM_CCOEFF_NORMED)
@@ -885,7 +997,7 @@ def detect_f_break_prompt(frame: np.ndarray) -> tuple[bool, float, tuple[int, in
         _, mx_b, _, loc_b = cv2.minMaxLoc(res_b)
         if mx_b >= 0.42:
             return True, float(mx_b), (rx0 + int(loc_b[0]), ry0 + int(loc_b[1]), tw, th)
-    # 亮特效/半透明背景淹没白字二值时，用 Sobel 梯度幅值匹配（正样本 ~0.99，负样本 <=0.15）
+    # 亮特效/半透明背景淹没白字二值时，用 Sobel 梯度幅值匹配（正样本 ~0.95+，负样本 <=0.17）
     r_gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
     rgx = cv2.Sobel(r_gray, cv2.CV_32F, 1, 0, ksize=3)
     rgy = cv2.Sobel(r_gray, cv2.CV_32F, 0, 1, ksize=3)
@@ -893,7 +1005,7 @@ def detect_f_break_prompt(frame: np.ndarray) -> tuple[bool, float, tuple[int, in
     res_e = cv2.matchTemplate(r_edge, t_edge, cv2.TM_CCOEFF_NORMED)
     res_e = np.where(np.isfinite(res_e), res_e, -1.0)
     _, mx_e, _, loc_e = cv2.minMaxLoc(res_e)
-    if mx_e >= 0.36:
+    if mx_e >= 0.38:
         return True, float(mx_e), (rx0 + int(loc_e[0]), ry0 + int(loc_e[1]), tw, th)
     return False, float(max(mx_b, mx_e)), None
 
@@ -1055,12 +1167,23 @@ def publish_combat_ui_overlay(
                 s_boxes.append(OverlayBox(bx, by, rad * 2.0, rad * 2.0, txt, col))
         ov.update_layer("farm_skills", s_boxes, frame_size=(fw, fh))
 
-        # 3) 左侧连击 UI 框
+        # 3) 右侧中上方 COMBO 连击 UI 框
         c_boxes: list[OverlayBox] = []
         if combo_obs is not None and combo_obs.combo_active:
-            c_txt = "连击命中!" if combo_obs.hit_confirmed else "战斗连击中"
+            c_txt = "COMBO 命中!" if combo_obs.hit_confirmed else "COMBO 战斗中"
             c_col = COLOR_YELLOW if combo_obs.hit_confirmed else COLOR_CYAN
-            c_boxes.append(OverlayBox(fw * 0.11, fh * 0.25, fw * 0.23, fh * 0.19, c_txt, c_col))
+            if combo_obs.box is not None:
+                cbx, cby, cbw, cbh = combo_obs.box
+                c_boxes.append(OverlayBox(
+                    float(cbx),
+                    float(max(0.0, cby - cbh * 0.25)),
+                    float(cbw * 2.15),
+                    float(cbh * 1.50),
+                    c_txt,
+                    c_col,
+                ))
+            else:
+                c_boxes.append(OverlayBox(fw * 0.220, fh * 0.305, fw * 0.145, fh * 0.048, c_txt, c_col))
         ov.update_layer("farm_combo", c_boxes, frame_size=(fw, fh))
 
         # 4) 可选同步敌方血条 + 锁定米字星 + [F] 失衡击破按钮
@@ -1075,7 +1198,7 @@ def publish_combat_ui_overlay(
             fb_ok, fb_sc, fb_box = detect_f_break_prompt(frame)
             if fb_ok and fb_box is not None:
                 bx, by, bw, bh = fb_box
-                t_boxes.append(OverlayBox(float(bx), float(by), float(bw), float(bh), f"F 失衡击破 {fb_sc:.2f}", COLOR_GREEN))
+                t_boxes.append(OverlayBox(float(bx), float(by), float(bw), float(bh), f"F 星鸣合击 {fb_sc:.2f}", COLOR_GREEN))
             ov.update_layer("combat_target", t_boxes, frame_size=(fw, fh))
     except Exception:
         pass

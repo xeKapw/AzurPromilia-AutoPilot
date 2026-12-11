@@ -113,6 +113,10 @@ export function useUiPreferencesSet() {
   })
 }
 
+export const useSpecialIconModel = () => useQuery({
+  queryKey: ['special-icon-model'], queryFn: api.specialIconModel, retry: false, staleTime: 10_000,
+})
+
 const specialKiboAlarmKey = ['special-kibo-alarm']
 export const useSpecialKiboAlarm = () => useQuery({
   queryKey: specialKiboAlarmKey, queryFn: api.specialKiboAlarm, retry: false,
@@ -1047,3 +1051,11 @@ export function useAppearanceSet() {
     onSuccess: (result) => qc.setQueryData(['appearance'], result),
   })
 }
+
+export const useShinyPlusStatus = () =>
+  useQuery({
+    queryKey: ['shiny-plus-status'],
+    queryFn: api.shinyPlusStatus,
+    staleTime: 60_000,
+    retry: false,
+  })

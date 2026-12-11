@@ -1,188 +1,225 @@
-import { useState } from 'react'
-import { SlidersHorizontal, Sparkles, Swords } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
+import { ChevronDown, ChevronRight, Hexagon, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Segmented } from '@/components/ui/segmented'
-import { useRouteWrite } from '@/lib/queries'
 import type { FarmProfile, Route } from '@/lib/types'
 import { useRouteDraft } from '@/stores/routeDraft'
-import { useUi } from '@/stores/ui'
-import { RotationEditorModal } from './RotationEditorModal'
 
 export const DEFAULT_FARM_PROFILE: FarmProfile = {
   purpose: 'shiny',
   loop_mode: 'once',
   loop_value: 1,
   roam_shape: 'zone',
-  fence_radius_m: 25,
+  fence_radius_m: 20,
   actions: ['2', 'e', 'r', '1', 'q', 'e', 'lmb', 'lmb', 'lmb', 'r', '3', 'e', '1'],
   target_name: '',
+  scan_switch_enabled: true,
   refresh_interval_s: 0,
   refresh_keys: ['1', '2', '3'],
   suspected_action: 'pause',
-  rotation_name: '3人速切轴',
+  use_q: true,
+  use_e: true,
+  use_r: true,
+  smart_mash: true,
+  smart_mash_chars: [1, 2, 3],
+  smart_mash_main_char: 1,
+  rotation_name: '智能滚键盘',
   char_roles: { '1': '主C', '2': '辅助', '3': '副C' },
+  realtime_astar: true,
 }
 
-export function FarmProfileEditor({ route, disabled }: { route: Route; disabled?: boolean }) {
+const ROTATION_PREFS_KEY = 'apap:shiny-rotation-prefs:v1'
+
+const ROTATION_PREF_KEYS: (keyof FarmProfile)[] = [
+  'smart_mash',
+  'use_q',
+  'use_e',
+  'use_r',
+  'scan_switch_enabled',
+  'smart_mash_chars',
+  'smart_mash_main_char',
+  'smart_mash_main_s',
+  'smart_mash_sub_s',
+  'smart_mash_combo_char',
+  'smart_mash_combo',
+  'smart_mash_r_after_s',
+  'smart_mash_e_after_s',
+  'step_interval_ms',
+  'lmb_hold_s',
+  'ranged_pull_char',
+  'ranged_pull_next_char',
+  'auto_f_break',
+  'actions',
+  'rotation_name',
+  'refresh_interval_s',
+  'refresh_keys',
+]
+
+export function loadSavedRotationPrefs(): Partial<FarmProfile> {
+  try {
+    const raw = window.localStorage.getItem(ROTATION_PREFS_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object') return {}
+    const out: Partial<FarmProfile> = {}
+    for (const k of ROTATION_PREF_KEYS) {
+      if (parsed[k] !== undefined) {
+        ;(out as Record<string, unknown>)[k] = parsed[k]
+      }
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+export function saveRotationPrefs(fp: FarmProfile): void {
+  try {
+    const payload: Record<string, unknown> = {}
+    for (const k of ROTATION_PREF_KEYS) {
+      if (fp[k] !== undefined) payload[k] = fp[k]
+    }
+    window.localStorage.setItem(ROTATION_PREFS_KEY, JSON.stringify(payload))
+  } catch {
+    // 忽略受限环境下的 localStorage 写入失败
+  }
+}
+
+export function defaultFarmProfileWithPrefs(): FarmProfile {
+  const saved = loadSavedRotationPrefs()
+  return {
+    ...DEFAULT_FARM_PROFILE,
+    ...saved,
+    actions: [...(saved.actions ?? DEFAULT_FARM_PROFILE.actions)],
+    refresh_keys: [...(saved.refresh_keys ?? DEFAULT_FARM_PROFILE.refresh_keys)],
+    smart_mash: saved.smart_mash ?? true,
+    smart_mash_chars: [...(saved.smart_mash_chars ?? DEFAULT_FARM_PROFILE.smart_mash_chars ?? [1, 2, 3])],
+  }
+}
+
+export function FarmProfileEditor({
+  route,
+  disabled,
+  hardFenceHeader,
+  hardFenceDrawer,
+  onToggleSoftFenceEdit,
+  onSelectSoftZone,
+}: {
+  route: Route
+  disabled?: boolean
+  hardFenceHeader?: ReactNode
+  hardFenceDrawer?: ReactNode
+  onToggleSoftFenceEdit?: () => void
+  onSelectSoftZone?: (wpId: string, x: number, y: number) => void
+}) {
   const draft = useRouteDraft()
-  const mid = useUi((s) => s.mapId)
-  const write = useRouteWrite(mid)
-  const [modalOpen, setModalOpen] = useState(false)
+  const [softPanelOpen, setSoftPanelOpen] = useState(false)
   const fp = route.farm_profile
   if (!fp) return null
 
-  const patch = (updater: (next: FarmProfile) => void, groupKey?: string) => {
-    draft.edit((r) => {
-      const next: FarmProfile = {
-        ...DEFAULT_FARM_PROFILE,
-        ...(r.farm_profile ?? {}),
-        actions: [...(r.farm_profile?.actions ?? DEFAULT_FARM_PROFILE.actions)],
-        refresh_keys: [...(r.farm_profile?.refresh_keys ?? DEFAULT_FARM_PROFILE.refresh_keys)],
-      }
-      updater(next)
-      r.farm_profile = next
-    }, groupKey)
-  }
-
-  const isShiny = fp.purpose === 'shiny'
-  const zoneCount = route.waypoints.slice(1).filter((w) => (w.farm_fence_radius_m ?? 0) > 0 || (w.farm_seconds ?? 0) > 0).length
+  const softZones = route.waypoints
+    .map((w, idx) => ({ w, idx }))
+    .filter(({ w, idx }) => idx > 0 && ((w.farm_fence_radius_m ?? 0) > 0 || (w.farm_seconds ?? 0) > 0 || (w.soft_fence?.length ?? 0) >= 3))
+  const softEditing = draft.fenceEditMode === 'soft_fence'
 
   return (
-    <>
-      <div className="shrink-0 space-y-2 border-b bg-muted/15 px-3 py-2 text-xs">
-        <div className="flex items-center justify-between gap-1.5">
-          <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
-            {isShiny ? <Sparkles className="size-3.5 text-amber-500" /> : <Swords className="size-3.5 text-orange-500" />}
-            <span>{isShiny ? '刷闪工作站' : '刷怪工作站'}</span>
-            <span className="rounded bg-muted px-1.5 py-px text-[10px] font-normal text-muted-foreground">
-              {zoneCount > 0 ? `${zoneCount} 个围栏据点` : '未设单点围栏'}
-            </span>
-          </span>
-          <Segmented
-            aria-label="用途模式"
-            className="w-fit [&_button]:h-6 [&_button]:px-2 [&_button]:text-[11px]"
-            value={fp.purpose}
-            onValueChange={(v) => patch((next) => { next.purpose = v === 'farm' ? 'farm' : 'shiny' })}
-            options={[
-              { value: 'shiny', label: '刷闪' },
-              { value: 'farm', label: '纯刷怪' },
-            ]}
-          />
-        </div>
-
+    <div className="shrink-0 space-y-1.5 border-b bg-muted/15 px-3 py-2 text-xs">
         <fieldset disabled={disabled} className="space-y-1.5">
-          <div className="flex items-center gap-1.5">
-            <Segmented
-              aria-label="单线循环方式"
-              className="flex-1 [&_button]:h-6 [&_button]:px-1.5 [&_button]:text-[11px]"
-              value={fp.loop_mode}
-              onValueChange={(v) =>
-                patch((next) => {
-                  next.loop_mode = v === 'once' || v === 'rounds' || v === 'minutes' ? v : 'infinite'
-                })
-              }
-              options={[
-                { value: 'once', label: '单程交棒' },
-                { value: 'rounds', label: '多轮' },
-                { value: 'minutes', label: '定时' },
-                { value: 'infinite', label: '无限' },
-              ]}
-            />
-            {(fp.loop_mode === 'rounds' || fp.loop_mode === 'minutes') && (
-              <Input
-                type="number"
-                aria-label="循环数值"
-                min={1}
-                max={1440}
-                className="h-6 w-14 px-1 text-center font-mono text-xs"
-                value={fp.loop_value}
-                onChange={(e) => {
-                  const n = Math.max(1, Math.min(1440, Math.round(Number(e.target.value) || 1)))
-                  patch((next) => { next.loop_value = n }, 'farm:loop_value')
-                }}
-              />
-            )}
-          </div>
-
-          <div className="flex items-center gap-2 rounded-lg border bg-background/50 px-2.5 py-1">
-            <span className="shrink-0 text-[11px] text-muted-foreground">默认围栏</span>
-            <input
-              type="range"
-              aria-label="默认电子围栏半径"
-              min={10}
-              max={120}
-              step={1}
-              value={fp.fence_radius_m}
-              onChange={(e) => {
-                const n = Math.max(10, Math.min(120, Number(e.target.value) || 25))
-                patch((next) => { next.fence_radius_m = n }, 'farm:fence')
-              }}
-              className="h-1.5 flex-1 cursor-pointer accent-amber-500"
-            />
-            <span className="w-8 shrink-0 text-right font-mono text-[11px] text-foreground">{fp.fence_radius_m}m</span>
-            {zoneCount > 0 && (
-              <Button
+          {/* 软围栏（左）与硬围栏（右）统一并排单行；硬围栏按钮较多，略向右分配更宽比例防文字省略 */}
+          <div className="grid grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] gap-1.5">
+            <div className="flex min-w-0 items-center justify-between gap-1 rounded-lg border border-amber-500/25 bg-amber-500/5 px-1.5 py-1">
+              <button
                 type="button"
-                size="sm"
-                variant="ghost"
-                className="h-5 shrink-0 px-1.5 text-[10px] text-amber-600 dark:text-amber-400"
-                onClick={() =>
-                  draft.edit((r) => {
-                    const rad = r.farm_profile?.fence_radius_m ?? fp.fence_radius_m
-                    r.waypoints.forEach((w, idx) => {
-                      if (idx > 0 && ((w.farm_fence_radius_m ?? 0) > 0 || (w.farm_seconds ?? 0) > 0)) {
-                        w.farm_fence_radius_m = rad
-                      }
-                    })
-                  })
-                }
+                className="inline-flex min-w-0 items-center gap-1 text-xs font-medium text-foreground"
+                title="展开或收起软围栏详情"
+                onClick={() => setSoftPanelOpen((v) => !v)}
               >
-                同步各点
-              </Button>
-            )}
-          </div>
-
-          <div className="flex items-center justify-between gap-2 rounded-lg border bg-background/70 px-2.5 py-1.5">
-            <div className="min-w-0">
-              <div className="truncate font-medium text-foreground">
-                打轴：{fp.rotation_name || '自定义轴'} · {fp.actions.length} 步
-              </div>
-              <div className="truncate text-[10px] text-muted-foreground">
-                点下方任意航点可单独开启电子围栏与驻留时长
-              </div>
+                <Hexagon className="size-3.5 shrink-0 text-amber-500" />
+                <span className="whitespace-nowrap">软围栏</span>
+                <span className="shrink-0 rounded bg-amber-500/15 px-1 py-px font-mono text-[10px] text-amber-700 dark:text-amber-300">
+                  {softZones.length}
+                </span>
+                {softPanelOpen ? (
+                  <ChevronDown className="size-3 shrink-0 text-muted-foreground" />
+                ) : (
+                  <ChevronRight className="size-3 shrink-0 text-muted-foreground" />
+                )}
+              </button>
+              {onToggleSoftFenceEdit && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={softEditing ? 'default' : 'outline'}
+                  className="h-6 shrink-0 px-1.5 text-[10px]"
+                  onClick={onToggleSoftFenceEdit}
+                >
+                  {softEditing ? '编辑中' : '编辑'}
+                </Button>
+              )}
             </div>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="h-7 shrink-0 gap-1 px-2 text-[11px]"
-              onClick={() => setModalOpen(true)}
-            >
-              <SlidersHorizontal className="size-3" />
-              编辑打轴
-            </Button>
-          </div>
-        </fieldset>
-      </div>
 
-      {modalOpen && (
-        <RotationEditorModal
-          open={modalOpen}
-          profile={fp}
-          onClose={() => setModalOpen(false)}
-          onApply={(next) => {
-            draft.edit((r) => { r.farm_profile = next })
-            const updated = useRouteDraft.getState().route
-            if (updated && updated.waypoints.length >= 2) {
-              void write.mutateAsync({ action: 'save', route: updated }).then((res) => {
-                const saved = res?.route_store?.routes.find((r) => r.id === updated.id)
-                if (res?.ok && saved) draft.install(saved)
-              }).catch(() => {})
-            }
-          }}
-        />
-      )}
-    </>
+            {hardFenceHeader}
+          </div>
+
+          {/* 软围栏展开详情（硬围栏同款灰字说明 + 据点列表） */}
+          {softPanelOpen && (
+            <div className="space-y-1 rounded-lg border border-amber-500/25 bg-amber-500/5 px-2.5 py-1.5">
+              {softZones.length === 0 ? (
+                <p className="text-[11px] text-muted-foreground">
+                  暂无软围栏。在下方节点列表中勾选「设为多边形软围栏据点」即可默认生成 20m 多边形围栏，并在地图上拖动顶点微调。
+                </p>
+              ) : (
+                <>
+                  <p className="text-[11px] text-muted-foreground">
+                    新建软围栏默认 20m，勾选节点「设为多边形软围栏据点」即可增删；点击下方据点可定位并拖点编辑。
+                  </p>
+                  <div className="flex max-h-24 flex-wrap gap-1 overflow-y-auto">
+                    {softZones.map(({ w, idx }) => {
+                      const active = draft.selected === w.id
+                      return (
+                        <span
+                          key={w.id}
+                          className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] ${
+                            active
+                              ? 'border-amber-500 bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                              : 'border-border bg-background text-foreground'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => onSelectSoftZone?.(w.id, w.x, w.y)}
+                          >
+                            {w.name || `节点 #${idx + 1}`} ({w.soft_fence?.length ?? 0}点)
+                          </button>
+                          <button
+                            type="button"
+                            title="移除该节点的软围栏与巡逻环"
+                            className="text-muted-foreground hover:text-destructive"
+                            onClick={() =>
+                              draft.edit((r) => {
+                                const target = r.waypoints.find((x) => x.id === w.id)
+                                if (!target) return
+                                target.farm_fence_radius_m = 0
+                                target.farm_seconds = 0
+                                target.farm_idle_leave_s = 0
+                                target.soft_fence = undefined
+                                target.patrol_loop = undefined
+                              })
+                            }
+                          >
+                            <X className="size-2.5" />
+                          </button>
+                        </span>
+                      )
+                    })}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* 硬围栏手绘条 / 展开详情 */}
+          {hardFenceDrawer}
+        </fieldset>
+    </div>
   )
 }

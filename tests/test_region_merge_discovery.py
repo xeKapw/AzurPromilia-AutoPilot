@@ -131,13 +131,12 @@ class RegionMergeDiscoveryTests(unittest.TestCase):
         self.assertEqual(len(groups), 2)
         self.assertFalse(any(g.get('region_merged') for g in groups))
 
-    def test_adjacent_eggs_within_35m_merge_into_regional_egg(self):
+    def test_adjacent_eggs_within_35m_do_not_merge_into_regional_egg(self):
         e1 = _located('e1', [200.0, 200.0], obs=2, suspected=True, run_id='r1', cycle=1700000000)
         e2 = _located('e2', [200.0 + 25.0 * UPM, 200.0], obs=2, suspected=True, run_id='r2', cycle=1700010000)
         groups = group_sightings([e1, e2], persistent=True, spawn_sites=[])
-        self.assertEqual(len(groups), 1)
-        self.assertTrue(groups[0].get('region_merged'))
-        self.assertFalse(groups[0].get('suspected'))
+        self.assertEqual(len(groups), 2)
+        self.assertFalse(any(g.get('region_merged') for g in groups))
 
 
 if __name__ == '__main__':

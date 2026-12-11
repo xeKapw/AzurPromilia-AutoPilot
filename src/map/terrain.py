@@ -228,7 +228,7 @@ def load_fine_terrain_heightmap(root: Path, map_id: str) -> dict | None:
         _FINE_TERRAIN_CACHE[mid] = None
         return None
     pack = load_apnav_pack(root, sid)
-    if pack is not None:
+    if pack is not None and int(pack.get('fw', 0)) > 0:
         tf = _load_transform(root, mid)
         res = {
             'map_id': mid,
@@ -407,6 +407,146 @@ def _decimate_mesh_grid(pts, tris, max_tris: int):
     return best_p, best_t
 
 
+def _synthesize_ground_nav_preview(pack: dict, tf: dict) -> dict | None:
+    """将仅含 2m 地面导航网格的裁剪 .apnav（无原始 3D 建筑模型）合成为轻量体素柱体，供 3D 地形页直接可视化。"""
+    import numpy as np
+    tg = pack.get('tag_grid')
+    gh = pack.get('ground_h')
+    oh = pack.get('obs_h')
+    if tg is None or gh is None or oh is None:
+        return None
+    gw = int(pack['gw'])
+    cell = float(pack['cell'])
+    xmin = float(pack['xmin'])
+    zmin = float(pack['zmin'])
+    sc = float(tf.get('scale', 1.0) or 1.0)
+    ox = float(tf.get('ox', 0.0))
+    oz = float(tf.get('oz', 0.0))
+
+    # 1) 不可通行大障碍（tag==255），2) 陆地路边小石块/低矮碰撞体，3) 基础道路网（tag==4）
+    blocked = (tg == 255)
+    gh_ok = gh > -1e8
+    oh_ok = oh > -1e8
+    land_ok = (tg == 0) | (tg == 4)
+    small_obs = land_ok & gh_ok & oh_ok & (oh > gh + 0.60) & (oh <= gh + 4.5)
+    roads = (tg == 4) & gh_ok & (~small_obs)
+    if not (np.any(blocked) or np.any(small_obs) or np.any(roads)):
+        return None
+
+    # 单位立方体 [0,1]^3（8 顶点，12 三角面）
+    unit_verts = np.array([
+        [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0],
+    ], dtype=np.float32)
+    unit_tris = np.array([
+        0, 2, 1, 0, 3, 2,  # bottom
+        4, 5, 6, 4, 6, 7,  # top
+        0, 1, 5, 0, 5, 4,  # -z
+        2, 3, 7, 2, 7, 6,  # +z
+        0, 4, 7, 0, 7, 3,  # -x
+        1, 2, 6, 1, 6, 5,  # +x
+    ], dtype=np.uint32)
+
+    # 用邻域扩散把建筑内部缺失的 ground_h 补齐为周边最近地面高程，确保所有 tag==255 障碍块都贴地显示
+    y0_grid = np.where(gh_ok, gh, np.nan).astype(np.float32)
+    for _ in range(18):
+        nan_mask = np.isnan(y0_grid)
+        if not np.any(nan_mask & blocked):
+            break
+        padded = np.pad(y0_grid, 1, mode='edge')
+        nbrs = np.stack([
+            padded[:-2, 1:-1], padded[2:, 1:-1],
+            padded[1:-1, :-2], padded[1:-1, 2:],
+        ], axis=0)
+        with np.errstate(all='ignore'):
+            fill = np.nanmean(nbrs, axis=0)
+        y0_grid = np.where(nan_mask, fill, y0_grid)
+    valid_y0 = ~np.isnan(y0_grid)
+    blocked = blocked & valid_y0
+    y0_grid = np.where(valid_y0, y0_grid, 0.0).astype(np.float32)
+    y1_raw = np.where(oh_ok & (oh > y0_grid + 0.5), oh, y0_grid + 3.5).astype(np.float32)
+    y1_grid = np.clip(np.maximum(y1_raw, y0_grid + 2.0), y0_grid + 2.0, y0_grid + 10.5).astype(np.float32)
+
+    def _emit_layer(mask, y0_arr, y1_arr, kind_id: float, h_tol: float = 1.2, min_h: float = 1.0) -> list[tuple]:
+        out_rows = []
+        for gz in range(gw):
+            row_mask = mask[gz]
+            if not np.any(row_mask):
+                continue
+            wz0 = zmin + (gz - 0.5) * cell
+            wz1 = wz0 + cell
+            my_a = (wz0 - oz) * sc
+            my_b = (wz1 - oz) * sc
+            my0, my1 = (my_a, my_b) if my_a <= my_b else (my_b, my_a)
+            gx = 0
+            while gx < gw:
+                if not row_mask[gx]:
+                    gx += 1
+                    continue
+                x_start = gx
+                y0_ref = float(y0_arr[gz, gx])
+                y1_ref = float(y1_arr[gz, gx])
+                y0_min = y0_ref
+                y1_max = y1_ref
+                gx += 1
+                while gx < gw and row_mask[gx]:
+                    ny0 = float(y0_arr[gz, gx])
+                    ny1 = float(y1_arr[gz, gx])
+                    if abs(ny0 - y0_ref) <= h_tol and abs(ny1 - y1_ref) <= h_tol:
+                        if ny0 < y0_min:
+                            y0_min = ny0
+                        if ny1 > y1_max:
+                            y1_max = ny1
+                        gx += 1
+                    else:
+                        break
+                wx0 = xmin + (x_start - 0.5) * cell
+                sx_w = (gx - x_start) * cell
+                wx1 = wx0 + sx_w
+                sy_h = max(min_h, y1_max - y0_min)
+                mx_a = (wx0 - ox) * sc
+                mx_b = (wx1 - ox) * sc
+                mx0, mx1 = (mx_a, mx_b) if mx_a <= mx_b else (mx_b, mx_a)
+                out_rows.append((
+                    kind_id,
+                    sx_w, 0.0, 0.0, wx0,
+                    0.0, sy_h, 0.0, y0_min,
+                    0.0, 0.0, cell, wz0,
+                    mx0, my0, mx1, my1,
+                ))
+        return out_rows
+
+    rows_struct = _emit_layer(blocked, y0_grid, y1_grid, 0.0, h_tol=1.2, min_h=1.0)
+    small_y1 = np.clip(np.maximum(oh, gh + 0.8), gh + 0.8, gh + 4.5).astype(np.float32)
+    rows_small = _emit_layer(small_obs, gh.astype(np.float32), small_y1, 1.0, h_tol=0.6, min_h=0.7)
+    road_y0 = (gh + 0.14).astype(np.float32)
+    road_y1 = (gh + 0.36).astype(np.float32)
+    rows_road = _emit_layer(roads, road_y0, road_y1, 2.0, h_tol=0.45, min_h=0.22)
+    rows = rows_struct + rows_small + rows_road
+    if not rows:
+        return None
+    insts = np.asarray(rows, dtype=np.float32)
+    empty_trees = np.zeros((0, 5), dtype=np.float32)
+    return {
+        'scale': sc,
+        'ox': ox,
+        'oz': oz,
+        'verts_b64': base64.b64encode(unit_verts.tobytes()).decode('ascii'),
+        'tris_b64': base64.b64encode(unit_tris.tobytes()).decode('ascii'),
+        'mesh_vert_starts': [0, 8],
+        'mesh_tri_starts': [0, 36],
+        'instances_b64': base64.b64encode(insts.tobytes()).decode('ascii'),
+        'struct_count': int(len(rows_struct)),
+        'small_obs_count': int(len(rows_small)),
+        'road_count': int(len(rows_road)),
+        'tri_count': int(len(insts) * 12),
+        'trees_b64': base64.b64encode(empty_trees.tobytes()).decode('ascii'),
+        'tree_count': 0,
+        'raw_total': int(len(insts)),
+        'ground_nav_preview': True,
+    }
+
+
 def load_collider_boxes(root: Path, map_id: str) -> dict | None:
     """加载全量静态碰撞体（建筑、桥梁、山洞洞壁、悬崖巨岩 + 树木），自动对高面数岩石做保形减面。"""
     mid = str(map_id or '')
@@ -419,26 +559,44 @@ def load_collider_boxes(root: Path, map_id: str) -> dict | None:
     pack = load_apnav_pack(root, sid)
     if pack is not None:
         tf = _load_transform(root, mid)
-        sc = float(tf.get('scale', 1.0) or 1.0)
-        ox = float(tf.get('ox', 0.0))
-        oz = float(tf.get('oz', 0.0))
-        res = {
-            'scale': sc,
-            'ox': ox,
-            'oz': oz,
-            'verts_b64': base64.b64encode(pack['verts'].tobytes()).decode('ascii'),
-            'tris_b64': base64.b64encode(pack['tris'].tobytes()).decode('ascii'),
-            'mesh_vert_starts': pack['v_starts'].tolist(),
-            'mesh_tri_starts': pack['t_starts'].tolist(),
-            'instances_b64': base64.b64encode(pack['insts'].tobytes()).decode('ascii'),
-            'struct_count': int(len(pack['insts'])),
-            'tri_count': int(pack['tri_count']),
-            'trees_b64': base64.b64encode(pack['trees'].tobytes()).decode('ascii'),
-            'tree_count': int(len(pack['trees'])),
-            'raw_total': int(pack['raw_total']),
-        }
-        _COLLIDER_CACHE[mid] = res
-        return res
+        if len(pack['insts']) > 0 or len(pack['trees']) > 0:
+            import numpy as np
+            sc = float(tf.get('scale', 1.0) or 1.0)
+            ox = float(tf.get('ox', 0.0))
+            oz = float(tf.get('oz', 0.0))
+            verts = pack['verts'].astype(np.float32)
+            tris = pack['tris'].astype(np.uint32)
+            v_starts = pack['v_starts'].tolist()
+            t_starts = pack['t_starts'].tolist()
+            insts = pack['insts'].astype(np.float32)
+            struct_count = int(len(insts))
+
+            res = {
+                'scale': sc,
+                'ox': ox,
+                'oz': oz,
+                'verts_b64': base64.b64encode(verts.tobytes()).decode('ascii'),
+                'tris_b64': base64.b64encode(tris.tobytes()).decode('ascii'),
+                'mesh_vert_starts': v_starts,
+                'mesh_tri_starts': t_starts,
+                'instances_b64': base64.b64encode(insts.tobytes()).decode('ascii'),
+                'struct_count': struct_count,
+                'small_obs_count': 0,
+                'road_count': 0,
+                'small_obs_mesh_id': -1,
+                'road_mesh_id': -1,
+                'tri_count': int(pack['tri_count']),
+                'trees_b64': base64.b64encode(pack['trees'].tobytes()).decode('ascii'),
+                'tree_count': int(len(pack['trees'])),
+                'raw_total': int(pack['raw_total']),
+            }
+            _COLLIDER_CACHE[mid] = res
+            return res
+        # 仅含 2m 地面导航网格的轻量 .apnav：合成体素障碍块，让 3D 地形页直观看到 A* 眼中的建筑与不可走区域
+        preview = _synthesize_ground_nav_preview(pack, tf)
+        if preview is not None:
+            _COLLIDER_CACHE[mid] = preview
+            return preview
     nav_dir = _find_nav_dir(root, f'colliders_{sid}.npz')
     if nav_dir is None:
         _COLLIDER_CACHE[mid] = None
@@ -600,3 +758,181 @@ def load_collider_boxes(root: Path, map_id: str) -> dict | None:
     except Exception:
         _COLLIDER_CACHE[mid] = None
         return None
+
+
+_APGR_CACHE: dict[int, dict | None] = {}
+_NAV_GRAPH_CACHE: dict[str, dict | None] = {}
+
+
+def load_nav_graph_pack(root: Path, sid: int) -> dict | None:
+    """加载 APAP 自研脱敏魔数二进制路网与微障碍包 (nav_graph_<sid>.apgr)。"""
+    if sid in _APGR_CACHE:
+        return _APGR_CACHE[sid]
+    fname = f'nav_graph_{sid}.apgr'
+    nav_dir = _find_nav_dir(root, fname)
+    if nav_dir is None:
+        _APGR_CACHE[sid] = None
+        return None
+    p = nav_dir / fname
+    try:
+        import struct
+        import zlib
+        import numpy as np
+        raw = p.read_bytes()
+        if len(raw) < 8 or raw[:4] != b'APGR':
+            _APGR_CACHE[sid] = None
+            return None
+        ver, _flags = struct.unpack_from('<HH', raw, 4)
+        if ver != 1:
+            _APGR_CACHE[sid] = None
+            return None
+        buf = zlib.decompress(raw[8:])
+        off = 0
+        f_sid, xmin, zmin, cell, gw = struct.unpack_from('<Iffff', buf, off)
+        off += 20
+
+        (n_roads,) = struct.unpack_from('<I', buf, off)
+        off += 4
+        road_lines: list[tuple[int, np.ndarray]] = []
+        for _ in range(n_roads):
+            kind, n_pts = struct.unpack_from('<BH', buf, off)
+            off += 3
+            nbytes = n_pts * 3 * 4
+            arr = np.frombuffer(buf, dtype=np.float32, count=n_pts * 3, offset=off).reshape(n_pts, 3).copy()
+            off += nbytes
+            road_lines.append((int(kind), arr))
+
+        (n_obs,) = struct.unpack_from('<I', buf, off)
+        off += 4
+        if n_obs > 0:
+            obs = np.frombuffer(buf, dtype=np.float32, count=n_obs * 5, offset=off).reshape(n_obs, 5).copy()
+            off += n_obs * 5 * 4
+        else:
+            obs = np.zeros((0, 5), dtype=np.float32)
+
+        (n_gates,) = struct.unpack_from('<I', buf, off)
+        off += 4
+        gate_lines: list[tuple[int, np.ndarray]] = []
+        for _ in range(n_gates):
+            gkind, n_pts = struct.unpack_from('<BH', buf, off)
+            off += 3
+            nbytes = n_pts * 2 * 4
+            arr = np.frombuffer(buf, dtype=np.float32, count=n_pts * 2, offset=off).reshape(n_pts, 2).copy()
+            off += nbytes
+            gate_lines.append((int(gkind), arr))
+
+        res = {
+            'sid': int(f_sid),
+            'xmin': float(xmin),
+            'zmin': float(zmin),
+            'cell': float(cell),
+            'gw': float(gw),
+            'road_lines': road_lines,
+            'micro_obs': obs,
+            'gate_lines': gate_lines,
+        }
+        _APGR_CACHE[sid] = res
+        return res
+    except Exception:
+        _APGR_CACHE[sid] = None
+        return None
+
+
+def load_nav_graph(root: Path, map_id: str) -> dict | None:
+    """将脱敏 .apgr 二进制包转换为前端 3D 地形与寻路可用的地图坐标结构。"""
+    mid = str(map_id or '')
+    if mid in _NAV_GRAPH_CACHE:
+        return _NAV_GRAPH_CACHE[mid]
+    sid = _MAP_SCENE_IDS.get(mid)
+    if sid is None:
+        _NAV_GRAPH_CACHE[mid] = None
+        return None
+    pack = load_nav_graph_pack(root, sid)
+    if pack is None:
+        _NAV_GRAPH_CACHE[mid] = None
+        return None
+    import numpy as np
+    tf = _load_transform(root, mid)
+    sc = float(tf.get('scale', 1.0) or 1.0)
+    ox = float(tf.get('ox', 0.0))
+    oz = float(tf.get('oz', 0.0))
+
+    road_out = []
+    walk_cnt = 0
+    skel_cnt = 0
+    road_2d_cnt = 0
+    for kind, arr in pack['road_lines']:
+        if kind == 0:
+            walk_cnt += 1
+        else:
+            skel_cnt += 1
+        pts = [
+            [round(float((p[0] - ox) * sc), 1), round(float((p[2] - oz) * sc), 1), round(float(p[1]), 1)]
+            for p in arr
+        ]
+        road_out.append({'k': kind, 'pts': pts})
+
+    # 附加 2D 手绘修复路线提取的连续路网（k=2，带非邻接浅色编号 c，与基础 k=0/1 独立展示）
+    for cand_2d in (
+        root / 'assets' / 'map' / 'nav_exp' / f'road_2d_lines_{sid}.json',
+        root.parent / 'data' / 'assets' / 'map' / 'nav_exp' / f'road_2d_lines_{sid}.json',
+    ):
+        if cand_2d.is_file():
+            try:
+                lines_2d = json.loads(cand_2d.read_text(encoding='utf-8'))
+                if isinstance(lines_2d, list):
+                    for idx_2d, item in enumerate(lines_2d):
+                        if isinstance(item, dict):
+                            lpts = item.get('pts')
+                            is_br = int(item.get('b', 0))
+                        else:
+                            lpts = item
+                            is_br = 0
+                        if isinstance(lpts, list) and len(lpts) >= 2:
+                            ent = {'k': 2, 'pts': lpts}
+                            if is_br:
+                                ent['b'] = 1
+                            road_out.append(ent)
+                            road_2d_cnt += 1
+            except Exception:
+                pass
+            break
+
+    obs_raw = pack['micro_obs']
+    counts = {'stone': 0, 'ore': 0, 'bush': 0, 'tree': 0, 'fibre': 0, 'total': int(len(obs_raw))}
+    kind_names = ('stone', 'ore', 'bush', 'tree', 'fibre')
+    if len(obs_raw) > 0:
+        obs_map = obs_raw.copy()
+        obs_map[:, 0] = (obs_raw[:, 0] - ox) * sc
+        obs_map[:, 1] = (obs_raw[:, 2] - oz) * sc
+        obs_map[:, 2] = obs_raw[:, 1]
+        for ki, kname in enumerate(kind_names):
+            counts[kname] = int(np.sum(np.round(obs_raw[:, 4]) == ki))
+        obs_b64 = base64.b64encode(obs_map.astype(np.float32).tobytes()).decode('ascii')
+    else:
+        obs_b64 = ''
+
+    gate_out = []
+    for gkind, arr in pack['gate_lines']:
+        pts = [
+            [round(float((p[0] - ox) * sc), 1), round(float((p[1] - oz) * sc), 1)]
+            for p in arr
+        ]
+        gate_out.append({'k': gkind, 'pts': pts})
+
+    res = {
+        'scale': sc,
+        'ox': ox,
+        'oz': oz,
+        'road_lines': road_out,
+        'road_count': len(road_out),
+        'walk_path_count': walk_cnt,
+        'skel_path_count': skel_cnt,
+        'road_2d_count': road_2d_cnt,
+        'micro_obs_b64': obs_b64,
+        'micro_obs_counts': counts,
+        'gate_lines': gate_out,
+        'gate_count': len(gate_out),
+    }
+    _NAV_GRAPH_CACHE[mid] = res
+    return res

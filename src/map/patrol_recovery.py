@@ -9,6 +9,7 @@ from src.map.daily_patrol import map_identity
 from src.map.wasd_navigation import NavigationError
 
 POLICY_KEY = '航线失败处理'
+ESC_RECOVERY_KEY = '报错时校验 Esc 菜单'
 LEGACY_KEY = '航线失败时自动跳至下一航线'
 
 
@@ -78,6 +79,18 @@ def map_fingerprint(world, units):
 
 class FailureCode(StrEnum):
     RECONFIRM_TIMEOUT = 'reconfirm_timeout'
+
+
+class PatrolDepartureError(NavigationError):
+    """A route's map or TP selection failed before clicking Teleport."""
+
+
+class PatrolObservationError(NavigationError):
+    """A required frame or position measurement could not be obtained."""
+
+
+class PatrolLandingError(NavigationError):
+    """A teleport was requested, but its landing position could not be confirmed."""
 
 
 class RouteExecutionFailure(NavigationError):

@@ -22,7 +22,6 @@ export function resolveDiscoveryDisplay(item: Discovery) {
   const pos = isLocated && isValidXY(item.position) ? item.position : fallbackPos
   const isSuspected =
     !isUnknownFlash &&
-    !isRegionMerged &&
     (!isLocated || Boolean(item.suspected) || Boolean((item as { boss_suspect?: unknown }).boss_suspect))
   const isResolved = Boolean(pos && (isLocated || isRegionMerged) && !isSuspected)
   return {

@@ -427,7 +427,7 @@ def main(args, startup):
     else:
         port = 8765 if (args.dev or args.serve_only) else _free_port()
     token = args.token or os.environ.get('KIBO_TOKEN') or secrets.token_urlsafe(24)
-    static_dir = None if args.dev or worker else DIST
+    static_dir = None if args.dev else DIST
     window_ref = {'window': None}
     dispatcher = None
 
@@ -439,7 +439,11 @@ def main(args, startup):
         try:
             with trace.phase('api_construct'):
                 from skibo.server.app import create_app
+                from urllib.parse import urlencode
+                overlay_origin = VITE_URL if args.dev else f'http://127.0.0.1:{port}'
+                overlay_url = overlay_origin + '/?' + urlencode({'view': 'game-map', 't': token})
                 app = create_app(runtime, root, token=token, readonly=readonly,
+                                 game_map_overlay_url=overlay_url if args.real else None,
                                  static_dir=static_dir, allow_resource_install=True,
                                  child_worker_stop=worker.stopping if worker else None)
         except BaseException:

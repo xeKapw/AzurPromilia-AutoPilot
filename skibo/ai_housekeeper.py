@@ -20,6 +20,7 @@ UI_PREFERENCE_KEYS = frozenset({
     "persistent_scan",
     "persistent_auto_refresh",
     "persistent_coverage",
+    "special_icon_model",
 })
 GATHERING_CONFIG_KEYS = frozenset({
     "interact_roi",

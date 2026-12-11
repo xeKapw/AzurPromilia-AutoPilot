@@ -1,11 +1,12 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { ChevronDown, Crosshair, MapPin, Pause, Play, Repeat, RotateCcw, Square, Zap } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { ChevronDown, CircleHelp, MapPin, Pause, Play, RotateCcw, Settings, Square } from 'lucide-react'
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { Panel } from '@/components/shell/Panel'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Segmented } from '@/components/ui/segmented'
 import { Tip } from '@/components/ui/tooltip'
-import { mapController } from '@/features/map/controller'
 import {
   useConfigItem,
   useConfigPending,
@@ -32,13 +33,12 @@ import {
   PATROL_CALIBRATION_KEY,
   resolvePatrolFlightMode,
   runtimePresentation,
-  selectedRecordedFollowRoute,
-  summarizeRoutes,
   type PatrolFlightMode,
   type PatrolStartContext,
   type PatrolStartWrite,
 } from '@/lib/patrol-state'
-import { ChildSessionBar } from './ChildSessionBar'
+import { ChildSessionBar, RuntimeEnvControls } from './ChildSessionBar'
+import { DetectorModelSwitch } from './DetectorModelSwitch'
 import { LiveStatus } from './LiveStatus'
 import { LastResult } from './LastResult'
 import { MissingResourcesNotice } from '@/features/setup/MissingResourcesNotice'
@@ -49,14 +49,12 @@ import { PatrolScheduleCard } from './PatrolScheduleCard'
 /* 巡航页任务面板（DESIGN.md §5.1）。
  * 自上而下就是一次巡航的流程：检查环境 → 选方式 → 选航线 → 开始；
  * 运行中顶部换成实时状态，配置区锁定，底部操作换成暂停/停止。 */
-export function PatrolPanel() {
+export function PatrolPanel({ purpose = 'patrol' }: { purpose?: 'patrol' | 'farm' }) {
   const schema = useConfigSchema()
   const health = useHealth()
   const mode = runtimePresentation(health.data?.simulate)
   const snapshot = useEngine((s) => s.snapshot)
   const { mapId } = useUi()
-  const maps = useMaps()
-  const mapName = maps.data?.find((m) => m.id === mapId)?.name ?? mapId
   const hud = useConfigItem('游戏内巡航HUD')
   const quickScan = useConfigItem('快速扫描刷新')
   const lastQuickScanRef = useRef<boolean | null>(null)
@@ -72,8 +70,8 @@ export function PatrolPanel() {
   const [preparing, setPreparing] = useState(false)
   const followPending = useRecordedFollowPending()
   const flightMode: PatrolFlightMode = resolvePatrolFlightMode(routeItem?.value, storedRoutes)
-  const following = flightMode === 'recorded_follow'
   const locked = active || preparing || followPending
+  const quickScanDisabled = locked || readonly || configPending || !quickScan
   const conversionProblem = conversion?.converting ? '正在切换为航线巡航，请稍候' : (conversion?.error ?? '')
   // 点开始巡航后自动把面板滑到顶部，露出实时状态卡片。
   const scrollRef = useRef<HTMLDivElement | null>(null)
@@ -98,37 +96,89 @@ export function PatrolPanel() {
     wasActive.current = active
   }, [active])
 
+  const settings = (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button size="lg" variant="outline" aria-label={purpose === 'farm' ? '刷闪设置' : '巡航设置'} className="size-11 shrink-0 px-0">
+          <Settings />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent side="top" align="end" className="max-h-[70vh] w-[min(92vw,380px)] overflow-y-auto p-3.5">
+        <div className="flex min-w-0 flex-col divide-y divide-border/50 [&>*]:py-3 [&>*:first-child]:pt-0 [&>*:last-child]:pb-0">
+          {purpose === 'farm' ? (
+            <FarmSettingsControls locked={locked || readonly} />
+          ) : (
+            <>
+              <div className="min-w-0 space-y-2.5">
+                <DetectorModelSwitch locked={locked} />
+                {schema.data?.ready && (
+                  <ModeSection locked={locked} conversion={conversion} onConversionChange={setConversion} />
+                )}
+              </div>
+              <div className="min-w-0">
+                <section aria-label="快扫" className="flex items-center justify-between gap-3">
+                  <p className="whitespace-nowrap text-xs font-medium text-foreground">快扫</p>
+                  <Segmented
+                    compact
+                    aria-label="快扫模式"
+                    className="w-32 shrink-0 [&_button]:whitespace-nowrap"
+                    value={quickScanOn ? 'on' : 'off'}
+                    options={[
+                      { value: 'off', label: '关', disabled: quickScanDisabled, hint: '标准 50m 走廊' },
+                      { value: 'on', label: '开', disabled: quickScanDisabled, hint: '78m 宽走廊 + 1/2/3 轮切刷新' },
+                    ]}
+                    onValueChange={(next) => hudWrite.mutate({ key: '快速扫描刷新', value: next === 'on' })}
+                  />
+                </section>
+                <p className="mt-1 text-right text-[11px] text-muted-foreground">
+                  {quickScanOn ? '当前显示：78m 快扫航线（旧 50m 已隐藏）' : '当前显示：50m 标准航线（78m 快扫已隐藏）'}
+                </p>
+              </div>
+            </>
+          )}
+          <PatrolLoopControl locked={locked || readonly} />
+          <div className="min-w-0">
+            <div className="flex items-center justify-between gap-3">
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className="whitespace-nowrap text-xs font-medium text-foreground">游戏内巡航 HUD</span>
+                <Tip content="运行时在游戏画面叠加状态提示" side="top">
+                  <CircleHelp className="size-3.5 shrink-0 text-muted-foreground" />
+                </Tip>
+              </span>
+              <Segmented
+                compact
+                aria-label="巡航HUD"
+                className="w-32 shrink-0 [&_button]:whitespace-nowrap"
+                value={hud?.value === false ? 'off' : 'on'}
+                options={[
+                  { value: 'off', label: '关', disabled: locked || readonly || configPending || !hud },
+                  { value: 'on', label: '开', disabled: locked || readonly || configPending || !hud },
+                ]}
+                onValueChange={(next) => hudWrite.mutate({ key: '游戏内巡航HUD', value: next === 'on' })}
+              />
+            </div>
+            {hudWrite.error && <p role="alert" className="mt-1.5 text-xs text-destructive">{hudWrite.error.message}</p>}
+          </div>
+          <div className="min-w-0">
+            <PatrolScheduleCard readonly={readonly} />
+          </div>
+        </div>
+      </PopoverContent>
+    </Popover>
+  )
+
   return (
     <Panel
-      title="巡航"
-      subtitle={mapName}
-      actions={
-        <div className="flex items-center gap-1.5">
-          <Tip content={quickScanOn ? '快速扫描已开启：水平巡航 1/2/3 轮切刷新，地图按 78m 宽走廊显示（点击切回 50m）' : '点击开启快速扫描（78m 宽走廊 + 1/2/3 轮切刷新）'}>
-            <button
-              type="button"
-              disabled={locked || readonly || configPending || !quickScan}
-              onClick={() => hudWrite.mutate({ key: '快速扫描刷新', value: !quickScanOn })}
-              className={`inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[11px] font-medium transition-colors disabled:opacity-50 ${
-                quickScanOn
-                  ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25'
-                  : 'border-border/70 bg-muted/40 text-muted-foreground hover:bg-muted/70'
-              }`}
-            >
-              <Zap className="size-3" />
-              {quickScanOn ? '快扫 78m' : '标准 50m'}
-            </button>
-          </Tip>
-          <FocusRoutes following={following} />
-        </div>
-      }
+      showCollapse={false}
       footer={
         <ActionBar conversionProblem={conversionProblem} preparing={preparing} followPending={followPending}
-          flightMode={flightMode} onPreparingChange={setPreparing} />
+          flightMode={flightMode} onPreparingChange={setPreparing} settings={settings} />
       }
     >
-      <div ref={scrollRef} className="min-w-0 max-w-full" data-patrol-panel-content>
-        <ChildSessionBar locked={locked} showGates={!active} />
+      <div ref={scrollRef} className="min-w-0 max-w-full pt-4" data-patrol-panel-content>
+        <RuntimeEnvControls />
+        <ChildSessionBar locked={locked} />
+        <LastResult />
         {!active && mode.kind === 'real' && typeof snapshot.info?.['跟飞前台交接'] === 'string' &&
           !snapshot.info['跟飞前台交接'].startsWith('已确认') &&
           <p role="status" className="mb-3 rounded-lg border border-warning/25 px-3 py-2 text-xs">{snapshot.info['跟飞前台交接']}</p>}
@@ -144,22 +194,13 @@ export function PatrolPanel() {
           </p>
         ) : (
           <>
-            <LastResult />
             <MissingResourcesNotice />
             {active && <LiveStatus />}
-            <ModeSection locked={locked} conversion={conversion} onConversionChange={setConversion} />
-            <RouteList locked={locked || conversion?.converting === true} />
-            <PatrolMapDropdown locked={locked || readonly} />
-            <PatrolLoopControl locked={locked || readonly} />
-            <PatrolScheduleCard readonly={readonly} />
-            <label className="mt-3 flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-border/60 bg-muted/25 px-3 py-2.5 text-xs transition-colors hover:bg-muted/45">
-              <span>
-                <span className="block font-medium text-foreground">游戏内巡航 HUD</span>
-                <span className="text-[11px] text-muted-foreground">运行时在游戏画面叠加状态提示</span>
-              </span>
-              <Checkbox aria-label="巡航HUD" checked={hud?.value !== false} disabled={locked || readonly || configPending || !hud} onCheckedChange={value => hudWrite.mutate({ key: '游戏内巡航HUD', value: value === true })} />
-            </label>
-            {hudWrite.error && <p role="alert" className="mt-1 text-xs text-destructive">{hudWrite.error.message}</p>}
+            <RouteList
+              purpose={purpose}
+              locked={locked || conversion?.converting === true}
+              topSlot={<PatrolMapDropdown locked={locked || readonly} />}
+            />
           </>
         )}
       </div>
@@ -167,13 +208,141 @@ export function PatrolPanel() {
   )
 }
 
+function FarmSettingsControls({ locked }: { locked: boolean }) {
+  const shinyStopItem = useConfigItem('刷闪遇闪停机起飞')
+  const shinyLevelItem = useConfigItem('刷闪浮标识别档位')
+  const farmLoopItem = useConfigItem('刷怪多线循环')
+  const farmCooldownItem = useConfigItem('刷怪刷新冷却(分钟)')
+  const write = useConfigSet()
+  const configPending = useConfigPending()
+
+  const shinyStopOn = shinyStopItem ? shinyStopItem.value !== false : true
+  const shinyLevelRaw = String(shinyLevelItem?.value ?? 'medium').toLowerCase()
+  const shinyLevel: 'low' | 'medium' | 'high' =
+    shinyLevelRaw === 'low'
+      ? 'low'
+      : shinyLevelRaw === 'high' || shinyLevelRaw === 'ultra'
+        ? 'high'
+        : 'medium'
+  const farmLoopOn = farmLoopItem?.value === true
+  const farmCooldownMin = Number(farmCooldownItem?.value ?? 10) || 10
+  const [cooldownVal, setCooldownVal] = useState(String(farmCooldownMin))
+
+  useEffect(() => {
+    setCooldownVal(String(farmCooldownMin))
+  }, [farmCooldownMin])
+
+  const commitCooldown = (raw: string) => {
+    const parsed = Math.max(0, Math.min(120, Number.parseInt(raw, 10) || 0))
+    setCooldownVal(String(parsed))
+    if (parsed !== farmCooldownMin && !locked && !configPending && farmCooldownItem) {
+      write.mutate({ key: '刷怪刷新冷却(分钟)', value: parsed })
+    }
+  }
+
+  return (
+    <>
+      <div className="min-w-0">
+        <div className="flex items-center justify-between gap-3">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span className="whitespace-nowrap text-xs font-medium text-foreground">遇特殊奇波停机</span>
+            <Tip content="识别 3D 特殊奇波浮标命中后立即截图、报警并传回起点停机" side="top">
+              <CircleHelp className="size-3.5 shrink-0 text-muted-foreground" />
+            </Tip>
+          </span>
+          <Segmented
+            compact
+            aria-label="遇特殊奇波截图回城停机"
+            className="w-32 shrink-0 [&_button]:whitespace-nowrap"
+            value={shinyStopOn ? 'on' : 'off'}
+            options={[
+              { value: 'off', label: '关', disabled: locked || configPending || !shinyStopItem },
+              { value: 'on', label: '开', disabled: locked || configPending || !shinyStopItem },
+            ]}
+            onValueChange={(next) => write.mutate({ key: '刷闪遇闪停机起飞', value: next === 'on' })}
+          />
+        </div>
+        {shinyStopOn && (
+          <div className="mt-2.5 flex items-center justify-between gap-3">
+            <span className="whitespace-nowrap text-xs font-medium text-foreground">3D 浮标识别档位</span>
+            <Segmented
+              compact
+              aria-label="3D 浮标识别档位"
+              className="w-32 shrink-0 [&_button]:whitespace-nowrap"
+              value={shinyLevel}
+              options={[
+                { value: 'low', label: '低', disabled: locked || configPending || !shinyLevelItem },
+                { value: 'medium', label: '中', disabled: locked || configPending || !shinyLevelItem },
+                { value: 'high', label: '高', disabled: locked || configPending || !shinyLevelItem },
+              ]}
+              onValueChange={(v) => {
+                if (locked || configPending || !shinyLevelItem) return
+                const next = v === 'low' || v === 'high' ? v : 'medium'
+                write.mutate({ key: '刷闪浮标识别档位', value: next })
+              }}
+            />
+          </div>
+        )}
+      </div>
+
+      <div className="min-w-0">
+        <div className="flex items-center justify-between gap-3">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span className="whitespace-nowrap text-xs font-medium text-foreground">跨线循环刷闪</span>
+            <Tip content="跑完本轮勾选线路后按刷新周期自动重开（TP1 → TP2 → …）" side="top">
+              <CircleHelp className="size-3.5 shrink-0 text-muted-foreground" />
+            </Tip>
+          </span>
+          <Segmented
+            compact
+            aria-label="跨线循环刷闪"
+            className="w-32 shrink-0 [&_button]:whitespace-nowrap"
+            value={farmLoopOn ? 'on' : 'off'}
+            options={[
+              { value: 'off', label: '关', disabled: locked || configPending || !farmLoopItem },
+              { value: 'on', label: '开', disabled: locked || configPending || !farmLoopItem },
+            ]}
+            onValueChange={(next) => write.mutate({ key: '刷怪多线循环', value: next === 'on' })}
+          />
+        </div>
+        {farmLoopOn && (
+          <div className="mt-2.5 flex items-center justify-between gap-3">
+            <span className="whitespace-nowrap text-xs font-medium text-foreground">每轮奇波刷新冷却</span>
+            <div className="relative flex items-center">
+              <input
+                type="number"
+                min={0}
+                max={120}
+                step={1}
+                aria-label="每轮刷新冷却分钟"
+                disabled={locked || configPending || !farmCooldownItem}
+                value={cooldownVal}
+                onChange={(e) => setCooldownVal(e.target.value)}
+                onBlur={() => commitCooldown(cooldownVal)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') commitCooldown(cooldownVal)
+                }}
+                className="h-7 w-20 rounded-md border border-border bg-background pr-7 pl-2 text-right font-mono text-xs outline-none focus:border-primary disabled:opacity-50"
+              />
+              <span className="pointer-events-none absolute right-2 text-[11px] text-muted-foreground">分</span>
+            </div>
+          </div>
+        )}
+        {write.error && <p role="alert" className="mt-1.5 text-[11px] text-destructive">{write.error.message}</p>}
+      </div>
+    </>
+  )
+}
+
 function PatrolLoopControl({ locked }: { locked: boolean }) {
   const loopItem = useConfigItem('巡航循环次数')
+  const shutdownItem = useConfigItem('循环完成后自动关机')
   const write = useConfigSet()
   const configPending = useConfigPending()
   const current = typeof loopItem?.value === 'number' && Number.isInteger(loopItem.value) ? loopItem.value : 1
   const mode: 'once' | 'infinite' | 'custom' = current === 0 ? 'infinite' : current === 1 ? 'once' : 'custom'
   const [customVal, setCustomVal] = useState(current > 1 ? String(current) : '3')
+  const autoShutdown = shutdownItem?.value === true
 
   useEffect(() => {
     if (current > 1) setCustomVal(String(current))
@@ -187,35 +356,29 @@ function PatrolLoopControl({ locked }: { locked: boolean }) {
   }
 
   return (
-    <div className="mt-3 rounded-xl border border-border/60 bg-muted/25 px-3 py-2 text-xs">
-      <div className="flex items-center justify-between gap-2">
-        <span className="flex items-center gap-2 font-medium text-foreground">
-          <Repeat className="size-3.5 shrink-0 text-muted-foreground" />
-          巡航循环
-        </span>
-        <div className="flex items-center gap-1 rounded-lg bg-muted/70 p-0.5 text-[11px]" role="group" aria-label="巡航循环模式">
-          {([
-            ['once', '单轮', 1],
-            ['infinite', '无限循环', 0],
-            ['custom', '指定轮数', Math.max(2, Number.parseInt(customVal, 10) || 3)],
-          ] as const).map(([key, label, targetVal]) => (
-            <button
-              key={key}
-              type="button"
-              disabled={disabled}
-              onClick={() => commit(targetVal)}
-              className={`rounded-md px-2 py-0.5 font-medium transition-colors disabled:opacity-50 ${
-                mode === key ? 'bg-card text-primary shadow-2xs' : 'text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+    <div className="min-w-0">
+      <div className="flex items-center justify-between gap-3">
+        <span className="whitespace-nowrap text-xs font-medium text-foreground">巡航循环</span>
+        <Segmented
+          compact
+          aria-label="巡航循环模式"
+          className="w-52 shrink-0 [&_button]:whitespace-nowrap"
+          value={mode}
+          options={[
+            { value: 'once', label: '单轮', disabled },
+            { value: 'infinite', label: '无限循环', disabled },
+            { value: 'custom', label: '指定轮数', disabled },
+          ]}
+          onValueChange={(next) => {
+            if (next === 'once') commit(1)
+            else if (next === 'infinite') commit(0)
+            else commit(Math.max(2, Number.parseInt(customVal, 10) || 3))
+          }}
+        />
       </div>
       {mode === 'custom' && (
-        <div className="mt-2 flex items-center justify-between gap-2 border-t border-border/40 pt-2">
-          <span className="text-[11px] text-muted-foreground">连续执行轮数（含跨图往返）</span>
+        <div className="mt-2.5 flex items-center justify-between gap-3">
+          <span className="whitespace-nowrap text-xs font-medium text-foreground">连续执行轮数（含跨图往返）</span>
           <div className="relative flex items-center">
             <input
               type="number"
@@ -236,18 +399,31 @@ function PatrolLoopControl({ locked }: { locked: boolean }) {
                   if (Number.isFinite(parsed) && parsed >= 2) commit(parsed)
                 }
               }}
-              className="h-6 w-20 rounded-md border border-border bg-background pr-6 pl-2 text-right font-mono text-[11px] outline-none focus:border-primary disabled:opacity-50"
+              className="h-7 w-20 rounded-md border border-border bg-background pr-6 pl-2 text-right font-mono text-xs outline-none focus:border-primary disabled:opacity-50"
             />
-            <span className="pointer-events-none absolute right-2 text-[10px] text-muted-foreground">轮</span>
+            <span className="pointer-events-none absolute right-2 text-[11px] text-muted-foreground">轮</span>
           </div>
         </div>
       )}
-      {mode === 'infinite' && (
+      {mode === 'infinite' ? (
         <p className="mt-1.5 text-[11px] text-muted-foreground">
           跑完当前图或跨图队列后将自动往返循环，直到手动停止或触发急停热键。
         </p>
+      ) : (
+        <label className="mt-2.5 flex cursor-pointer items-center justify-between gap-3">
+          <span>
+            <span className="block text-xs font-medium text-foreground">完成后自动关机</span>
+            <span className="text-[11px] text-muted-foreground">跑完设定轮数后倒计时 30 秒关机（可随时停止取消）</span>
+          </span>
+          <Checkbox
+            aria-label="循环完成后自动关机"
+            checked={autoShutdown}
+            disabled={locked || configPending || !shutdownItem}
+            onCheckedChange={(v) => write.mutate({ key: '循环完成后自动关机', value: v === true })}
+          />
+        </label>
       )}
-      {write.error && <p role="alert" className="mt-1 text-[11px] text-destructive">{write.error.message}</p>}
+      {write.error && <p role="alert" className="mt-1.5 text-[11px] text-destructive">{write.error.message}</p>}
     </div>
   )
 }
@@ -290,8 +466,6 @@ function PatrolMapDropdown({ locked }: { locked: boolean }) {
     return a.name.localeCompare(b.name, 'zh-CN')
   })
   const currentMap = sortedMaps.find((m) => m.id === activeMapId)
-  const curCount = selections[activeMapId]?.length ?? 0
-  const totalSelected = Object.values(selections).reduce((acc, rids) => acc + (Array.isArray(rids) ? rids.length : 0), 0)
   const disabled = locked || configPending || mapPending || preferences.isPending || sortedMaps.length === 0
 
   const selectMap = async (mid: string) => {
@@ -309,7 +483,7 @@ function PatrolMapDropdown({ locked }: { locked: boolean }) {
   }
 
   return (
-    <div ref={boxRef} className="relative mt-4">
+    <div ref={boxRef} className="relative">
       <button
         type="button"
         disabled={disabled}
@@ -325,13 +499,6 @@ function PatrolMapDropdown({ locked }: { locked: boolean }) {
           </span>
         </span>
         <span className="flex shrink-0 items-center gap-1.5">
-          <span
-            className={`rounded-full px-2 py-0.5 text-[10px] font-medium tabular-nums ${
-              curCount > 0 ? 'bg-primary/15 text-primary' : 'bg-muted text-muted-foreground'
-            }`}
-          >
-            已选 {curCount} 条{totalSelected > curCount ? ` · 共 ${totalSelected} 条` : ''}
-          </span>
           <ChevronDown className={`size-3.5 text-muted-foreground transition-transform ${open ? 'rotate-180' : ''}`} />
         </span>
       </button>
@@ -377,30 +544,6 @@ function PatrolMapDropdown({ locked }: { locked: boolean }) {
   )
 }
 
-function FocusRoutes({ following }: { following: boolean }) {
-  const item = useConfigItem(ROUTE_KEY)
-  const mode = useConfigItem('运行模式')
-  const scan = useConfigItem('扫描方式')
-  const { mapId } = useUi()
-  const stored = useRoutes(mapId).data?.route_store?.routes ?? []
-  const target = following ? selectedRecordedFollowRoute(item?.value, stored).route : undefined
-  const routes = following ? (target ? [target] : []) : summarizeRoutes(mode?.value, scan?.value, item?.value, stored).routes
-  const pts = routes.flatMap((r) => r.waypoints.map((w) => [w.x, w.y] as [number, number]))
-  return (
-    <Tip content="地图聚焦到已选线路">
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        aria-label="聚焦线路"
-        disabled={!pts.length}
-        onClick={() => mapController.fitPoints(pts)}
-      >
-        <Crosshair />
-      </Button>
-    </Tip>
-  )
-}
-
 const RECOVERY_FOCUS_HINT = '3 秒后自动切回游戏；倒计时内可停止。系统拒绝切窗时不会传送。'
 
 function startNoticeScope(token: string, recovery?: ReturnType<typeof patrolRecoveryState>) {
@@ -413,12 +556,14 @@ function ActionBar({
   followPending,
   flightMode,
   onPreparingChange,
+  settings,
 }: {
   conversionProblem: string
   preparing: boolean
   followPending: boolean
   flightMode: PatrolFlightMode
   onPreparingChange: (value: boolean) => void
+  settings: ReactNode
 }) {
   const { snapshot, connected } = useEngine()
   const qc = useQueryClient()
@@ -653,38 +798,45 @@ function ActionBar({
 
   if (isTaskActive(snapshot)) {
     return (
-      <div className="grid grid-cols-2 gap-2">
-        {snapshot.paused ? (
-          <Button size="lg" disabled={busy} onClick={() => cmd.mutate('resume')}>
-            <Play /> 继续
-          </Button>
-        ) : snapshot.running ? (
-          <Button size="lg" variant="secondary" disabled={busy} onClick={() => cmd.mutate('pause')}>
-            <Pause /> 暂停
-          </Button>
-        ) : (
-          <p className="text-xs text-muted-foreground">{snapshot.preparing ? '正在校验并准备任务，可随时停止…' : '任务已启用，等待引擎执行…'}</p>
-        )}
-        <Button
-          size="lg"
-          variant="outline"
-          className="text-destructive hover:text-destructive"
-          disabled={busy}
-          onClick={() => cmd.mutate('stop')}
-        >
-          <Square /> 停止
-        </Button>
-        {cmd.error && <p className="col-span-2 text-xs text-destructive">{cmd.error.message}</p>}
+      <div className="flex flex-col gap-2">
+        <div className="flex gap-2">
+          <div className="grid flex-1 grid-cols-2 gap-2">
+            {snapshot.paused ? (
+              <Button size="lg" disabled={busy} onClick={() => cmd.mutate('resume')}>
+                <Play /> 继续
+              </Button>
+            ) : snapshot.running ? (
+              <Button size="lg" variant="secondary" disabled={busy} onClick={() => cmd.mutate('pause')}>
+                <Pause /> 暂停
+              </Button>
+            ) : (
+              <p className="text-xs text-muted-foreground">{snapshot.preparing ? '正在校验并准备任务，可随时停止…' : '任务已启用，等待引擎执行…'}</p>
+            )}
+            <Button
+              size="lg"
+              variant="outline"
+              className="text-destructive hover:text-destructive"
+              disabled={busy}
+              onClick={() => cmd.mutate('stop')}
+            >
+              <Square /> 停止
+            </Button>
+          </div>
+          {settings}
+        </div>
+        {cmd.error && <p className="text-xs text-destructive">{cmd.error.message}</p>}
       </div>
     )
   }
   const problem = preparing
     ? (following ? '正在准备跟飞，请稍候' : '正在准备巡航，请稍候')
     : state.problem
+  // 「未勾选航线」只影响开始按钮的禁用态，不再在底部重复文案。
+  const problemHint = problem === '请先勾选至少一条航线' ? '' : problem
   const recoveryProblem = recoveryState.problem
   const canRecover = !following && Boolean(recovery && !recoveryProblem && recoveryState.key)
   const description = state.mode.kind === 'demo' ? '演示模式：仅用于界面预览，不会执行线路。'
-    : following ? `按录制轨迹跟飞「${state.followRoute?.name || state.followRoute?.id || '未选择'}」` : state.selection.description
+    : following ? `按录制轨迹跟飞「${state.followRoute?.name || state.followRoute?.id || '未选择'}」` : ''
   return (
     <div className="flex flex-col gap-2">
       {canRecover && recovery && (
@@ -695,22 +847,30 @@ function ActionBar({
           <p className="font-medium">{RECOVERY_FOCUS_HINT}</p>
         </div>
       )}
-      <div className={canRecover ? 'grid grid-cols-2 gap-2' : 'grid'}>
-        <Button size="lg" className="min-w-0 px-2" disabled={busy || Boolean(problem)} onClick={() => void start()}>
-          <Play /> {state.mode.startLabel}
+      <div className="flex gap-2">
+        <Button size="lg" className="relative min-w-0 flex-1 px-2" disabled={busy || Boolean(problem)} onClick={() => void start()}>
+          {state.selection.count > 0 && (
+            <span className="pointer-events-none absolute left-0 top-1/2 w-[34%] -translate-y-1/2 truncate text-center text-[11px] font-normal tabular-nums text-white">
+              已选 {state.selection.count} 条航线
+            </span>
+          )}
+          <span className="flex items-center justify-center gap-2 whitespace-nowrap">
+            <Play /> {state.mode.startLabel}
+          </span>
         </Button>
         {canRecover && <Button
           size="lg"
           variant="secondary"
-          className="min-w-0 px-2"
+          className="min-w-0 flex-1 px-2"
           aria-describedby="patrol-recovery-help"
           disabled={busy || Boolean(problem)}
           onClick={() => { if (recoveryState.key) void start(recoveryState.key) }}
         >
           <RotateCcw /> 失败后继续
         </Button>}
+        {settings}
       </div>
-      <p className="text-center text-xs text-muted-foreground">{problem || description}</p>
+      {(problemHint || description) && <p className="text-center text-xs text-muted-foreground">{problemHint || description}</p>}
       {sessionOnly && (
         <p role="status" className="text-center text-xs text-muted-foreground">
           只读模式：已确认配置仅对当前会话生效，未写盘。

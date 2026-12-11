@@ -174,20 +174,40 @@ class NativeInteraction:
             wparam = (int(delta) & 0xFFFF) << 16
             return self.post(win32con.WM_MOUSEWHEEL, wparam, self._make_lparam(x, y))
 
-    # ── 键盘（前台 pynput）───────────────────────────────
+    # ── 键盘（前台 pynput）+ 鼠标侧键（mouse_event）────────
+
+    _MOUSE_XBUTTON_DATA = {"xbutton1": 0x0001, "xbutton2": 0x0002}
+    _MOUSEEVENTF_XDOWN = 0x0080
+    _MOUSEEVENTF_XUP = 0x0100
+
+    @classmethod
+    def _mouse_xbutton(cls, key: Any) -> str | None:
+        if not isinstance(key, str):
+            return None
+        low = key.strip().lower()
+        if low in cls._MOUSE_XBUTTON_DATA:
+            return low
+        if low in ("mouse4", "mb4", "x1"):
+            return "xbutton1"
+        if low in ("mouse5", "mb5", "x2"):
+            return "xbutton2"
+        return None
 
     @staticmethod
     def _key_identity(key: Any) -> str:
-        """按键身份归一：esc 与 escape 视为同一个键。"""
+        """按键身份归一：esc 与 escape 视为同一个键；鼠标侧键归一为 xbutton1/xbutton2。"""
+        xb = NativeInteraction._mouse_xbutton(key)
+        if xb is not None:
+            return xb
         converted = convert_key(key)
         character = getattr(converted, "char", None)
         return str(character if character is not None else converted).lower()
 
     def send_key_down(self, key: Any, activate: bool = True) -> bool:
-        """按下按键。
+        """按下按键（支持键盘键及鼠标侧键 xbutton1/xbutton2）。
 
         Args:
-            key: 键名（``"w"`` / ``"space"`` / ``"lshift"`` …）。
+            key: 键名（``"w"`` / ``"space"`` / ``"lshift"`` / ``"xbutton1"`` …）。
             activate: 为 True 时先确保窗口在前台（失败返回 False）；
                 调用方若已自行验证前台，可传 False 跳过检查。
 
@@ -197,25 +217,35 @@ class NativeInteraction:
         if activate and not self.in_foreground() and not self.activate():
             logger.warning("按键按下被拒绝：窗口未能置前 key=%s", key)
             return False
+        xb = self._mouse_xbutton(key)
         with self._input_lock:
             try:
-                self.keyboard.press(convert_key(key))
+                if xb is not None:
+                    win32api.mouse_event(self._MOUSEEVENTF_XDOWN, 0, 0, self._MOUSE_XBUTTON_DATA[xb], 0)
+                    pressed_obj: Any = xb
+                else:
+                    pressed_obj = convert_key(key)
+                    self.keyboard.press(pressed_obj)
             except Exception as e:
                 logger.warning("按键按下失败 key=%s: %s", key, e)
                 return False
             identity = self._key_identity(key)
             self._pressed_keys[identity] = self._pressed_keys.get(identity, 0) + 1
-            self._pressed_objects[identity] = convert_key(key)
+            self._pressed_objects[identity] = pressed_obj
             return True
 
     def send_key_up(self, key: Any) -> bool:
         """松开按键；只释放确实按下过的键（配对保护）。"""
         identity = self._key_identity(key)
+        xb = self._mouse_xbutton(key)
         with self._input_lock:
             if self._pressed_keys.get(identity, 0) <= 0:
                 return True
             try:
-                self.keyboard.release(convert_key(key))
+                if xb is not None:
+                    win32api.mouse_event(self._MOUSEEVENTF_XUP, 0, 0, self._MOUSE_XBUTTON_DATA[xb], 0)
+                else:
+                    self.keyboard.release(convert_key(key))
             except Exception as e:
                 logger.warning("按键松开失败 key=%s: %s", key, e)
                 return False

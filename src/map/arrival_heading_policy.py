@@ -26,7 +26,7 @@ from dataclasses import dataclass
 
 #: 朝向来源，按可信度从高到低。
 SOURCE_PINNED = "pinned"          # 配置写死（实测后固定）
-SOURCE_OFFICIAL = "official"      # 官方数据表默认落地朝向
+SOURCE_OFFICIAL = "official"      # 基准点位表默认落地朝向
 SOURCE_CACHE = "cache"            # 历史实测
 SOURCE_MINIMAP = "minimap"        # 小地图箭头（北向固定）
 SOURCE_BIGMAP = "bigmap"          # 大地图箭头
@@ -98,7 +98,7 @@ def resolve_arrival_heading(*, overrides, map_id: str, tp_xy,
 
     official_norm = normalize_heading(official)
     if official_norm is not None:
-        return HeadingResolution(official_norm, SOURCE_OFFICIAL, "官方数据表默认落地朝向")
+        return HeadingResolution(official_norm, SOURCE_OFFICIAL, "基准点位表默认落地朝向")
 
     cached_norm = normalize_heading(cached)
     if cached_norm is not None:
