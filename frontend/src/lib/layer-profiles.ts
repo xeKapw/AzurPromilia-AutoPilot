@@ -1,10 +1,11 @@
 /** 每个任务页独立的显示偏好；只影响图层，不改业务数据或统计。 */
-export const MAP_VIEWS = ['patrol', 'discoveries', 'gathering', 'routes', 'history'] as const
+export const MAP_VIEWS = ['patrol', 'farm', 'discoveries', 'gathering', 'routes', 'history'] as const
 export type MapViewPage = (typeof MAP_VIEWS)[number]
 export type LayerFlags = Record<string, boolean>
 export type LayerProfiles = Partial<Record<MapViewPage, LayerFlags>>
 export const PAGE_TITLES: Record<MapViewPage, string> = {
   patrol: '巡航',
+  farm: '刷怪/刷闪',
   discoveries: '发现',
   gathering: '采集',
   routes: '线路',
@@ -45,6 +46,18 @@ const base: LayerFlags = {
 }
 const presets: Record<MapViewPage, LayerFlags> = {
   patrol: {
+    ...base,
+    target: true,
+    planned: true,
+    coverage: true,
+    estimated: true,
+    estCoverage: true,
+    visited: true,
+    spawns: true,
+    eggs: true,
+    sightings: true,
+  },
+  farm: {
     ...base,
     target: true,
     planned: true,
@@ -131,6 +144,7 @@ const shared: LayerGroupDef = {
 }
 export const LAYER_GROUPS: Record<MapViewPage, LayerGroupDef[]> = {
   patrol: [evidence, kiboPoints, flight, collectibles, exploration, shared],
+  farm: [evidence, kiboPoints, flight, collectibles, exploration, shared],
   discoveries: [evidence, kiboPoints, { ...flight, defaultOpen: false }, collectibles, exploration, shared],
   gathering: [{ ...collectibles, defaultOpen: true }, exploration, { ...flight, title: '采集航线' }, kiboPoints, evidence, shared],
   routes: [{ ...flight, title: '编辑与航线' }, kiboPoints, evidence, collectibles, exploration, shared],

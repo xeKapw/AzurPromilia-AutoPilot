@@ -487,6 +487,22 @@ export interface UiPreferences {
   persistent_scan?: boolean
   persistent_auto_refresh?: boolean
   persistent_coverage?: 'off' | '60m' | '90m'
+  special_icon_model: 'existing' | 'experimental' | 'experimental_int8'
+}
+export type SpecialIconModelId = UiPreferences['special_icon_model']
+export interface SpecialIconModelOption {
+  id: SpecialIconModelId
+  label: string
+  experimental: boolean
+  ready: boolean
+  detail: string
+  reason: string
+}
+export interface SpecialIconModelResponse {
+  selected: SpecialIconModelId
+  effective: SpecialIconModelId
+  options: SpecialIconModelOption[]
+  reason: string
 }
 export interface ManualPose {
   source: 'manual_sift' | 'manual_bigmap'

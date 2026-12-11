@@ -1,7 +1,6 @@
 import { useEngine } from '@/stores/engine'
 import { useQueryClient } from '@tanstack/react-query'
 import { Component, useEffect, type CSSProperties, type ReactNode, lazy, Suspense } from 'react'
-import { PanelRightOpen } from 'lucide-react'
 import { DesktopTitleBar } from '@/components/shell/DesktopTitleBar'
 import { Rail } from '@/components/shell/Rail'
 import { Button } from '@/components/ui/button'
@@ -10,7 +9,6 @@ import { DiscoveriesPanel } from '@/features/discoveries/DiscoveriesPanel'
 import { GatheringPanel } from '@/features/gathering/GatheringPanel'
 import { HistoryPanel } from '@/features/history/HistoryPanel'
 import { CoordinatesPreference, MapOverlay } from '@/features/map/MapOverlay'
-import { pill } from '@/features/map/overlay-style'
 import { PatrolPanel } from '@/features/patrol/PatrolPanel'
 import { RoutesPanel } from '@/features/routes/RoutesPanel'
 import { useAppearanceSync, useUiPreferencesSync } from '@/lib/useAppearance'
@@ -52,7 +50,9 @@ class DeferredPageBoundary extends Component<{ children: ReactNode }, { failed: 
 function TaskPanel({ page }: { page: Page }) {
   switch (page) {
     case 'patrol':
-      return <PatrolPanel />
+      return <PatrolPanel purpose="patrol" />
+    case 'farm':
+      return <PatrolPanel purpose="farm" />
     case 'discoveries':
       return <DiscoveriesPanel />
     case 'gathering':
@@ -73,7 +73,7 @@ export default function App() {
   useUiPreferencesSync()
   const qc = useQueryClient()
   const patrolMapId = useEngine((s) => ((s.snapshot.running || s.snapshot.paused || s.snapshot.enabled || s.snapshot.preparing) ? s.snapshot.patrol?.active_plan?.map_id ?? null : null))
-  const { page, panelOpen, setPanelOpen, navCollapsed, mapId, syncPatrolMapId } = useUi()
+  const { page, panelOpen, navCollapsed, mapId, syncPatrolMapId } = useUi()
   useEffect(() => {
     if (!patrolMapId || patrolMapId === mapId) return
     syncPatrolMapId(patrolMapId)
@@ -104,17 +104,6 @@ export default function App() {
               </Suspense>
             </div>
             <MapOverlay />
-            {!panelOpen && (
-              <Button
-                data-map-name-occluder
-                variant="ghost"
-                className={cn('absolute top-3 right-14 z-[500] h-10 gap-2 px-3.5 text-xs font-medium shadow-sm', pill)}
-                onClick={() => setPanelOpen(true)}
-              >
-                <PanelRightOpen className="size-4 text-primary" />
-                {{ patrol: '展开巡航', routes: '展开线路', discoveries: '展开发现', gathering: '展开采集', history: '展开记录' }[page as 'patrol' | 'routes' | 'discoveries' | 'gathering' | 'history'] ?? '展开面板'}
-              </Button>
-            )}
           </section>
           <aside
             className={cn(
@@ -124,7 +113,7 @@ export default function App() {
           >
             <div className="flex h-full w-[400px] flex-col">
               <div className="min-h-0 flex-1"><TaskPanel page={page} /></div>
-              {(page === 'routes' || page === 'patrol') && <CoordinatesPreference />}
+              {(page === 'routes') && <CoordinatesPreference />}
             </div>
           </aside>
           {(page === 'settings' || page === 'appearance' || page === 'terrain3d' || page === 'routehub' || page === 'ai') && (

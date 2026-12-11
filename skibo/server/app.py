@@ -524,6 +524,10 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
         return JSONResponse(result, status_code=200 if result.get('ok') else 400,
                             headers={'Cache-Control': 'no-store'})
 
+    @app.get('/api/special-icon-model')
+    def special_icon_model():
+        return JSONResponse(jsonable(api.special_icon_model()), headers={'Cache-Control': 'no-store'})
+
     @app.get('/api/special-kibo-alarm')
     def read_special_kibo_alarm():
         try:

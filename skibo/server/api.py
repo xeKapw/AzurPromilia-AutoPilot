@@ -124,6 +124,15 @@ class _RecordedFollowLaunch:
         return dict(self.route_identity(), config_fingerprint=self.config_fingerprint)
 
 
+def _program_root():
+    """程序资源根；打包后模型位于 _internal/assets/map。导入失败按无程序根处理。"""
+    try:
+        from skibo.desktop import resource_root
+        return resource_root()
+    except Exception:
+        return None
+
+
 class Api:
     def __init__(self, runtime, root: Path, readonly: bool | None = None):
         self.runtime = runtime
@@ -176,6 +185,16 @@ class Api:
             return {'ok': True, 'readonly': self.readonly, 'preferences': self._preferences.read()}
         except PreferencesError as exc:
             return {'ok': False, 'readonly': self.readonly, 'error': str(exc)}
+
+    def special_icon_model(self):
+        """只读识别模型切换状态；偏好不可读时按现有模型处理，不初始化推理。"""
+        from skibo.ui_preferences import PreferencesError
+        from src.image.special_icon_model import EXISTING, PREFERENCE_KEY, model_status
+        try:
+            selected = self._preferences.read().get(PREFERENCE_KEY, EXISTING)
+        except PreferencesError:
+            selected = EXISTING
+        return model_status(self.root, selected, program_root=_program_root())
 
     def mark_route_started(self, map_id, route_id, run_id):
         """仅供已有执行事件适配使用；HTTP 不提供伪造最近执行的入口。"""
