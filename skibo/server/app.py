@@ -33,6 +33,7 @@ mimetypes.add_type('image/svg+xml', '.svg')
 mimetypes.add_type('application/wasm', '.wasm')
 from pydantic import BaseModel, Field, StrictBool, StrictInt, StrictStr, model_validator
 
+from skibo.egg_thief import MAX_TARGETS
 from skibo.server.events import EventHub
 from skibo.server.api import DESKTOP_LAYERS, RAINBOW, Api
 from skibo.server.contract import COMMANDS, jsonable
@@ -59,6 +60,21 @@ class EngineCommandBody(BaseModel):
         if self.model_fields_set & fields and any(getattr(self, field) is None for field in fields):
             raise ValueError('录制跟飞需要模式、地图、航线与启动许可。')
         return self
+
+
+class EggThiefPreviewBody(BaseModel, extra='forbid'):
+    target_ids: list[StrictStr] = Field(min_length=1, max_length=MAX_TARGETS)
+    include_suspected: StrictBool = False
+
+
+class EggThiefStartBody(BaseModel, extra='forbid'):
+    plan_id: StrictStr = Field(min_length=1, max_length=128)
+
+
+class EggThiefSkipBody(BaseModel, extra='forbid'):
+    run_id: StrictStr = Field(min_length=1, max_length=128)
+    target_id: StrictStr = Field(min_length=1, max_length=256)
+    attempt_id: StrictStr = Field(min_length=1, max_length=128)
 
 
 class RecordingStartBody(BaseModel):
@@ -297,12 +313,16 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
         overlay = None
         if game_map_overlay_url and not api.readonly and getattr(runtime, 'simulate', True) is False:
             from skibo.game_map_overlay import GameMapOverlay
-            overlay = GameMapOverlay(root, game_map_overlay_url)
+            prefs_res = api.ui_preferences()
+            overlay_on = bool((prefs_res.get('preferences') or {}).get('game_map_overlay_enabled', True)) if prefs_res.get('ok') else True
+            overlay = GameMapOverlay(root, game_map_overlay_url, enabled=overlay_on)
+            api.set_game_map_overlay(overlay)
             overlay.start()
         try:
             yield
         finally:
             if overlay:
+                api.set_game_map_overlay(None)
                 await asyncio.to_thread(overlay.close)
             sched = getattr(api, '_patrol_scheduler_service', None)
             if sched is not None:
@@ -323,7 +343,7 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
             api.close_map_display()
             hub.stop()
 
-    app = FastAPI(title='AzurPromilia-AutoPilot API', version='v0.2.4-79', lifespan=lifespan)
+    app = FastAPI(title='AzurPromilia-AutoPilot API', version='v0.3.0-89', lifespan=lifespan)
     app.state.api = api
     app.state.hub = hub
     from skibo.github_update import CURRENT_VERSION, UpdateDownloader, check_github_updates
@@ -334,11 +354,13 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
 
     @app.middleware('http')
     async def guard(request: Request, call_next):
+        read_path = request.url.path.rstrip('/')
+        egg_path = read_path.startswith('/api/maps/') and '/egg-thief/' in read_path
+        headers = {'Cache-Control': 'no-store'} if egg_path else {}
         host = (request.headers.get('host') or '').rsplit(':', 1)[0].strip('[]')
         if host not in ALLOWED_HOSTS:
-            return JSONResponse({'ok': False, 'error': 'forbidden host'}, 403)
-        read_path = request.url.path.rstrip('/')
-        protected_read = (read_path.startswith('/api/map-icons/')
+            return JSONResponse({'ok': False, 'error': 'forbidden host'}, 403, headers=headers)
+        protected_read = (egg_path or read_path.startswith('/api/map-icons/')
                           or read_path.startswith('/api/runs/export/')
                           or read_path.startswith('/api/ai/')
                           or read_path in ('/api/schedules', '/api/settings/all', '/api/daily-summary')
@@ -351,8 +373,11 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
         if child_worker_stop is not None and request.url.path == '/api/health':
             protected_read = True
         if (protected_read or request.method not in ('GET', 'HEAD', 'OPTIONS')) and not token_ok(request.headers.get(TOKEN_HEADER)):
-            return JSONResponse({'ok': False, 'error': 'missing or invalid token'}, 401)
-        return await call_next(request)
+            return JSONResponse({'ok': False, 'error': 'missing or invalid token'}, 401, headers=headers)
+        response = await call_next(request)
+        if egg_path:
+            response.headers['Cache-Control'] = 'no-store'
+        return response
 
     # ── 引擎 ────────────────────────────────────────────────
 
@@ -834,6 +859,56 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
             return Response(raw, media_type='application/json')
         return _ok(api.sightings(mid))
 
+    # 偷蛋预览纯读；执行仍经同一 token、只读检查和 TaskRunner。
+    def egg_call(fn, *args, **kwargs):
+        try:
+            result = fn(*args, **kwargs)
+            return JSONResponse(jsonable(result), 400 if result.get('ok') is False else 200,
+                                headers={'Cache-Control': 'no-store'})
+        except (ValueError, TypeError, KeyError, RuntimeError) as exc:
+            return JSONResponse({'ok': False, 'error': str(exc)}, 400,
+                                headers={'Cache-Control': 'no-store'})
+        except OSError:
+            return JSONResponse({'ok': False, 'error': '偷蛋数据读取或保存失败，请查看日志并检查目录权限'}, 500,
+                                headers={'Cache-Control': 'no-store'})
+
+    @app.get('/api/maps/{mid}/egg-thief/candidates', dependencies=[PATROL_TOKEN])
+    def egg_thief_candidates(mid: str, include_suspected: bool = False):
+        return egg_call(api.egg_thief_candidates, mid, include_suspected)
+
+    @app.post('/api/maps/{mid}/egg-thief/preview', dependencies=[PATROL_TOKEN])
+    def egg_thief_preview(mid: str, body: EggThiefPreviewBody):
+        return egg_call(api.egg_thief_preview, mid, body.target_ids, body.include_suspected)
+
+    @app.post('/api/maps/{mid}/egg-thief/start', dependencies=[PATROL_TOKEN])
+    def egg_thief_start(mid: str, body: EggThiefStartBody):
+        return egg_call(api.egg_thief_start, mid, body.plan_id)
+
+    @app.get('/api/maps/{mid}/egg-thief/status', dependencies=[PATROL_TOKEN])
+    def egg_thief_status(mid: str):
+        return egg_call(api.egg_thief_status, mid)
+
+    @app.get('/api/maps/{mid}/egg-thief/results', dependencies=[PATROL_TOKEN])
+    def egg_thief_results(mid: str):
+        return egg_call(api.egg_thief_results, mid)
+
+    @app.get('/api/maps/{mid}/egg-thief/history', dependencies=[PATROL_TOKEN])
+    def egg_thief_history(mid: str):
+        return egg_call(api.egg_thief_history, mid)
+
+    @app.get('/api/maps/{mid}/egg-thief/evidence/{run_dir}/{filename}')
+    def egg_thief_evidence(mid: str, run_dir: str, filename: str):
+        path = api.egg_thief_evidence_path(mid, run_dir, filename)
+        if path is None:
+            raise HTTPException(status_code=404, detail='not_found')
+        suffix = path.suffix.lower()
+        media = 'image/jpeg' if suffix in ('.jpg', '.jpeg') else ('image/webp' if suffix == '.webp' else 'image/png')
+        return FileResponse(path, media_type=media)
+
+    @app.post('/api/maps/{mid}/egg-thief/skip', dependencies=[PATROL_TOKEN])
+    def egg_thief_skip(mid: str, body: EggThiefSkipBody):
+        return egg_call(api.egg_thief_skip, mid, body.run_id, body.target_id, body.attempt_id)
+
     @app.get('/api/maps/{mid}/eggs')
     def eggs(mid: str):
         raw = api.eggs_json_bytes(mid)
@@ -1185,6 +1260,184 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
             raise HTTPException(404, '定时任务不存在。') from exc
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(400, str(exc)) from exc
+
+    # ── 刷闪+（实验性：基于地面导航网格与 A*）──────────────────
+
+    @app.get('/api/shiny-plus/status')
+    def shiny_plus_status():
+        return _ok(api.shiny_plus_status())
+
+    @app.get('/api/shiny-plus/catalog')
+    def shiny_plus_catalog(map_id: str):
+        return _ok(api.shiny_plus_catalog(map_id))
+
+    @app.post('/api/shiny-plus/plan')
+    def shiny_plus_plan(body: dict):
+        return _route_call(api.shiny_plus_plan, body if isinstance(body, dict) else {})
+
+    @app.get('/api/shiny-lab/status')
+    def shiny_lab_status():
+        return _ok(api.shiny_lab_status())
+
+    @app.post('/api/shiny-lab/config')
+    def shiny_lab_config(body: dict):
+        return _route_call(api.shiny_lab_config, body if isinstance(body, dict) else {})
+
+    @app.post('/api/shiny-lab/probe/start')
+    def shiny_lab_probe_start(body: dict):
+        return _route_call(api.shiny_lab_probe_start, body if isinstance(body, dict) else {})
+
+    @app.post('/api/shiny-lab/probe/stop')
+    def shiny_lab_probe_stop():
+        return _ok(api.shiny_lab_probe_stop())
+
+    @app.post('/api/shiny-lab/selftest')
+    def shiny_lab_selftest():
+        return _ok(api.shiny_lab_selftest())
+
+    @app.get('/api/shiny-lab/track-a/routes')
+    def shiny_lab_track_a_routes(map_id: str = 'sprout_valley'):
+        return _ok(api.shiny_lab_track_a_routes(map_id))
+
+    @app.post('/api/shiny-lab/track-a/convert')
+    def shiny_lab_track_a_convert(body: dict):
+        return _route_call(api.shiny_lab_track_a_convert, body if isinstance(body, dict) else {})
+
+    @app.post('/api/shiny-lab/track-a/fences')
+    def shiny_lab_track_a_fences(body: dict):
+        return _route_call(api.shiny_lab_track_a_save_fences, body if isinstance(body, dict) else {})
+
+    @app.post('/api/shiny-lab/track-a/simulate')
+    def shiny_lab_track_a_simulate(body: dict):
+        return _route_call(api.shiny_lab_track_a_simulate, body if isinstance(body, dict) else {})
+
+    @app.get('/api/shiny-lab/experience-graph')
+    def shiny_lab_experience_graph(map_id: str = 'sprout_valley'):
+        return _ok(api.shiny_lab_experience_graph(map_id))
+
+    @app.get('/api/shiny-lab/track-b/overview')
+    def shiny_lab_track_b_overview(map_id: str = 'sprout_valley'):
+        return _ok(api.shiny_lab_track_b_overview(map_id))
+
+    @app.post('/api/shiny-lab/track-b/plan')
+    def shiny_lab_track_b_plan(body: dict):
+        return _route_call(api.shiny_lab_track_b_plan, body if isinstance(body, dict) else {})
+
+    @app.post('/api/shiny-lab/track-b/blacklist')
+    def shiny_lab_track_b_blacklist(body: dict):
+        return _route_call(api.shiny_lab_track_b_blacklist, body if isinstance(body, dict) else {})
+
+    @app.post('/api/shiny-lab/no-mesh/start')
+    def shiny_lab_no_mesh_start(body: dict):
+        res = api.shiny_lab_no_mesh_start(body if isinstance(body, dict) else {})
+        if res.get('ok'):
+            hub.publish({'type': 'config_changed'})
+            res['snapshot'] = runtime.snapshot()
+        return JSONResponse(jsonable(res), 200 if res.get('ok') else 400)
+
+    @app.post('/api/shiny-lab/mesh/start')
+    def shiny_lab_mesh_start(body: dict):
+        res = api.shiny_lab_mesh_start(body if isinstance(body, dict) else {})
+        if res.get('ok'):
+            hub.publish({'type': 'config_changed'})
+            res['snapshot'] = runtime.snapshot()
+        return JSONResponse(jsonable(res), 200 if res.get('ok') else 400)
+
+    @app.get('/api/shiny-lab/routes')
+    def shiny_lab_routes_list(map_id: str = 'sprout_valley'):
+        return _ok(api.shiny_lab_routes_list(map_id))
+
+    @app.post('/api/shiny-lab/routes/no-mesh')
+    def shiny_lab_route_create_no_mesh(body: dict):
+        res = api.shiny_lab_route_create_no_mesh(body if isinstance(body, dict) else {})
+        return JSONResponse(jsonable(res), 200 if res.get('ok') else 400)
+
+    @app.post('/api/shiny-lab/routes/no-mesh/optimize-path')
+    def shiny_lab_optimize_no_mesh_path(body: dict):
+        try:
+            res = api.shiny_lab_optimize_no_mesh_path(body if isinstance(body, dict) else {})
+            return JSONResponse(jsonable(res), 200 if res.get('ok') else 400)
+        except Exception as exc:
+            return JSONResponse({'ok': False, 'error': f'避障补点失败: {exc}'}, 400)
+
+    @app.post('/api/shiny-lab/routes/mesh')
+    def shiny_lab_route_create_mesh(body: dict):
+        res = api.shiny_lab_route_create_mesh(body if isinstance(body, dict) else {})
+        return JSONResponse(jsonable(res), 200 if res.get('ok') else 400)
+
+    @app.delete('/api/shiny-lab/routes/{route_id}')
+    def shiny_lab_route_delete(route_id: str, map_id: str = 'sprout_valley'):
+        return _ok(api.shiny_lab_route_delete(map_id, route_id))
+
+    @app.post('/api/shiny-lab/routes/{route_id}/start')
+    def shiny_lab_route_start(route_id: str, body: dict | None = None, map_id: str = 'sprout_valley'):
+        try:
+            b = body if isinstance(body, dict) else {}
+            mid = str(b.get('map_id') or map_id or 'sprout_valley')
+            res = api.shiny_lab_route_start(mid, route_id, b)
+            if res.get('ok'):
+                hub.publish({'type': 'config_changed'})
+                res['snapshot'] = runtime.snapshot()
+            return JSONResponse(jsonable(res), 200 if res.get('ok') else 400)
+        except Exception as exc:
+            return JSONResponse({'ok': False, 'error': f'启动刷闪线路失败: {exc}'}, 400)
+
+    # ── 统一刷闪工坊（无 Mesh 2D 路网 + 软/硬围栏 + 奇波搜索自动生线）──
+
+    @app.get('/api/shiny-workshop/catalog')
+    def shiny_workshop_catalog(map_id: str = 'sprout_valley'):
+        return _ok(api.shiny_workshop_catalog(map_id))
+
+    @app.post('/api/shiny-workshop/plan')
+    def shiny_workshop_plan(body: dict):
+        res = api.shiny_workshop_plan(body if isinstance(body, dict) else {})
+        return JSONResponse(jsonable(res), 200 if res.get('ok') else 400)
+
+    @app.post('/api/shiny-workshop/inset-loop')
+    def shiny_workshop_inset_loop(body: dict):
+        res = api.shiny_workshop_inset_loop(body if isinstance(body, dict) else {})
+        return JSONResponse(jsonable(res), 200 if res.get('ok') else 400)
+
+    @app.post('/api/shiny-workshop/generate-hard-fences')
+    def shiny_workshop_generate_hard_fences(body: dict):
+        res = api.shiny_workshop_generate_hard_fences(body if isinstance(body, dict) else {})
+        return JSONResponse(jsonable(res), 200 if res.get('ok') else 400)
+
+    @app.get('/api/shiny-workshop/global-prefs')
+    def shiny_workshop_global_prefs_get():
+        from src.map.shiny_global_prefs import load_shiny_global_prefs
+        return _ok({'prefs': load_shiny_global_prefs(api.root)})
+
+    @app.post('/api/shiny-workshop/global-prefs')
+    def shiny_workshop_global_prefs_save(body: dict):
+        from src.map.shiny_global_prefs import save_shiny_global_prefs
+        saved = save_shiny_global_prefs(api.root, body if isinstance(body, dict) else {})
+        return _ok({'prefs': saved})
+
+    @app.get('/api/shiny-workshop/history')
+    def shiny_workshop_history_list(map_id: str | None = None):
+        from src.map.shiny_history import list_shiny_history
+        return _ok({'records': list_shiny_history(api.root, map_id=map_id or None)})
+
+    @app.get('/api/shiny-workshop/history/image/{filename}')
+    def shiny_workshop_history_image(filename: str):
+        from src.map.shiny_history import get_shiny_image_path
+        path = get_shiny_image_path(api.root, filename)
+        if path is None:
+            return JSONResponse({'ok': False, 'error': '截图不存在'}, 404)
+        return FileResponse(path, media_type='image/jpeg')
+
+    @app.delete('/api/shiny-workshop/history/{record_id}')
+    def shiny_workshop_history_delete(record_id: str, map_id: str | None = None):
+        from src.map.shiny_history import delete_shiny_record, list_shiny_history
+        deleted = delete_shiny_record(api.root, record_id)
+        return _ok({'deleted': deleted, 'records': list_shiny_history(api.root, map_id=map_id or None)})
+
+    @app.delete('/api/shiny-workshop/history')
+    def shiny_workshop_history_clear(map_id: str | None = None):
+        from src.map.shiny_history import clear_shiny_history, list_shiny_history
+        count = clear_shiny_history(api.root, map_id=map_id or None)
+        return _ok({'deleted_count': count, 'records': list_shiny_history(api.root, map_id=map_id or None)})
 
     # ── 实时推送 ────────────────────────────────────────────
 

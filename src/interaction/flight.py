@@ -206,7 +206,7 @@ class FlightController:
     def __init__(self, task, *, forward_key=DEFAULT_FORWARD_KEY,
                  ascend_key=DEFAULT_ASCEND_KEY, descend_key=DEFAULT_DESCEND_KEY,
                  takeoff_key=DEFAULT_TAKEOFF_KEY, takeoff_mode=TAKEOFF_DOUBLE_PRESS,
-                 takeoff_hold_seconds=1.0, sprint_key=DEFAULT_SPRINT_KEY,
+                 takeoff_hold_seconds=1.2, sprint_key=DEFAULT_SPRINT_KEY,
                  sprint_cooldown=8.0, dismount_key=DEFAULT_DISMOUNT_KEY):
         self.task = task
         self.dismount_key = dismount_key
@@ -855,7 +855,8 @@ class FlightController:
 
     def reset_cancel(self):
         """原地自恢复或平滑升降优雅降级前清除内部取消与按键占锁（仅在任务仍启用且未暂停/退出时允许）。"""
-        if (not getattr(self.task, "enabled", True)
+        if (getattr(self.task, '_egg_thief_check', None) is not None
+                or not getattr(self.task, "enabled", True)
                 or getattr(self.task.executor, "paused", False)
                 or getattr(self.task.executor, "exit_event", None).is_set()):
             return False
@@ -1726,6 +1727,106 @@ class FlightController:
             raise ValueError("斜向脉冲时长无效")
         return self._owned_pulse(tuple(keys.lower()), duration, max_wall_seconds=max_wall_seconds,
                                  cruise_test=True, screen_guard=screen_guard, cap=2.0)
+
+    def hop_pulse(self, keys, duration, *, max_wall_seconds=1.0, screen_guard=None):
+        """Directional jump onto raised nest rims: press direction first, tap Space briefly, keep holding direction."""
+        k = str(keys or '').upper()
+        if k not in ('W', 'A', 'S', 'D', 'WA', 'WD', 'SA', 'SD'):
+            raise ValueError('hop_pulse invalid direction key')
+        if not math.isfinite(duration) or not 0 < duration <= 1.0:
+            raise ValueError('hop_pulse invalid duration')
+        eff_dur = max(0.11, min(float(duration), 0.75))
+        eff_wall = max(float(max_wall_seconds), eff_dur + 0.35)
+        dir_keys = tuple(k.lower())
+        jump_key = self.ascend_key
+        requested_at = time.monotonic()
+        with self._lock:
+            self._expire_forward_locked()
+            if (self._hold_running or self._forward_current is not None or self._pulse_running
+                    or self._vertical_current is not None):
+                return None
+            self._pulse_running = True
+        try:
+            return self._run_hop_pulse(
+                dir_keys, jump_key, eff_dur,
+                max_wall_seconds=min(eff_wall, 1.5),
+                screen_guard=screen_guard,
+                requested_at=requested_at,
+            )
+        finally:
+            with self._lock:
+                self._pulse_running = False
+
+    def _run_hop_pulse(self, dir_keys, jump_key, duration, *, max_wall_seconds, screen_guard, requested_at):
+        self.release_all()
+        with self._lock:
+            if self._held_keys:
+                raise RuntimeError("previous key release unconfirmed")
+        all_keys = dir_keys + (jump_key,)
+        with self._lock:
+            self.last_pulse = None
+            self._interrupt_reason = None
+            self._pulse_early_release = 0.
+            for key in all_keys:
+                self._pressed_at.pop(key, None)
+                self._released_at.pop(key, None)
+        pulse_record = dict(
+            admission_deadline=requested_at + max_wall_seconds,
+            first_key=dir_keys[0],
+            pressed_at=None,
+            duration=duration,
+            max_wall_seconds=max_wall_seconds,
+        )
+        lead_s = 0.03
+        jump_tap_s = 0.05
+        try:
+            guard_ok = self._check_screen_guard(screen_guard)
+            if not guard_ok or not all(self._down(key, pulse_record=pulse_record) for key in dir_keys):
+                self._interrupt_reason = self._interrupt_reason or (
+                    "input gate denied" if self._cancel.is_set() else "screen guard denied")
+            else:
+                time.sleep(lead_s)
+                if self._allowed() and not self._cancel.is_set():
+                    if self._down(jump_key):
+                        time.sleep(jump_tap_s)
+                        self._up(jump_key)
+                remain = max(0.0, duration - lead_s - jump_tap_s)
+                end_at = time.monotonic() + remain
+                while time.monotonic() < end_at:
+                    if not self._allowed() or self._cancel.is_set():
+                        self._interrupt_reason = self._interrupt_reason or "input gate denied during hop"
+                        break
+                    time.sleep(min(0.015, max(0.0, end_at - time.monotonic())))
+        except Exception as exc:
+            self._interrupt_reason = f"hop pulse error: {type(exc).__name__}: {exc}"
+            raise
+        finally:
+            try:
+                self.release_all()
+            finally:
+                with self._lock:
+                    starts = [self._pressed_at[k] for k in all_keys if k in self._pressed_at]
+                    releases = [self._released_at[k] for k in all_keys if k in self._pressed_at and k in self._released_at]
+                start = min(starts) if starts else None
+                released = max(releases) if releases and len(releases) == len(starts) else None
+                held = (released if released is not None else time.monotonic()) - start if start is not None else 0.0
+                reason = self._interrupt_reason
+                if start is not None and released is None:
+                    reason = "release unconfirmed"
+                elif held > max_wall_seconds:
+                    reason = "pulse exceeded max_wall_seconds"
+                receipt = CardinalPulse(
+                    held_seconds=held,
+                    released_at=released,
+                    requested_seconds=duration,
+                    pressed_at=start,
+                    interruption_reason=reason,
+                    timing_quality="within_tolerance" if reason is None else "interrupted",
+                    release_confirmed=(start is None or released is not None),
+                )
+                with self._lock:
+                    self.last_pulse = receipt
+        return receipt
 
     def _owned_pulse(self, keys, duration, *, max_wall_seconds, cruise_test, screen_guard, cap):
         requested_at = time.monotonic()

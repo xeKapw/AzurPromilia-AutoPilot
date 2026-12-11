@@ -1,9 +1,10 @@
 import { hasDialog } from '@/lib/dialogs'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ScrollText, Square, X } from 'lucide-react'
+import { Download, ScrollText, Square, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Tip } from '@/components/ui/tooltip'
+import { api } from '@/lib/api'
 import { useEngineCommand, useHealth, useLogs, useOpenOutput } from '@/lib/queries'
 import { displayRuntimeInfo, isTaskActive, runtimePresentation } from '@/lib/patrol-state'
 import { formatElapsed } from '@/lib/utils'
@@ -15,6 +16,7 @@ export function RuntimeTools() {
   const [open, setOpen] = useState(false)
   const [onlyErrors, setOnlyErrors] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [exportingDiag, setExportingDiag] = useState(false)
   const [message, setMessage] = useState('')
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const navLeft = (triggerRef.current ? getComputedStyle(triggerRef.current).getPropertyValue('--nav-w').trim() : '') || '220px'
@@ -44,6 +46,31 @@ export function RuntimeTools() {
       setMessage('复制失败，请手动选中下方文本复制。')
     }
   }, [diag?.summary_text, errLines, logs.data?.text])
+  const exportDiag = useCallback(async () => {
+    if (exportingDiag) return
+    setExportingDiag(true)
+    setMessage('')
+    try {
+      const res = await api.exportDiagnostics({ run_id: null, open_folder: true })
+      const sizeMb = (res.size_bytes / (1024 * 1024)).toFixed(2)
+      if (!res.opened_folder) {
+        const blob = await api.downloadExportBlob(res.filename)
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = res.filename
+        a.click()
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      }
+      setMessage(
+        `已导出运行日志包 ${res.filename}（${sizeMb} MiB，共 ${res.file_count} 个文件${res.truncated ? '，超出体积上限部分已跳过' : ''}）${res.opened_folder ? '，已在文件夹中选中。' : '。'}`,
+      )
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : '导出运行日志包失败。')
+    } finally {
+      setExportingDiag(false)
+    }
+  }, [exportingDiag])
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
       if (event.defaultPrevented || hasDialog()) return
@@ -203,6 +230,17 @@ export function RuntimeTools() {
                     onClick={() => void copySummary()}
                   >
                     {copied ? '已复制摘要' : '一键复制诊断'}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-6 gap-1 px-2 text-[11px]"
+                    disabled={exportingDiag}
+                    title="导出包含环境信息、程序日志与最近 1 轮记录的运行日志包（APAP-logs）"
+                    onClick={() => void exportDiag()}
+                  >
+                    <Download className="size-3" />
+                    {exportingDiag ? '正在打包…' : '导出运行日志'}
                   </Button>
                   <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px]" disabled={logs.isFetching} onClick={() => void logs.refetch()}>
                     刷新

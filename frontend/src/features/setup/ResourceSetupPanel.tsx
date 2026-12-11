@@ -69,7 +69,7 @@ export function ResourceSetupPanel() {
           <p className="text-xs text-muted-foreground">
             首次使用只需下载至少一张地图底图，完成后重启软件生效；模板、图标与 OCR 已随包提供。
           </p>
-          {data.checks.some((item) => item.key !== 'maps' && !item.available) && (
+          {data.checks.some((item) => item.key !== 'maps' && item.key !== 'nav_mesh' && item.key !== 'egg_thief_routes' && !item.available) && (
             <p role="alert" className="text-xs text-warning">随包文件缺失，请重新解压完整安装包。</p>
           )}
           {data.busy && <p className="text-xs text-warning">请先停止巡航，再安装资源。</p>}

@@ -520,35 +520,78 @@ class DiscoveryJournal:
                 if fbuf is None:
                     fbuf = self._world_buoy_fallback_buf = []
                 fbuf[:] = [b for b in fbuf if now_ts - b['last_t'] <= 3.5]
-                for idx_rd, rd in enumerate(result.readings):
+                # 同帧多浮标互斥分配（双通道 special/egg 通用）：
+                # 1) 同帧每个浮标最多只能匹配一条未占用的同类记录，绝不允许同一帧两个浮标重复写入同一条目标；
+                # 2) 多读数对多候选时按距离物理一致性做 1 对 1 贪心最优匹配，剩余浮标进入独立兜底建档。
+                claimed_row_keys: set[tuple[str, int]] = set()
+                claimed_fbuf_ids: set[int] = set()
+                valid_readings = [
+                    (idx_rd, rd) for idx_rd, rd in enumerate(result.readings)
+                    if rd.category in ('special', 'egg') and 1 <= int(rd.distance_m) <= 200
+                ]
+                cat_counts = {}
+                for _i_rd, _rd in valid_readings:
+                    cat_counts[_rd.category] = cat_counts.get(_rd.category, 0) + 1
+
+                def _buoy_row_compatible(rr, dm_val):
+                    if abs(float(rr.get('capture_timestamp') or rr.get('last_seen') or 0.0) - now_ts) > 4.0:
+                        return False
+                    bt = rr.get('bearing_track') or ()
+                    last_bt = bt[-1] if bt and isinstance(bt[-1], dict) else {}
+                    edge = bool(rr.get('edge_clamped') or last_bt.get('edge_clamped'))
+                    app_m = last_bt.get('apparent_m')
+                    if (not edge and isinstance(app_m, (int, float))
+                            and float(app_m) < 42.0 and dm_val > float(app_m) + 38.0):
+                        return False
+                    return True
+
+                # 按类别预执行 1 对 1 贪心最优匹配
+                matched_row_by_idx: dict[int, dict] = {}
+                for cat_k in ('special', 'egg'):
+                    cat_items = [(i_rd, rd_obj) for i_rd, rd_obj in valid_readings if rd_obj.category == cat_k]
+                    if not cat_items:
+                        continue
+                    t_rows = list(self.eggs if cat_k == 'egg' else getattr(self.sightings, 'records', ()))
+                    pairs = []
+                    for i_rd, rd_obj in cat_items:
+                        dm_v = int(rd_obj.distance_m)
+                        for rr in reversed(t_rows):
+                            if not _buoy_row_compatible(rr, dm_v):
+                                continue
+                            bt = rr.get('bearing_track') or ()
+                            last_bt = bt[-1] if bt and isinstance(bt[-1], dict) else {}
+                            app_m = last_bt.get('apparent_m')
+                            edge_match = 1 if (bool(rr.get('edge_clamped')) if dm_v >= 48 else (not bool(rr.get('edge_clamped')))) else 0
+                            dist_gap = abs(float(dm_v) - float(app_m)) if isinstance(app_m, (int, float)) else 25.0
+                            score = (edge_match, -round(dist_gap, 1), int(rr.get('observations') or 1))
+                            pairs.append((score, i_rd, rr))
+                    pairs.sort(key=lambda item: item[0], reverse=True)
+                    used_rd_idx: set[int] = set()
+                    for _sc, i_rd, rr in pairs:
+                        if i_rd in used_rd_idx or (cat_k, id(rr)) in claimed_row_keys:
+                            continue
+                        used_rd_idx.add(i_rd)
+                        claimed_row_keys.add((cat_k, id(rr)))
+                        matched_row_by_idx[i_rd] = rr
+
+                for idx_rd, rd in valid_readings:
                     cat = rd.category
                     dm = int(rd.distance_m)
-                    if cat not in ('special', 'egg') or not (1 <= dm <= 200):
-                        continue
+                    same_cat_cnt = int(cat_counts.get(cat, 1))
+                    rd_center = [round(float(rd.icon_center[0]), 1), round(float(rd.icon_center[1]), 1)]
                     rd_crop_fname = reading_dicts[idx_rd].get('crop') if idx_rd < len(reading_dicts) else None
                     rd_crop_bgr = getattr(rd, 'crop_bgr', None)
                     target_rows = self.eggs if cat == 'egg' else getattr(self.sightings, 'records', ())
-                    # P3: 优先匹配时间相近且距离物理一致的跟踪记录，避免把远处(如109m)真目标的3D浮标误贴到近处(10m)瞬时假点上
-                    def _buoy_row_compatible(rr):
-                        if abs(float(rr.get('capture_timestamp') or rr.get('last_seen') or 0.0) - now_ts) > 4.0:
-                            return False
-                        bt = rr.get('bearing_track') or ()
-                        last_bt = bt[-1] if bt and isinstance(bt[-1], dict) else {}
-                        edge = bool(rr.get('edge_clamped') or last_bt.get('edge_clamped'))
-                        app_m = last_bt.get('apparent_m')
-                        if (not edge and isinstance(app_m, (int, float))
-                                and float(app_m) < 42.0 and dm > float(app_m) + 38.0):
-                            return False
-                        return True
-
-                    compat_rows = [rr for rr in reversed(target_rows) if _buoy_row_compatible(rr)]
-                    recent_row = (max(compat_rows, key=lambda rr: (
-                        bool(rr.get('edge_clamped')) if dm >= 48 else (not bool(rr.get('edge_clamped'))),
-                        int(rr.get('observations') or 1),
-                    )) if compat_rows else None)
+                    recent_row = matched_row_by_idx.get(idx_rd)
                     if recent_row is not None:
                         recent_row['ocr_distance_m'] = dm
                         recent_row['world_buoy_confirmed'] = True
+                        recent_row['buoy_icon_center'] = rd_center
+                        if same_cat_cnt >= 2:
+                            co_ids = recent_row.setdefault('co_frame_buoy_ids', [])
+                            if isinstance(co_ids, list) and result.frame_id not in co_ids:
+                                co_ids.append(result.frame_id)
+                                del co_ids[:-16]
                         if rd_crop_fname and cat == 'special':
                             recent_row.setdefault('images', {})['world_buoy'] = rd_crop_fname
                         if cat == 'special' and dm <= 120 and (
@@ -615,6 +658,7 @@ class DiscoveryJournal:
                                         ground_z_fn=gfn2,
                                         current_pose=(float(pxy[0]), float(pxy[1])),
                                         current_bearing_deg=brg_north,
+                                        allow_region_merge=(cat != 'egg'),
                                     )
                                     j_status = joint.get('status') if isinstance(joint, dict) else None
                                     if j_status in ('associated', 'region_merged') and joint.get('catalog_position'):
@@ -650,34 +694,60 @@ class DiscoveryJournal:
                         if cat == 'egg':
                             self._egg_dirty = True
                         continue
-                    # 小地图完全漏检：首现 <= 110m 直接触发，或 3.5s 内连续 2 帧 <= 200m 触发
-                    hit = next((b for b in fbuf if b['cat'] == cat and abs(b['dist'] - dm) <= 45), None)
+                    # 小地图完全漏检（或同帧第二个及以上浮标）：首现 <= 110m 直接触发，或 3.5s 内连续 2 帧 <= 200m 触发
+                    # 同帧内已占用的 fbuf 槽位不得复用；屏幕位置相距 > 140px 也视为独立目标避免 80m/46m 互相吞并
+                    def _fbuf_match(b):
+                        if id(b) in claimed_fbuf_ids or b['cat'] != cat or abs(b['dist'] - dm) > 45:
+                            return False
+                        bc = b.get('center')
+                        if bc is not None and math.hypot(bc[0] - rd_center[0], bc[1] - rd_center[1]) > 140.0:
+                            return False
+                        return True
+
+                    hit = next((b for b in fbuf if _fbuf_match(b)), None)
                     if hit is None:
-                        hit = dict(cat=cat, dist=dm, first_t=now_ts, last_t=now_ts, count=1, emitted=False)
+                        hit = dict(cat=cat, dist=dm, center=rd_center, first_t=now_ts, last_t=now_ts, count=1, emitted=False)
                         fbuf.append(hit)
                     else:
                         hit['dist'] = dm
+                        hit['center'] = rd_center
                         hit['last_t'] = now_ts
                         hit['count'] += 1
+                    claimed_fbuf_ids.add(id(hit))
                     if hit['emitted'] or not (dm <= 110 or hit['count'] >= 2):
                         continue
                     hit['emitted'] = True
                     if pxy is None or len(pxy) != 2:
                         continue
                     px, py = float(pxy[0]), float(pxy[1])
-                    # 防重复建档（同类别 10s 内或 80m 内已有兜底记录则仅更新观测次数）
-                    dup = next(
-                        (rr for rr in reversed(target_rows)
-                         if rr.get('source') == 'world_marker_fallback'
-                         and (abs(float(rr.get('last_seen') or 0.0) - now_ts) <= 10.0
-                              or (isinstance(rr.get('player_pose'), (list, tuple)) and len(rr['player_pose']) == 2
-                                  and math.hypot(rr['player_pose'][0] - px, rr['player_pose'][1] - py) <= 80.0 * self.units))),
-                        None,
-                    )
+                    # 防重复建档（排除本帧已占用记录及同帧冲突记录，确保同帧双浮标各自独立建档）
+                    def _is_fallback_dup(rr):
+                        if (cat, id(rr)) in claimed_row_keys:
+                            return False
+                        if rr.get('source') != 'world_marker_fallback':
+                            return False
+                        if rr.get('frame_id') == result.frame_id:
+                            return False
+                        if result.frame_id in (rr.get('co_frame_buoy_ids') or ()):
+                            return False
+                        return (
+                            abs(float(rr.get('last_seen') or 0.0) - now_ts) <= 10.0
+                            or (isinstance(rr.get('player_pose'), (list, tuple)) and len(rr['player_pose']) == 2
+                                and math.hypot(rr['player_pose'][0] - px, rr['player_pose'][1] - py) <= 80.0 * self.units)
+                        )
+
+                    dup = next((rr for rr in reversed(target_rows) if _is_fallback_dup(rr)), None)
                     if dup is not None:
+                        claimed_row_keys.add((cat, id(dup)))
                         dup['last_seen'] = now_ts
                         dup['observations'] = int(dup.get('observations') or 1) + 1
                         dup['ocr_distance_m'] = dm
+                        dup['buoy_icon_center'] = rd_center
+                        if same_cat_cnt >= 2:
+                            co_ids = dup.setdefault('co_frame_buoy_ids', [])
+                            if isinstance(co_ids, list) and result.frame_id not in co_ids:
+                                co_ids.append(result.frame_id)
+                                del co_ids[:-16]
                         if cat == 'egg':
                             self._egg_dirty = True
                         continue
@@ -698,14 +768,19 @@ class DiscoveryJournal:
                             suspected=True,
                             suspected_reason='world_buoy_only',
                             ocr_distance_m=dm,
+                            screen_xy=rd_center,
+                            buoy_icon_center=rd_center,
                             player_pose=[round(px, 1), round(py, 1)],
                             estimated_position=[round(px, 1), round(py, 1)],
                             world_3d_range_probe=probe_snapshot,
                         )
+                        if same_cat_cnt >= 2:
+                            rec['co_frame_buoy_ids'] = [result.frame_id]
                         if rd_crop_fname:
                             rec['images'] = {'minimap': rd_crop_fname, 'world_buoy': rd_crop_fname}
                             rec['image'] = f"special_icons/{rd_crop_fname}"
                         self.sightings.records.append(rec)
+                        claimed_row_keys.add((cat, id(rec)))
                         self._log(f"3D 浮标兜底发现疑似特殊奇波（距约 {dm}m，玩家位置 x {px:.1f} · y {py:.1f}）", notify=True)
                     elif cat == 'egg':
                         eid = f"world_egg_{len(self.eggs) + 1:04d}"
@@ -724,15 +799,20 @@ class DiscoveryJournal:
                             suspected=True,
                             suspected_reason='world_buoy_only',
                             ocr_distance_m=dm,
+                            screen_xy=rd_center,
+                            buoy_icon_center=rd_center,
                             player_pose=[round(px, 1), round(py, 1)],
                             estimated_position=[round(px, 1), round(py, 1)],
                             world_3d_range_probe=probe_snapshot,
                         )
+                        if same_cat_cnt >= 2:
+                            rec['co_frame_buoy_ids'] = [result.frame_id]
                         if rd_crop_bgr is not None and getattr(rd_crop_bgr, 'size', 0) > 0:
                             rel_egg_img = f"egg_evidence/{eid}.jpg"
                             rec['image'] = rel_egg_img
                             self._egg_pending_evidence.append((rel_egg_img, rd_crop_bgr.copy()))
                         self.eggs.append(rec)
+                        claimed_row_keys.add((cat, id(rec)))
                         self._egg_dirty = True
                         self._log(f"3D 浮标兜底发现疑似奇波蛋（距约 {dm}m，玩家位置 x {px:.1f} · y {py:.1f}）", notify=True)
             self._publish_live_snapshot()
@@ -867,6 +947,7 @@ class DiscoveryJournal:
                         units_per_meter=self.units,
                         current_pose=pxy_b,
                         current_bearing_deg=brg_b,
+                        allow_region_merge=(label != 'egg'),
                     )
                     jb_status = joint_b.get('status') if isinstance(joint_b, dict) else None
                     if jb_status in ('associated', 'region_merged') and joint_b.get('catalog_position'):

@@ -67,10 +67,6 @@ export function RouteList({ locked, following = false, purpose = 'patrol', topSl
   const item = useConfigItem(ROUTE_KEY)
   const quickScanItem = useConfigItem('快速扫描刷新')
   const quickScanOn = quickScanItem?.value === true
-  const farmLoopItem = useConfigItem('刷怪多线循环')
-  const farmCooldownItem = useConfigItem('刷怪刷新冷却(分钟)')
-  const farmLoopOn = farmLoopItem?.value === true
-  const farmCooldownMin = Number(farmCooldownItem?.value ?? 10) || 10
   const schema = useConfigSchema()
   const set = useConfigSet()
   const { mapId, setHoverRoute } = useUi()
@@ -652,7 +648,7 @@ export function RouteList({ locked, following = false, purpose = 'patrol', topSl
           if (!visibleOptions.length) {
             return (
               <p className="rounded-xl border border-dashed border-border/60 bg-muted/20 px-3 py-4 text-center text-xs text-muted-foreground">
-                {purpose === 'farm' ? '暂无刷怪/刷闪线路' : '暂无符合筛选条件的线路'}
+                {purpose === 'farm' ? '暂无刷闪线路' : '暂无符合筛选条件的线路'}
               </p>
             )
           }
@@ -667,7 +663,7 @@ export function RouteList({ locked, following = false, purpose = 'patrol', topSl
         if (!groups.length) {
           return (
             <p className="rounded-xl border border-dashed border-border/60 bg-muted/20 px-3 py-4 text-center text-xs text-muted-foreground">
-              {purpose === 'farm' ? '暂无刷怪/刷闪线路' : '暂无符合筛选条件的线路'}
+              {purpose === 'farm' ? '暂无刷闪线路' : '暂无符合筛选条件的线路'}
             </p>
           )
         }
@@ -835,41 +831,6 @@ export function RouteList({ locked, following = false, purpose = 'patrol', topSl
                   </div>
                 )
               })}
-            </div>
-          )}
-        </div>
-      )}
-      {purpose === 'farm' && (
-        <div className="mt-2.5 space-y-2 rounded-xl border border-amber-500/25 bg-amber-500/[0.05] px-3 py-2 text-xs">
-          <label className="flex cursor-pointer items-center justify-between gap-2">
-            <span>
-              <span className="block font-medium text-foreground">跨线循环刷怪（TP1 → TP2 → …）</span>
-              <span className="text-[11px] text-muted-foreground">跑完本轮勾选线路后按刷新周期自动重开（遇闪确认仍停机）</span>
-            </span>
-            <Checkbox
-              aria-label="跨线循环刷怪"
-              checked={farmLoopOn}
-              disabled={locked || !farmLoopItem}
-              onCheckedChange={(checked) => set.mutate({ key: '刷怪多线循环', value: checked === true })}
-            />
-          </label>
-          {farmLoopOn && (
-            <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-1.5 text-[11px]">
-              <span className="text-muted-foreground">每轮奇波刷新冷却（分钟）</span>
-              <Input
-                type="number"
-                aria-label="每轮刷新冷却分钟"
-                min={0}
-                max={120}
-                step={1}
-                disabled={locked || !farmCooldownItem}
-                className="h-6.5 w-16 px-1.5 text-center font-mono text-xs"
-                value={farmCooldownMin}
-                onChange={(e) => {
-                  const v = Math.max(0, Math.min(120, Number(e.target.value) || 0))
-                  set.mutate({ key: '刷怪刷新冷却(分钟)', value: v })
-                }}
-              />
             </div>
           )}
         </div>

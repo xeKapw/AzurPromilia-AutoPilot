@@ -184,10 +184,15 @@ export const useEngine = create<EngineState>((set, get) => {
         resetDisplay()
         trackDisplay = null
       }
+      const clearStaleBootError =
+        !snapshot.boot_error &&
+        Boolean(previous.bootError) &&
+        (snapshot.phase === '待机' || snapshot.running)
       set({
         snapshot, trackDisplay, runGeneration,
         receivedAt: performance.now(),
         lastRun: active(snapshot) ? withoutTrackFix(snapshot) : previous.lastRun,
+        ...(clearStaleBootError ? { bootError: '' } : {}),
       })
     },
     setBoot: (bootStage, bootError) => set({ bootStage, bootError }),

@@ -7,7 +7,7 @@ import { api } from '@/lib/api'
 import { useConfigItem, useEggs, useGeometry, useMaps, useOfficialPoints, useReports, useRoutes, useSightings, useViewer } from '@/lib/queries'
 import { useRouteDraft } from '@/stores/routeDraft'
 import { useUi } from '@/stores/ui'
-import type { ColliderBoxes, Discovery, ElevationField, Route, TrajectoryPoint } from '@/lib/types'
+import type { ColliderBoxes, Discovery, ElevationField, NavGraphData, Route, TrajectoryPoint } from '@/lib/types'
 import { bearingNorthCwToWorldDeg, getBearingTrackPose, resolveDiscoveryDisplay } from '@/lib/discovery-utils'
 import { cycleStart, isFresh } from '@/features/map/data'
 import {
@@ -220,7 +220,12 @@ function Terrain3DView({
   markers,
   diagnostics,
   colliderBoxes,
+  navGraph,
   showColliderStructs,
+  showSmallObs,
+  showOfficialRoads,
+  show2DRoads,
+  showAirWalls,
   showColliderTrees,
   scanRadiusM,
   showCorridor,
@@ -248,7 +253,12 @@ function Terrain3DView({
   markers: Point3DMarker[]
   diagnostics: ReplayDiagnostics
   colliderBoxes?: ColliderBoxes | null
+  navGraph?: NavGraphData | null
   showColliderStructs: boolean
+  showSmallObs: boolean
+  showOfficialRoads: boolean
+  show2DRoads: boolean
+  showAirWalls: boolean
   showColliderTrees: boolean
   scanRadiusM: number
   showCorridor: boolean
@@ -282,6 +292,9 @@ function Terrain3DView({
       scale: colliderBoxes.scale || 1,
       ox: colliderBoxes.ox || 0,
       oz: colliderBoxes.oz || 0,
+      groundNavPreview: Boolean(colliderBoxes.ground_nav_preview),
+      smallObsMeshId: colliderBoxes.small_obs_mesh_id ?? -1,
+      roadMeshId: colliderBoxes.road_mesh_id ?? -1,
       verts: decodeFloat32B64(colliderBoxes.verts_b64),
       tris: decodeUint32B64(colliderBoxes.tris_b64),
       vStarts: colliderBoxes.mesh_vert_starts || [],
@@ -291,16 +304,25 @@ function Terrain3DView({
     }
   }, [colliderBoxes])
 
+  const decodedNavGraph = useMemo(() => {
+    if (!navGraph) return null
+    return {
+      roadLines: navGraph.road_lines || [],
+      gateLines: navGraph.gate_lines || [],
+      microObs: navGraph.micro_obs_b64 ? decodeFloat32B64(navGraph.micro_obs_b64) : new Float32Array(0),
+    }
+  }, [navGraph])
+
   const stateRef = useRef({
-    samples, actualTrack, markers, diagnostics, decodedColliders,
-    showColliderStructs, showColliderTrees, scanRadiusM,
+    samples, actualTrack, markers, diagnostics, decodedColliders, decodedNavGraph,
+    showColliderStructs, showSmallObs, showOfficialRoads, show2DRoads, showAirWalls, showColliderTrees, scanRadiusM,
     showCorridor, showGroundSlice, showActualTrack, showActualCoverage,
     showReplayDiag, replayOpen, replayProgress,
     exaggeration, tintBlend,
   })
   stateRef.current = {
-    samples, actualTrack, markers, diagnostics, decodedColliders,
-    showColliderStructs, showColliderTrees, scanRadiusM,
+    samples, actualTrack, markers, diagnostics, decodedColliders, decodedNavGraph,
+    showColliderStructs, showSmallObs, showOfficialRoads, show2DRoads, showAirWalls, showColliderTrees, scanRadiusM,
     showCorridor, showGroundSlice, showActualTrack, showActualCoverage,
     showReplayDiag, replayOpen, replayProgress,
     exaggeration, tintBlend,
@@ -429,6 +451,18 @@ function Terrain3DView({
          vec3 n = normalize(vNorm);
          vec3 light = normalize(vec3(0.45, 0.85, 0.35));
          float diff = 0.44 + 0.56 * max(dot(n, light), 0.0);
+         if (vKind > 2.5) {
+           // 基础道路网：高亮暖金色带，贴地清晰可辨
+           vec3 roadCol = vec3(0.96, 0.78, 0.24) * (0.72 + 0.28 * diff);
+           gl_FragColor = vec4(roadCol, 1.0);
+           return;
+         }
+         if (vKind > 1.5) {
+           // 路边石块/地面低矮障碍：醒目橙红色，避免与草地混在一起
+           vec3 rockCol = mix(vec3(0.76, 0.26, 0.16), vec3(0.95, 0.44, 0.26), smoothstep(0.0, 0.85, n.y));
+           gl_FragColor = vec4(rockCol * diff, 1.0);
+           return;
+         }
          if (vKind > 0.5) {
            vec3 treeBase = mix(vec3(0.14, 0.45, 0.22), vec3(0.24, 0.64, 0.30), smoothstep(-0.2, 0.9, n.y));
            gl_FragColor = vec4(treeBase * diff, 1.0);
@@ -548,7 +582,9 @@ function Terrain3DView({
         indices.push(i0, i2, i1, i1, i2, i3)
       }
     }
-    const indexArr = new Uint16Array(indices)
+    const useUint32Idx = (rows * cols > 65535) && Boolean(gl.getExtension('OES_element_index_uint'))
+    const indexArr = useUint32Idx ? new Uint32Array(indices) : new Uint16Array(indices)
+    const indexGlType = useUint32Idx ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT
 
     const posBuf = gl.createBuffer()!
     const normBuf = gl.createBuffer()!
@@ -585,6 +621,14 @@ function Terrain3DView({
     const colNormBuf = gl.createBuffer()!
     const colUvBuf = gl.createBuffer()!
     const colKindBuf = gl.createBuffer()!
+    const navRoadRibPosBuf = gl.createBuffer()!
+    const navRoadRibColBuf = gl.createBuffer()!
+    const navRoadLinePosBuf = gl.createBuffer()!
+    const navRoadLineColBuf = gl.createBuffer()!
+    const navGateRibPosBuf = gl.createBuffer()!
+    const navGateRibColBuf = gl.createBuffer()!
+    const navGateLinePosBuf = gl.createBuffer()!
+    const navGateLineColBuf = gl.createBuffer()!
 
     gl.bindBuffer(gl.ARRAY_BUFFER, uvBuf)
     gl.bufferData(gl.ARRAY_BUFFER, uvArr, gl.STATIC_DRAW)
@@ -625,6 +669,27 @@ function Terrain3DView({
     let diagPtVertCount = 0
     let colVertCount = 0
     let builtColKey = ''
+    let navRoadRibVertCount = 0
+    let navRoadLineVertCount = 0
+    let navGateRibVertCount = 0
+    let navGateLineVertCount = 0
+    let builtNavKey = ''
+
+    const sampleMeshGround = (mx: number, my: number): number => {
+      const u = Math.max(0, Math.min(1, (mx - xMin) / Math.max(1e-6, xMax - xMin)))
+      const v = Math.max(0, Math.min(1, (yMax - my) / Math.max(1e-6, yMax - yMin)))
+      const fx = u * (cols - 1)
+      const fy = v * (rows - 1)
+      const c0 = Math.min(cols - 2, Math.floor(fx))
+      const r0 = Math.min(rows - 2, Math.floor(fy))
+      const tx = fx - c0
+      const ty = fy - r0
+      const v00 = mesh.grid[r0][c0]
+      const v10 = mesh.grid[r0][c0 + 1]
+      const v01 = mesh.grid[r0 + 1][c0]
+      const v11 = mesh.grid[r0 + 1][c0 + 1]
+      return (v00 * (1 - tx) + v10 * tx) * (1 - ty) + (v01 * (1 - tx) + v11 * tx) * ty
+    }
 
     const rebuildColliders = (
       exag: number,
@@ -632,6 +697,9 @@ function Terrain3DView({
         scale: number
         ox: number
         oz: number
+        groundNavPreview: boolean
+        smallObsMeshId: number
+        roadMeshId: number
         verts: Float32Array
         tris: Uint32Array
         vStarts: number[]
@@ -639,13 +707,21 @@ function Terrain3DView({
         instances: Float32Array
         trees: Float32Array
       } | null,
+      decNav: {
+        roadLines: { k: number; pts: [number, number, number][] }[]
+        gateLines: { k: number; pts: [number, number][] }[]
+        microObs: Float32Array
+      } | null,
       showStructs: boolean,
+      showSmall: boolean,
+      showRoads: boolean,
       showTrees: boolean,
     ) => {
-      const key = `${exag.toFixed(2)}:${showStructs ? 1 : 0}:${showTrees ? 1 : 0}:${dec ? dec.instances.length : 0}:${dec ? dec.trees.length : 0}`
+      const nMicro = decNav ? decNav.microObs.length : 0
+      const key = `${exag.toFixed(3)}|${dec ? dec.instances.length : 0}|${nMicro}|${showStructs ? 1 : 0}|${showSmall ? 1 : 0}|${showRoads ? 1 : 0}|${showTrees ? 1 : 0}`
       if (key === builtColKey) return
       builtColKey = key
-      if (!dec || (!showStructs && !showTrees)) {
+      if ((!dec && !decNav) || (!showStructs && !showSmall && !showRoads && !showTrees)) {
         colVertCount = 0
         return
       }
@@ -656,7 +732,7 @@ function Terrain3DView({
       const invSpanX = 1.0 / Math.max(1e-6, xMax - xMin)
       const invSpanY = 1.0 / Math.max(1e-6, yMax - yMin)
 
-      if (showStructs && dec.instances.length >= 17) {
+      if (dec && (showStructs || showSmall || showRoads) && dec.instances.length >= 17) {
         const inst = dec.instances
         const nInst = Math.floor(inst.length / 17)
         const sc = dec.scale
@@ -673,7 +749,24 @@ function Terrain3DView({
           const mx1 = inst[base + 15], my1 = inst[base + 16]
           if (mx1 < xMin || mx0 > xMax || my1 < yMin || my0 > yMax) continue
 
-          const mId = Math.round(inst[base])
+          const rawId = Math.round(inst[base])
+          let mId = rawId
+          let attrKind = 0
+          if (dec.groundNavPreview) {
+            if (rawId === 0 && !showStructs) continue
+            if (rawId === 1 && !showSmall) continue
+            if (rawId === 2 && !showRoads) continue
+            mId = 0
+            attrKind = rawId === 1 ? 2 : rawId === 2 ? 3 : 0
+          } else if (dec.smallObsMeshId >= 0 && rawId === dec.smallObsMeshId) {
+            if (!showSmall) continue
+            attrKind = 2
+          } else if (dec.roadMeshId >= 0 && rawId === dec.roadMeshId) {
+            if (!showRoads) continue
+            attrKind = 3
+          } else if (!showStructs) {
+            continue
+          }
           const vs0 = vStarts[mId]
           const ts0 = tStarts[mId]
           const ts1 = tStarts[mId + 1]
@@ -712,12 +805,62 @@ function Terrain3DView({
             pos.push(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], p2[0], p2[1], p2[2])
             norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz)
             uv.push(p0[3], p0[4], p1[3], p1[4], p2[3], p2[4])
-            kindAttr.push(0, 0, 0)
+            kindAttr.push(attrKind, attrKind, attrKind)
           }
         }
       }
 
-      if (showTrees && dec.trees.length >= 5) {
+      if (showSmall && decNav && decNav.microObs.length >= 5) {
+        const mo = decNav.microObs
+        const nM = Math.floor(mo.length / 5)
+        const SEGS = 6
+        const dirs = Array.from({ length: SEGS }, (_, k) => {
+          const ang = (k / SEGS) * Math.PI * 2
+          return [Math.cos(ang), Math.sin(ang)] as const
+        })
+        const mkPt = (mx: number, my: number, alt: number): [number, number, number, number, number] => {
+          const p = to3D(mx, my, alt, exag)
+          return [p[0], p[1], p[2], (mx - xMin) * invSpanX, (yMax - my) * invSpanY]
+        }
+        const pushTri = (a: number[], b: number[], c: number[], kindVal: number) => {
+          const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2]
+          const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2]
+          let nx = uy * vz - uz * vy
+          let ny = uz * vx - ux * vz
+          let nz = ux * vy - uy * vx
+          const nl = Math.hypot(nx, ny, nz) || 1
+          nx /= nl; ny /= nl; nz /= nl
+          pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2])
+          norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz)
+          uv.push(a[3], a[4], b[3], b[4], c[3], c[4])
+          kindAttr.push(kindVal, kindVal, kindVal)
+        }
+        for (let i = 0; i < nM; i++) {
+          const base = i * 5
+          const mx = mo[base]
+          const my = mo[base + 1]
+          const radM = mo[base + 3]
+          const okind = Math.round(mo[base + 4])
+          if (mx < xMin || mx > xMax || my < yMin || my > yMax) continue
+          const gAlt = sampleMeshGround(mx, my)
+          const rMap = Math.max(0.8, radM) * mesh.unitsPerMeter * 0.9
+          const hM = okind <= 1 ? 2.1 : okind === 3 ? 9.5 : 1.15
+          const y0 = gAlt - 0.45
+          const y1 = gAlt + hM
+          const shaderKind = okind <= 1 ? 2 : 1
+          const topC = mkPt(mx, my, y1 + (okind <= 1 ? 0.55 : okind === 3 ? 1.8 : 0.2))
+          const botRing = dirs.map(([dx, dy]) => mkPt(mx + dx * rMap, my + dy * rMap, y0))
+          const topRing = dirs.map(([dx, dy]) => mkPt(mx + dx * rMap * 0.62, my + dy * rMap * 0.62, y1))
+          for (let s = 0; s < SEGS; s++) {
+            const sn = (s + 1) % SEGS
+            pushTri(botRing[s], botRing[sn], topRing[sn], shaderKind)
+            pushTri(botRing[s], topRing[sn], topRing[s], shaderKind)
+            pushTri(topRing[s], topRing[sn], topC, shaderKind)
+          }
+        }
+      }
+
+      if (dec && showTrees && dec.trees.length >= 5) {
         const tr = dec.trees
         const nT = Math.floor(tr.length / 5)
         const SEGS = 8
@@ -730,8 +873,12 @@ function Terrain3DView({
           return [p[0], p[1], p[2], (mx - xMin) * invSpanX, (yMax - my) * invSpanY]
         }
         for (let i = 0; i < nT; i++) {
-          const cx = tr[i * 5], a0 = tr[i * 5 + 1], cy = tr[i * 5 + 2], rMap = tr[i * 5 + 3], a1 = tr[i * 5 + 4]
+          const cx = tr[i * 5], a0Raw = tr[i * 5 + 1], cy = tr[i * 5 + 2], rMap = tr[i * 5 + 3], a1Raw = tr[i * 5 + 4]
           if (cx + rMap < xMin || cx - rMap > xMax || cy + rMap < yMin || cy - rMap > yMax) continue
+          const gAlt = sampleMeshGround(cx, cy)
+          const treeH = Math.max(3.5, Math.min(75.0, a1Raw - a0Raw))
+          const a0 = gAlt - 0.4
+          const a1 = gAlt + treeH
           const topCenter = mkPt(cx, cy, a1)
           const botRing = dirs.map(([dx, dy]) => mkPt(cx + rMap * dx, cy + rMap * dy, a0))
           const topRing = dirs.map(([dx, dy]) => mkPt(cx + rMap * dx, cy + rMap * dy, a1))
@@ -773,6 +920,165 @@ function Terrain3DView({
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(uv), gl.STATIC_DRAW)
       gl.bindBuffer(gl.ARRAY_BUFFER, colKindBuf)
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(kindAttr), gl.STATIC_DRAW)
+    }
+
+    const rebuildNavGraph = (
+      exag: number,
+      decNav: {
+        roadLines: { k: number; b?: number; pts: [number, number, number][] }[]
+        gateLines: { k: number; pts: [number, number][] }[]
+        microObs: Float32Array
+      } | null,
+      showRoads: boolean,
+      show2D: boolean,
+      showGates: boolean,
+    ) => {
+      const key = `${exag.toFixed(3)}|${decNav ? decNav.roadLines.length : 0}|${decNav ? decNav.gateLines.length : 0}|${showRoads ? 1 : 0}|${show2D ? 1 : 0}|${showGates ? 1 : 0}`
+      if (key === builtNavKey) return
+      builtNavKey = key
+      if (!decNav || (!showRoads && !show2D && !showGates)) {
+        navRoadRibVertCount = 0
+        navRoadLineVertCount = 0
+        navGateRibVertCount = 0
+        navGateLineVertCount = 0
+        return
+      }
+
+      const rRibPos: number[] = []
+      const rRibCol: number[] = []
+      const rLinePos: number[] = []
+      const rLineCol: number[] = []
+      if (showRoads || show2D) {
+        for (const rl of decNav.roadLines) {
+          const pts = rl.pts
+          if (!pts || pts.length < 2) continue
+          const isWalk = rl.k === 0
+          const is2D = rl.k === 2
+          if (is2D && !show2D) continue
+          if (!is2D && !showRoads) continue
+          const isBridge = is2D && rl.b === 1
+          const halfW = (isWalk ? 1.55 : is2D ? 1.45 : 1.05) * mesh.unitsPerMeter
+          const liftRib = isWalk ? 0.45 : is2D ? 0.52 : 0.34
+          const liftLine = isWalk ? 0.65 : is2D ? 0.76 : 0.48
+          // 2D 提取路网统一使用柔和浅天蓝（与基础暖琥珀黄明确区分）
+          const rR = isWalk ? 1.0 : is2D ? 0.46 : 0.98
+          const rG = isWalk ? 0.78 : is2D ? 0.86 : 0.88
+          const rB = isWalk ? 0.14 : is2D ? 1.00 : 0.36
+          const rA = isWalk ? 0.88 : is2D ? 0.86 : 0.68
+          const lR = isWalk ? 1.0 : is2D ? 0.82 : 1.0
+          const lG = isWalk ? 0.93 : is2D ? 0.96 : 0.96
+          const lB = isWalk ? 0.45 : is2D ? 1.00 : 0.68
+          for (let i = 0; i < pts.length - 1; i++) {
+            const ax0 = pts[i][0], ay0 = pts[i][1]
+            const bx0 = pts[i + 1][0], by0 = pts[i + 1][1]
+            if (
+              (ax0 < xMin && bx0 < xMin) || (ax0 > xMax && bx0 > xMax) ||
+              (ay0 < yMin && by0 < yMin) || (ay0 > yMax && by0 > yMax)
+            ) continue
+            const dx0 = bx0 - ax0, dy0 = by0 - ay0
+            const len0 = Math.hypot(dx0, dy0)
+            if (len0 < 1e-3) continue
+            const nx = (-dy0 / len0) * halfW
+            const ny = (dx0 / len0) * halfW
+            const za0 = pts[i].length >= 3 ? pts[i][2] : sampleMeshGround(ax0, ay0)
+            const zb0 = pts[i + 1].length >= 3 ? pts[i + 1][2] : sampleMeshGround(bx0, by0)
+            // 对长直段按约 9m (36 地图单位) 细分贴地，避免翻越山坡时直线穿入坡顶地下造成假断裂
+            const steps = is2D ? Math.max(1, Math.min(24, Math.ceil(len0 / 36))) : 1
+            for (let s = 0; s < steps; s++) {
+              const t0 = s / steps
+              const t1 = (s + 1) / steps
+              const ax = ax0 + dx0 * t0, ay = ay0 + dy0 * t0
+              const bx = ax0 + dx0 * t1, by = ay0 + dy0 * t1
+              const za = za0 + (zb0 - za0) * t0
+              const zb = za0 + (zb0 - za0) * t1
+              const gaMesh = sampleMeshGround(ax, ay)
+              const gbMesh = sampleMeshGround(bx, by)
+              // 桥面(b=1)允许按真实桥高抬升(<=60m)；地面道路在空岛下方(gaMesh-za>20m)强制回落地面高度
+              const ga = is2D
+                ? (gaMesh - za > 20.0 ? za : (isBridge && za > gaMesh + 0.8 && za - gaMesh <= 60.0 ? za : gaMesh))
+                : gaMesh
+              const gb = is2D
+                ? (gbMesh - zb > 20.0 ? zb : (isBridge && zb > gbMesh + 0.8 && zb - gbMesh <= 60.0 ? zb : gbMesh))
+                : gbMesh
+              const aL = to3D(ax + nx, ay + ny, ga + liftRib, exag)
+              const aR = to3D(ax - nx, ay - ny, ga + liftRib, exag)
+              const bL = to3D(bx + nx, by + ny, gb + liftRib, exag)
+              const bR = to3D(bx - nx, by - ny, gb + liftRib, exag)
+              rRibPos.push(
+                aL[0], aL[1], aL[2], aR[0], aR[1], aR[2], bL[0], bL[1], bL[2],
+                aR[0], aR[1], aR[2], bR[0], bR[1], bR[2], bL[0], bL[1], bL[2],
+              )
+              for (let k = 0; k < 6; k++) rRibCol.push(rR, rG, rB, rA)
+              const pA = to3D(ax, ay, ga + liftLine, exag)
+              const pB = to3D(bx, by, gb + liftLine, exag)
+              rLinePos.push(pA[0], pA[1], pA[2], pB[0], pB[1], pB[2])
+              rLineCol.push(lR, lG, lB, lR, lG, lB)
+            }
+          }
+        }
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER, navRoadRibPosBuf)
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(rRibPos), gl.STATIC_DRAW)
+      gl.bindBuffer(gl.ARRAY_BUFFER, navRoadRibColBuf)
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(rRibCol), gl.STATIC_DRAW)
+      navRoadRibVertCount = rRibPos.length / 3
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, navRoadLinePosBuf)
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(rLinePos), gl.STATIC_DRAW)
+      gl.bindBuffer(gl.ARRAY_BUFFER, navRoadLineColBuf)
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(rLineCol), gl.STATIC_DRAW)
+      navRoadLineVertCount = rLinePos.length / 3
+
+      const gRibPos: number[] = []
+      const gRibCol: number[] = []
+      const gLinePos: number[] = []
+      const gLineCol: number[] = []
+      if (showGates) {
+        for (const gln of decNav.gateLines) {
+          const pts = gln.pts
+          if (!pts || pts.length < 2) continue
+          const isAirWall = gln.k === 0
+          const cR = isAirWall ? 0.96 : 0.76
+          const cG = isAirWall ? 0.22 : 0.26
+          const cB = isAirWall ? 0.36 : 0.95
+          const wallH = isAirWall ? 16.0 : 10.0
+          for (let i = 0; i < pts.length - 1; i++) {
+            const ax = pts[i][0], ay = pts[i][1]
+            const bx = pts[i + 1][0], by = pts[i + 1][1]
+            if (
+              (ax < xMin && bx < xMin) || (ax > xMax && bx > xMax) ||
+              (ay < yMin && by < yMin) || (ay > yMax && by > yMax)
+            ) continue
+            const ga = sampleMeshGround(ax, ay)
+            const gb = sampleMeshGround(bx, by)
+            const a0 = to3D(ax, ay, ga + 0.2, exag)
+            const a1 = to3D(ax, ay, ga + wallH, exag)
+            const b0 = to3D(bx, by, gb + 0.2, exag)
+            const b1 = to3D(bx, by, gb + wallH, exag)
+            gRibPos.push(
+              a0[0], a0[1], a0[2], b0[0], b0[1], b0[2], a1[0], a1[1], a1[2],
+              b0[0], b0[1], b0[2], b1[0], b1[1], b1[2], a1[0], a1[1], a1[2],
+            )
+            gRibCol.push(
+              cR, cG, cB, 0.36, cR, cG, cB, 0.36, cR, cG, cB, 0.08,
+              cR, cG, cB, 0.36, cR, cG, cB, 0.08, cR, cG, cB, 0.08,
+            )
+            gLinePos.push(a1[0], a1[1], a1[2], b1[0], b1[1], b1[2])
+            gLineCol.push(cR, cG, cB, cR, cG, cB)
+          }
+        }
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER, navGateRibPosBuf)
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(gRibPos), gl.STATIC_DRAW)
+      gl.bindBuffer(gl.ARRAY_BUFFER, navGateRibColBuf)
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(gRibCol), gl.STATIC_DRAW)
+      navGateRibVertCount = gRibPos.length / 3
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, navGateLinePosBuf)
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(gLinePos), gl.STATIC_DRAW)
+      gl.bindBuffer(gl.ARRAY_BUFFER, navGateLineColBuf)
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(gLineCol), gl.STATIC_DRAW)
+      navGateLineVertCount = gLinePos.length / 3
     }
 
     const rebuildGeometry = (
@@ -1407,7 +1713,12 @@ function Terrain3DView({
         markers: curMarkers,
         diagnostics: curDiag,
         decodedColliders: curDecCol,
+        decodedNavGraph: curDecNav,
         showColliderStructs: curShowStructs,
+        showSmallObs: curShowSmallObs,
+        showOfficialRoads: curShowRoads,
+        show2DRoads: curShow2DRoads,
+        showAirWalls: curShowAirWalls,
         showColliderTrees: curShowTrees,
         scanRadiusM: curRadius,
         showCorridor: curCorr,
@@ -1421,7 +1732,8 @@ function Terrain3DView({
         tintBlend: tBlend,
       } = stateRef.current
       rebuildGeometry(exag, curSamples, curActual, curMarkers, curDiag, curRadius, curReplayOpen, curReplayProg)
-      rebuildColliders(exag, curDecCol, curShowStructs, curShowTrees)
+      rebuildColliders(exag, curDecCol, curDecNav, curShowStructs, curShowSmallObs, curShowRoads, curShowTrees)
+      rebuildNavGraph(exag, curDecNav, curShowRoads, curShow2DRoads, curShowAirWalls)
 
       const cam = camRef.current
       const centerY = ((mesh.altMax - mesh.altMin) * 0.35) * altScaleBase * exag
@@ -1455,7 +1767,7 @@ function Terrain3DView({
       bindAttr(terrainProg, 'aUv', uvBuf, 2)
       bindAttr(terrainProg, 'aTint', tintBuf, 3)
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf)
-      gl.drawElements(gl.TRIANGLES, indexArr.length, gl.UNSIGNED_SHORT, 0)
+      gl.drawElements(gl.TRIANGLES, indexArr.length, indexGlType, 0)
 
       // Experimental: Full static collider 3D models (2D map top-down projection + gray sides)
       if (colVertCount > 0) {
@@ -1470,6 +1782,41 @@ function Terrain3DView({
         bindAttr(colliderProg, 'aUv', colUvBuf, 2)
         bindAttr(colliderProg, 'aKind', colKindBuf, 1)
         gl.drawArrays(gl.TRIANGLES, 0, colVertCount)
+      }
+
+      // Continuous 3D official road ribbons + air-wall / poison-zone boundaries (snapped to terrain surface)
+      if (navRoadRibVertCount > 0 || navGateRibVertCount > 0) {
+        gl.enable(gl.BLEND)
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
+        gl.depthMask(false)
+        gl.useProgram(alphaProg)
+        gl.uniformMatrix4fv(gl.getUniformLocation(alphaProg, 'uMvp'), false, mvp)
+        if (navRoadRibVertCount > 0) {
+          bindAttr(alphaProg, 'aPos', navRoadRibPosBuf, 3)
+          bindAttr(alphaProg, 'aCol', navRoadRibColBuf, 4)
+          gl.drawArrays(gl.TRIANGLES, 0, navRoadRibVertCount)
+        }
+        if (navGateRibVertCount > 0) {
+          bindAttr(alphaProg, 'aPos', navGateRibPosBuf, 3)
+          bindAttr(alphaProg, 'aCol', navGateRibColBuf, 4)
+          gl.drawArrays(gl.TRIANGLES, 0, navGateRibVertCount)
+        }
+        gl.depthMask(true)
+        gl.disable(gl.BLEND)
+      }
+      if (navRoadLineVertCount > 0 || navGateLineVertCount > 0) {
+        gl.useProgram(lineProg)
+        gl.uniformMatrix4fv(gl.getUniformLocation(lineProg, 'uMvp'), false, mvp)
+        if (navRoadLineVertCount > 0) {
+          bindAttr(lineProg, 'aPos', navRoadLinePosBuf, 3)
+          bindAttr(lineProg, 'aCol', navRoadLineColBuf, 3)
+          gl.drawArrays(gl.LINES, 0, navRoadLineVertCount)
+        }
+        if (navGateLineVertCount > 0) {
+          bindAttr(lineProg, 'aPos', navGateLinePosBuf, 3)
+          bindAttr(lineProg, 'aCol', navGateLineColBuf, 3)
+          gl.drawArrays(gl.LINES, 0, navGateLineVertCount)
+        }
       }
 
       // Translucent layers with hardware STENCIL-BUFFER UNION (zero corner/self-overlap double-blending!)
@@ -2178,6 +2525,10 @@ export function Terrain3DPage() {
   const [showSpawns, setShowSpawns] = useState(true)
   const [showEggs, setShowEggs] = useState(true)
   const [showColliderStructs, setShowColliderStructs] = useState(true)
+  const [showSmallObs, setShowSmallObs] = useState(true)
+  const [showOfficialRoads, setShowOfficialRoads] = useState(false)
+  const [show2DRoads, setShow2DRoads] = useState(true)
+  const [showAirWalls, setShowAirWalls] = useState(true)
   const [showColliderTrees, setShowColliderTrees] = useState(false)
   const [resetTick, setResetTick] = useState(0)
   const [perf, setPerf] = useState({ fps: 0, ms: 0 })
@@ -2286,8 +2637,8 @@ export function Terrain3DPage() {
       yMax = Math.min(H / 2, ry1 + pad)
     }
 
-    const cols = scope === 'full' || !selectedRoute ? 240 : 200
-    const rows = Math.max(80, Math.min(240, Math.round(cols * ((yMax - yMin) / Math.max(1, xMax - xMin)))))
+    const cols = scope === 'full' || !selectedRoute ? 340 : 280
+    const rows = Math.max(100, Math.min(340, Math.round(cols * ((yMax - yMin) / Math.max(1, xMax - xMin)))))
     const grid: number[][] = []
     let altMin = Infinity
     let altMax = -Infinity
@@ -2341,10 +2692,21 @@ export function Terrain3DPage() {
     return () => { alive = false }
   }, [geo, mesh])
 
+  const isFarmRoute = Boolean(selectedRoute?.farm_profile)
+
   const routeProfile = useMemo(() => {
     if (!selectedRoute || !effectiveField) return null
     const base = buildRouteElevationProfile(selectedRoute, effectiveField)
     if (!base) return null
+    if (isFarmRoute) {
+      const groundSamples = base.samples.map((s) => ({ ...s, flightAlt: s.groundAlt + 0.5 }))
+      return {
+        ...base,
+        samples: groundSamples,
+        maxFlightAlt: groundSamples.reduce((acc, s) => Math.max(acc, s.flightAlt), effectiveField.alt_min),
+        dangerRatio: 0,
+      }
+    }
     if (altMode === 'route') return base
     const tpAlt = base.samples[0]?.groundAlt ?? effectiveField.alt_min
     const flatAlt = tpAlt + climbM
@@ -2359,13 +2721,13 @@ export function Terrain3DPage() {
       maxFlightAlt: flatAlt,
       dangerRatio: samples.length ? danger / samples.length : 0,
     }
-  }, [selectedRoute, effectiveField, altMode, climbM])
+  }, [selectedRoute, effectiveField, altMode, climbM, isFarmRoute])
 
   const dangerPct = routeProfile ? Math.round(routeProfile.dangerRatio * 100) : 0
   const samples = routeProfile?.samples ?? []
   const totalDistM = routeProfile?.totalDistM ?? 0
 
-  // 最近一次巡航的实际飞行轨迹（优先匹配当前选中路线；若该轨迹未标 route_id 或仅看全图则全部展示）
+  // 最近一次巡航的实际飞行轨迹（优先匹配当前选中路线；刷闪/地面路线直接贴地渲染，不再叠加飞行高度）
   const actualTrack: ActualTrackPoint[] = useMemo(() => {
     if (!mesh) return []
     const raw: TrajectoryPoint[] = viewerQuery.data?.trajectory ?? []
@@ -2378,6 +2740,11 @@ export function Terrain3DPage() {
       : raw
     if (filtered.length < 2) return []
 
+    const farmRouteIds = new Set(
+      routes.filter((r) => Boolean(r.farm_profile)).map((r) => r.id),
+    )
+    const isFarmTrack = isFarmRoute || filtered.some((p) => Boolean(p.route_id && farmRouteIds.has(p.route_id)))
+
     const [xMin, yMin, xMax, yMax] = mesh.bounds
     const out: ActualTrackPoint[] = []
     let prevSeg: string | number | undefined = undefined
@@ -2389,9 +2756,8 @@ export function Terrain3DPage() {
         continue
       }
       const gAlt = sampleMesh(mesh, p.x, p.y)
-      // 参考规划航线上最近采样点的巡航高度（若在 120m 水平范围内），否则用默认巡航高差
-      let fAlt = gAlt + defaultAgl
-      if (samples.length) {
+      let fAlt = isFarmTrack ? gAlt + 0.5 : gAlt + defaultAgl
+      if (!isFarmTrack && samples.length) {
         let bestD2 = Infinity
         let bestAlt = fAlt
         const step = Math.max(1, Math.floor(samples.length / 160))
@@ -2422,7 +2788,7 @@ export function Terrain3DPage() {
       })
     }
     return out
-  }, [mesh, viewerQuery.data, selectedRoute, samples, altMode, climbM])
+  }, [mesh, viewerQuery.data, selectedRoute, samples, altMode, climbM, isFarmRoute, routes])
 
   // 3D 回放动画定时器
   useEffect(() => {
@@ -2554,15 +2920,27 @@ export function Terrain3DPage() {
         // 发现落点（确认特殊奇波 / 确认蛋 / 区域合并 / 疑似）用于立起 2D 同款圆标
         if (pos && inBounds(pos[0], pos[1])) {
           const gz = sampleMesh(mesh, pos[0], pos[1])
-          const isSus = !item.region_merged && (item.discovery_state !== 'located' || Boolean(item.suspected))
+          const isSus = resolved.isSuspected
           const kind: DiagPoint['kind'] = isEgg ? 'egg' : isSus ? 'suspected' : (w3 || item.region_merged) ? 'confirmed_3d' : 'confirmed_2d'
           points.push({ x: pos[0], y: pos[1], z: gz, groundZ: gz, kind, isEgg, suspected: isSus, t })
         }
       }
     }
 
-    ingest(sightingsQuery.data?.groups ?? [], false)
-    ingest(eggsQuery.data?.groups ?? [], true)
+    const sGroups = sightingsQuery.data?.groups ?? []
+    const sSeen = new Set(sGroups.flatMap((g) => g.members?.map((m) => m.ref) ?? [g.ref]))
+    const sExtra = (sightingsQuery.data?.sightings ?? []).filter((item) => {
+      if (item.map_id !== mapId || item.dismissed || sSeen.has(item.ref)) return false
+      if (item.classification === 'egg' || item.classification === 'puzzle' || item.classification === 'background') return false
+      return item.suspected === true
+        || item.classification === 'special_kibo_suspected'
+        || item.classification === 'unknown_flashing'
+    })
+    ingest([...sGroups, ...sExtra], false)
+    const eGroups = eggsQuery.data?.groups ?? []
+    const eSeen = new Set(eGroups.flatMap((g) => g.members?.map((m) => m.ref) ?? [g.ref]))
+    const ePending = (eggsQuery.data?.pending ?? []).filter((p) => !p.dismissed && !eSeen.has(p.ref))
+    ingest([...eGroups, ...ePending], true)
     return { rays2D, rays3D, points }
   }, [mesh, actualTrack, selectedRunId, showAllToday, refreshCycle, sightingsQuery.data, eggsQuery.data])
 
@@ -2772,23 +3150,54 @@ export function Terrain3DPage() {
               </label>
             </div>
 
-            {geometryQuery.data?.collider_boxes && (
+            {(geometryQuery.data?.collider_boxes || geometryQuery.data?.nav_graph) && (
               <div className="space-y-1.5 border-t border-white/10 pt-2.5">
                 <div className="text-[10px] font-medium tracking-wide text-amber-300/90">
-                  实验性：原始碰撞体叠层
+                  地空路网与统一 3D 碰撞体
                 </div>
                 <label className="flex cursor-pointer items-center justify-between py-0.5">
                   <span className="text-slate-200">
-                    全量障碍模型：建筑/桥/山洞/崖岩（{geometryQuery.data.collider_boxes.struct_count}）
+                    3D 碰撞体积：建筑 / 全高树木 / 石块灌木（
+                    {(geometryQuery.data?.collider_boxes?.struct_count ?? 0) +
+                      (geometryQuery.data?.collider_boxes?.tree_count ?? 0) +
+                      (geometryQuery.data?.nav_graph?.micro_obs_counts.total ?? 0)}
+                    ）
                   </span>
-                  <Switch checked={showColliderStructs} onCheckedChange={setShowColliderStructs} />
+                  <Switch
+                    checked={showColliderStructs && showSmallObs && showColliderTrees}
+                    onCheckedChange={(v) => {
+                      setShowColliderStructs(v)
+                      setShowSmallObs(v)
+                      setShowColliderTrees(v)
+                    }}
+                  />
                 </label>
-                <label className="flex cursor-pointer items-center justify-between py-0.5">
-                  <span className="text-slate-200">
-                    树木 / 柱体轮廓（{geometryQuery.data.collider_boxes.tree_count}）
-                  </span>
-                  <Switch checked={showColliderTrees} onCheckedChange={setShowColliderTrees} />
-                </label>
+                {geometryQuery.data?.nav_graph && (
+                  <>
+                    {(geometryQuery.data.nav_graph.road_2d_count ?? 0) > 0 && (
+                      <label className="flex cursor-pointer items-center justify-between py-0.5">
+                        <span className="text-sky-300">
+                          2D 提取路网（{geometryQuery.data.nav_graph.road_2d_count} 条 · 浅蓝）
+                        </span>
+                        <Switch checked={show2DRoads} onCheckedChange={setShow2DRoads} />
+                      </label>
+                    )}
+                    <label className="flex cursor-pointer items-center justify-between py-0.5">
+                      <span className="text-amber-300">
+                        基础连续路网（{(geometryQuery.data.nav_graph.walk_path_count ?? 0) + (geometryQuery.data.nav_graph.skel_path_count ?? 0)} 条）
+                      </span>
+                      <Switch checked={showOfficialRoads} onCheckedChange={setShowOfficialRoads} />
+                    </label>
+                    {geometryQuery.data.nav_graph.gate_count > 0 && (
+                      <label className="flex cursor-pointer items-center justify-between py-0.5">
+                        <span className="text-rose-300">
+                          空气墙边界（{geometryQuery.data.nav_graph.gate_count} 圈）
+                        </span>
+                        <Switch checked={showAirWalls} onCheckedChange={setShowAirWalls} />
+                      </label>
+                    )}
+                  </>
+                )}
               </div>
             )}
 
@@ -2996,7 +3405,12 @@ export function Terrain3DPage() {
             markers={markers}
             diagnostics={diagnostics}
             colliderBoxes={geometryQuery.data?.collider_boxes ?? null}
+            navGraph={geometryQuery.data?.nav_graph ?? null}
             showColliderStructs={showColliderStructs}
+            showSmallObs={showSmallObs}
+            showOfficialRoads={showOfficialRoads}
+            show2DRoads={show2DRoads}
+            showAirWalls={showAirWalls}
             showColliderTrees={showColliderTrees}
             scanRadiusM={scanRadiusM}
             showCorridor={showCorridor}

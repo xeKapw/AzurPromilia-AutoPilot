@@ -60,7 +60,7 @@ export function MapOverlay() {
       </div>
       <div data-map-name-occluder className="absolute top-3 right-3 flex items-center gap-2 whitespace-nowrap">
         <LayersButton />
-        {page === 'patrol' && panelOpen && (
+        {(page === 'patrol' || page === 'farm') && panelOpen && (
           <>
             <FocusRoutesButton />
             <CollapsePanelButton />
@@ -90,6 +90,8 @@ export function MapOverlay() {
           </Button>
         </Tip>
         <FollowButton />
+        <div className="mx-1.5 my-0.5 h-px bg-border" />
+        <GameMapOverlayToggle />
       </div>
     </div>
   )
@@ -457,6 +459,34 @@ const ITEMIZED_LAYER_KEYS = new Set([...COLLECTIBLE_LAYER_KEYS, ...EXPLORATION_L
 const POINT_LAYER_KEYS = new Set(['spawns', 'visited', 'officialEggs', 'visitedEggs', ...ITEMIZED_LAYER_KEYS])
 
 /** 巡航页浮层：聚焦已选线路。 */
+/** 游戏内大地图发现叠加开关（默认开启）；点击即时切换并持久化到界面偏好。 */
+function GameMapOverlayToggle() {
+  const query = useUiPreferences()
+  const write = useUiPreferencesSet()
+  const health = useHealth()
+  const connected = useEngine((s) => s.connected)
+  const enabled = useUi((s) => s.gameMapOverlayEnabled)
+  const disabled = write.isPending || !connected || !health.data || !query.data
+  const tip = enabled
+    ? '游戏大地图叠加（已开启）：游戏内打开大地图时叠加显示发现图标，点击关闭'
+    : '游戏大地图叠加（已关闭）：点击开启，游戏内打开大地图时叠加显示发现图标'
+  return (
+    <Tip content={tip} side="left">
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label="游戏大地图叠加"
+        aria-pressed={enabled}
+        disabled={disabled}
+        className={enabled ? 'text-primary' : 'text-muted-foreground'}
+        onClick={() => write.mutate({ game_map_overlay_enabled: !enabled })}
+      >
+        <Layers />
+      </Button>
+    </Tip>
+  )
+}
+
 function FocusRoutesButton() {
   const item = useConfigItem(ROUTE_KEY)
   const mode = useConfigItem('运行模式')
@@ -504,8 +534,8 @@ function ExpandPanelButton() {
   const page = useUi((s) => s.page)
   const setPanelOpen = useUi((s) => s.setPanelOpen)
   const label =
-    { patrol: '展开巡航', routes: '展开线路', discoveries: '展开发现', gathering: '展开采集', history: '展开记录' }[
-      page as 'patrol' | 'routes' | 'discoveries' | 'gathering' | 'history'
+    { patrol: '展开巡航', farm: '展开刷闪', routes: '展开线路', shinylab: '展开刷闪工坊', eggthief: '展开偷蛋大王', discoveries: '展开发现', gathering: '展开采集', history: '展开记录' }[
+      page as 'patrol' | 'farm' | 'routes' | 'shinylab' | 'eggthief' | 'discoveries' | 'gathering' | 'history'
     ] ?? '展开面板'
   return (
     <Button
@@ -620,7 +650,7 @@ function LayersButton() {
   const locked = (key: string) => layerProfilePage === 'routes' && key === 'planned'
   const label = (key: string, fallback: string) =>
     key === 'planned'
-      ? { patrol: '巡航航线', farm: '刷怪/刷闪航线', discoveries: '参考航线', gathering: '采集航线', routes: '当前编辑航线', history: '规划航线' }[layerProfilePage]
+      ? { patrol: '巡航航线', farm: '刷闪航线', discoveries: '参考航线', eggthief: '参考航线', gathering: '采集航线', routes: '当前编辑航线', shinylab: '刷闪线路', history: '规划航线' }[layerProfilePage]
       : fallback.split(' · ')[0]
   const on = (defs.data?.layers ?? []).filter((l) => locked(l.key) || (layers[l.key] ?? l.default)).length
   const toggleGroup = (title: string, defaultOpen = false) =>

@@ -1,4 +1,3 @@
-import { discoveryEntries, isSuspectedDiscovery } from './discovery-entries'
 import { confirmAction } from '@/lib/dialogs'
 import { api } from '@/lib/api'
 import { MapReadinessPanel } from '@/components/shell/MapReadinessPanel'
@@ -6,7 +5,9 @@ import { useMapReadiness } from '@/lib/queries'
 import { useEffect, useRef, useState } from 'react'
 import { useEngine } from '@/stores/engine'
 import { isTaskActive } from '@/lib/patrol-state'
-import { Copy, Download, ShieldQuestion, Upload } from 'lucide-react'
+import { Copy, Download, ShieldQuestion, Upload, X } from 'lucide-react'
+import { useEggThiefResults } from '@/lib/useEggThiefResults'
+import { eggThiefResultCross, eggThiefResultForDiscovery } from '@/lib/egg-thief'
 import { Panel } from '@/components/shell/Panel'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -86,16 +87,14 @@ const estimatedPoint = (item: Discovery): [number, number] | null =>
         ? item.estimated_player_pose
         : null
 
-type FocusedDiscovery = { mapId: string; key: string; close: () => void; visit: (runId: string) => void }
-
-export function DiscoveriesPanel({ focus }: { focus?: FocusedDiscovery } = {}) {
-  const workspaceMap = useUi((s) => s.mapId)
-  const mid = focus?.mapId ?? workspaceMap
+export function DiscoveriesPanel() {
+  const mid = useUi((s) => s.mapId)
   const experimentalUnlocked = useUi((s) => s.experimentalUnlocked)
   const mapContext = useMapReadiness(mid)
   const refreshCycle = useRefreshCycle()
   const sightings = useSightings(mid)
   const eggs = useEggs(mid)
+  const eggThiefResults = useEggThiefResults(mid, mapContext.ready)
   const viewer = useViewer(mid, null)
   const geometry = useGeometry(mid)
   const health = useHealth()
@@ -104,14 +103,14 @@ export function DiscoveriesPanel({ focus }: { focus?: FocusedDiscovery } = {}) {
   const setReview = useSetDiscoveryReview(mid)
   const reviews = reviewsQuery.data?.reviews ?? {}
   const reviewLocked = health.data?.readonly !== false || setReview.isPending
-  const workspaceSelection = useUi((state) => state.discoverySelection)
-  const selected = focus?.key ?? workspaceSelection
+  const selected = useUi((state) => state.discoverySelection)
   const setSelected = useUi((state) => state.selectDiscovery)
   const [message, setMessage] = useState('')
   const [exportMode, setExportMode] = useState(false)
   const [selectedExportKeys, setSelectedExportKeys] = useState<string[]>([])
   const [exportingProgress, setExportingProgress] = useState<string | null>(null)
-  const [kindFilter, setKindFilter] = useState<'all' | 'sightings' | 'eggs' | 'suspected'>('all')
+  const [kindFilter, setKindFilter] = useState<'all' | 'sightings' | 'eggs'>('all')
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'vanished' | 'captured' | 'false_positive'>('active')
   const [scopeFilter, setScopeFilter] = useState<string>('all')
   const [weakPage, setWeakPage] = useState(1)
   const [previewKey, setPreviewKey] = useState<string | null>(null)
@@ -232,7 +231,43 @@ export function DiscoveriesPanel({ focus }: { focus?: FocusedDiscovery } = {}) {
   }, [mid])
   const locked = busy || health.data?.readonly !== false || dismiss.isPending || confirming
 
-  const allDisplayed = discoveryEntries(mid, sightings.data, eggs.data)
+  const isSuspectedDiscovery = (item: Discovery) =>
+    !located(item)
+    || Boolean(item.suspected)
+    || Boolean(item.boss_suspect)
+    || item.classification === 'special_kibo_suspected'
+    || item.classification === 'unknown_flashing'
+
+  const groupedSightingRefs = new Set(
+    (sightings.data?.groups ?? []).flatMap((g) => g.members?.map((m) => m.ref) ?? [g.ref]),
+  )
+  // 补齐未进入 groups 的疑似特殊奇波与纯闪烁未知记录，保证顶部主列表同时涵盖：已确认、疑似、未知闪烁三类
+  const extraSuspectedSightings: EvidenceTarget[] = (sightings.data?.sightings ?? [])
+    .filter((item) => {
+      if (item.map_id !== mid || item.dismissed || groupedSightingRefs.has(item.ref)) return false
+      if (item.classification === 'egg' || item.classification === 'puzzle' || item.classification === 'background') return false
+      return item.suspected === true
+        || item.classification === 'special_kibo_suspected'
+        || item.classification === 'unknown_flashing'
+    })
+    .map((item) => ({
+      item: { ...item, group_kind: 'sensing_batch', member_count: 1, suspected_review: true },
+      kind: 'sightings' as const,
+      excluded: false,
+    }))
+  const entries: EvidenceTarget[] = [
+    ...(sightings.data?.groups ?? []).map((item) => ({ item, kind: 'sightings' as const, excluded: false })),
+    ...(eggs.data?.groups ?? []).map((item) => ({ item, kind: 'eggs' as const, excluded: false })),
+  ].sort((a, b) => (b.item.last_seen ?? 0) - (a.item.last_seen ?? 0))
+  const groupedEggRefs = new Set(
+    (eggs.data?.groups ?? []).flatMap((g) => g.members?.map((m) => m.ref) ?? [g.ref]),
+  )
+  const pendingEntries: EvidenceTarget[] = (eggs.data?.pending ?? [])
+    .filter((item) => !item.dismissed && !groupedEggRefs.has(item.ref))
+    .map((item) => ({ item: { ...item, suspected_review: true }, kind: 'eggs' as const, excluded: false }))
+  const itemTime = (d: Discovery) => Number(d.last_seen ?? d.first_seen ?? 0)
+  const allDisplayed = [...entries, ...pendingEntries, ...extraSuspectedSightings]
+    .sort((a, b) => itemTime(b.item) - itemTime(a.item))
   const runTimestamps = new Map<string, number>()
   const noteRun = (rid: unknown, ts: number | null | undefined) => {
     const id = String(rid ?? '').trim()
@@ -254,11 +289,9 @@ export function DiscoveriesPanel({ focus }: { focus?: FocusedDiscovery } = {}) {
     || (scopeFilter.startsWith('run:') && availableRunIds.includes(scopeFilter.slice(4)))
     ? scopeFilter
     : 'all'
-  const matchesDiscoveryScope = (item: Discovery, kind: 'sightings' | 'eggs') => {
+  const matchesDiscoveryScope = (item: Discovery, _kind: 'sightings' | 'eggs') => {
     if (effectiveScope === 'all') return true
     if (effectiveScope === 'today') {
-      // 特殊奇波与奇波蛋统一按北京时间每日 04:00 刷新过期（蛋同时剔除已消失记录）
-      if (kind === 'eggs' && item.vanished) return false
       return isFresh(item, refreshCycle)
     }
     if (effectiveScope.startsWith('run:')) {
@@ -271,34 +304,21 @@ export function DiscoveriesPanel({ focus }: { focus?: FocusedDiscovery } = {}) {
   }
   const displayed = allDisplayed.filter(({ item, kind }) => matchesDiscoveryScope(item, kind))
   const excluded = excludedEvidence(sightings.data, eggs.data).filter(({ item }) => item.map_id === mid)
-  // 疑似筛选同时涵盖特殊奇波与奇波蛋的疑似/待确认/未知闪烁记录
-  const suspectedEntries: EvidenceTarget[] = displayed
-    .filter(({ item, kind }) => {
-      const k = `${kind}:${item.group_id ?? item.ref}`
-      if (reviews[k]) return false
-      return isSuspectedDiscovery(item)
-    })
-    .map((entry) => ({
-      ...entry,
-      item: { ...entry.item, suspected_review: true },
-    }))
-  useEffect(() => {
-    if (kindFilter === 'suspected' && !suspectedEntries.length) setKindFilter('all')
-  }, [kindFilter, suspectedEntries.length])
 
   // 从地图点击特殊奇波/奇波蛋跳到发现页时，自动滚动侧边栏定位到对应记录卡片
   useEffect(() => {
-    if (focus || !selected || !mapContext.ready) return
+    if (!selected || !mapContext.ready) return
     const raf = requestAnimationFrame(() => {
       const el = document.querySelector<HTMLElement>(`[data-discovery-key="${CSS.escape(selected)}"]`)
       if (el) {
         el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-      } else if (kindFilter !== 'all') {
+      } else if (kindFilter !== 'all' || statusFilter !== 'all') {
         setKindFilter('all')
+        setStatusFilter('all')
       }
     })
     return () => cancelAnimationFrame(raf)
-  }, [focus, selected, kindFilter, mapContext.ready, displayed.length, suspectedEntries.length])
+  }, [selected, kindFilter, statusFilter, mapContext.ready, displayed.length])
   const active = [...displayed, ...excluded].find(
     ({ item, kind, excluded: isExcluded }) => discoveryKey(kind, item, isExcluded) === selected,
   )
@@ -352,7 +372,6 @@ export function DiscoveriesPanel({ focus }: { focus?: FocusedDiscovery } = {}) {
   }
 
   const onVisit = async (runId: string) => {
-    if (focus) return focus.visit(runId)
     await useUi.getState().setPage('history')
     if (useUi.getState().page === 'history' && useUi.getState().mapId === mid)
       useUi.getState().setRunId(runId)
@@ -360,15 +379,51 @@ export function DiscoveriesPanel({ focus }: { focus?: FocusedDiscovery } = {}) {
 
   if (!mapContext.ready) return <MapReadinessPanel title="发现" context={mapContext} />
 
-  const sightingsCount = displayed.filter((e) => e.kind === 'sightings' && !reviews[`${e.kind}:${e.item.group_id ?? e.item.ref}`]).length
-  const eggsCount = displayed.filter((e) => e.kind === 'eggs' && !reviews[`${e.kind}:${e.item.group_id ?? e.item.ref}`]).length
-  const unarchivedCount = displayed.filter((e) => !reviews[`${e.kind}:${e.item.group_id ?? e.item.ref}`]).length
-  const filteredDisplayed = kindFilter === 'suspected' ? []
-    : kindFilter === 'all' ? displayed : displayed.filter((e) => e.kind === kindFilter)
-  const activeCards = kindFilter === 'suspected'
-    ? suspectedEntries
-    : filteredDisplayed.filter(({ item, kind }) => !reviews[`${kind}:${item.group_id ?? item.ref}`])
-  const archivedCards = displayed.filter(({ item, kind }) => Boolean(reviews[`${kind}:${item.group_id ?? item.ref}`]))
+  type DiscoveryStatus = 'active' | 'vanished' | 'captured' | 'false_positive'
+  const getDiscoveryStatus = (item: Discovery, kind: 'sightings' | 'eggs'): DiscoveryStatus => {
+    const k = `${kind}:${item.group_id ?? item.ref}`
+    const rev = reviews[k]?.status
+    if (rev === 'false_positive') return 'false_positive'
+    if (rev === 'captured') return 'captured'
+    if (kind === 'eggs' && isFresh(item, refreshCycle)) {
+      const eggRes = eggThiefResultForDiscovery(eggThiefResults.index, item)
+      if (eggRes?.status === 'success') return 'captured'
+    }
+    if ((kind === 'eggs' && item.vanished) || !isFresh(item, refreshCycle)) return 'vanished'
+    return 'active'
+  }
+  const matchesStatus = (item: Discovery, kind: 'sightings' | 'eggs', filter: 'all' | DiscoveryStatus) =>
+    filter === 'all' ? true : getDiscoveryStatus(item, kind) === filter
+
+  const activeSightingsCount = displayed.filter((e) => e.kind === 'sightings' && getDiscoveryStatus(e.item, e.kind) === 'active').length
+  const activeEggsCount = displayed.filter((e) => e.kind === 'eggs' && getDiscoveryStatus(e.item, e.kind) === 'active').length
+  const scanRunsCount = (() => {
+    if (effectiveScope.startsWith('run:')) return 1
+    if (effectiveScope === 'today') {
+      const todayRunCount = (viewer.data?.runs ?? []).filter((r) => {
+        const ts = Number((r as { finished_at?: number; started_at?: number }).finished_at ?? (r as { started_at?: number }).started_at ?? 0)
+        return Number.isFinite(ts) && ts >= refreshCycle
+      }).length
+      const todayFromDiscoveries = [...runTimestamps.values()].filter((ts) => ts >= refreshCycle).length
+      return Math.max(todayRunCount, todayFromDiscoveries)
+    }
+    return Math.max(viewer.data?.runs.length ?? 0, availableRunIds.length)
+  })()
+
+  const statusMatchedAll = displayed.filter(({ item, kind }) => matchesStatus(item, kind, statusFilter))
+  const sightingsCount = statusMatchedAll.filter((e) => e.kind === 'sightings').length
+  const eggsCount = statusMatchedAll.filter((e) => e.kind === 'eggs').length
+  const categoryAllCount = statusMatchedAll.length
+
+  const kindMatchedAll = kindFilter === 'all' ? displayed : displayed.filter((e) => e.kind === kindFilter)
+  const statusCounts = {
+    all: kindMatchedAll.length,
+    active: kindMatchedAll.filter(({ item, kind }) => getDiscoveryStatus(item, kind) === 'active').length,
+    vanished: kindMatchedAll.filter(({ item, kind }) => getDiscoveryStatus(item, kind) === 'vanished').length,
+    captured: kindMatchedAll.filter(({ item, kind }) => getDiscoveryStatus(item, kind) === 'captured').length,
+    false_positive: kindMatchedAll.filter(({ item, kind }) => getDiscoveryStatus(item, kind) === 'false_positive').length,
+  }
+  const activeCards = kindMatchedAll.filter(({ item, kind }) => matchesStatus(item, kind, statusFilter))
   type UnifiedRecordRow = {
     id: string
     tier: 'confirmed' | 'suspected' | 'unknown' | 'weak'
@@ -429,10 +484,7 @@ export function DiscoveriesPanel({ focus }: { focus?: FocusedDiscovery } = {}) {
     if (reviewLocked) return
     try {
       await setReview.mutateAsync({ key, status })
-      if (status !== 'active' && selected === key) {
-        if (focus) focus.close()
-        else setSelected(null)
-      }
+      if (status !== 'active' && selected === key) setSelected(null)
       setMessage(status === 'captured' ? '已标记为已捕获并归档。' : status === 'false_positive' ? '已标记为误报并归档。' : '已取消归档，恢复到发现列表。')
     } catch {
       /* 错误由 mutation 提示 */
@@ -460,242 +512,6 @@ export function DiscoveriesPanel({ focus }: { focus?: FocusedDiscovery } = {}) {
       .filter(Boolean),
   ).size
   const allExportSelected = exportableKeys.length > 0 && exportableKeys.every((k) => selectedExportKeys.includes(k))
-  const renderCard = ({ item, kind }: EvidenceTarget) => {
-    const key = `${kind}:${item.group_id ?? item.ref}`
-    const isLoc = located(item)
-    const pos = isLoc ? (item.position as [number, number]) : estimatedPoint(item)
-    const isUnknownFlash = item.classification === 'unknown_flashing'
-    const possible = kind === 'sightings' && !isUnknownFlash && pos ? nearbyPossibleSpecies(pos, geometry.data?.spawns) : []
-    const expiry = !isUnknownFlash ? specialKiboExpiry(item.last_seen) : null
-    const runTag = String(item.evidence_run_id ?? item.run_id ?? '').trim()
-    const isChecked = selectedExportKeys.includes(key)
-    const isSelected = selected === key
-    const isSus = isSuspectedDiscovery(item)
-    const focusPoint = () => {
-      if (focus) return
-      if (exportMode && runTag) {
-        toggleExportKey(key)
-        return
-      }
-      setSelected(isSelected ? null : key)
-      if (pos) mapController.flyTo(pos[0], pos[1])
-    }
-    return (
-      <div
-        key={key}
-        data-discovery-key={key}
-        role="button"
-        tabIndex={0}
-        onClick={focusPoint}
-        onKeyDown={(e) => {
-          if (focus || e.target !== e.currentTarget) return
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault()
-            focusPoint()
-          }
-        }}
-        title={exportMode ? '勾选/取消勾选以批量导出' : '点击定位到地图并展开详情'}
-        className={cn(
-          'flex cursor-pointer flex-col gap-2 rounded-xl border p-2.5 transition-all outline-none focus-visible:ring-[3px] focus-visible:ring-ring',
-          isSus && 'border-dashed',
-          exportMode && isChecked
-            ? 'border-primary/65 bg-primary/[0.08] shadow-xs'
-            : isSelected
-              ? 'border-primary/60 bg-primary/[0.05] shadow-xs'
-              : isSus
-                ? 'border-warning/60 bg-card/55 hover:border-primary/60 hover:bg-muted/35'
-                : kind === 'sightings'
-                  ? 'border-violet-400/75 bg-card/70 hover:border-primary/60 hover:bg-muted/35 dark:border-violet-400/65'
-                  : 'border-warning/65 bg-card/70 hover:border-primary/60 hover:bg-muted/35',
-        )}
-      >
-        {/* 第一行：纯前景发现图标（未知保留虚线圆+问号）+ 可能奇波头像 + 坐标 + 状态徽标 */}
-        <div className="flex items-center gap-2">
-          {exportMode && runTag && (
-            <span onClick={(e) => e.stopPropagation()} className="flex shrink-0 items-center">
-              <Checkbox
-                checked={isChecked}
-                onCheckedChange={() => toggleExportKey(key)}
-                aria-label={`选择导出任务 #${runTag.slice(0, 8)}`}
-              />
-            </span>
-          )}
-          {isUnknownFlash ? (
-            <span
-              aria-label="未知闪烁目标"
-              className="inline-flex size-6 shrink-0 items-center justify-center rounded-full border-2 border-dashed border-amber-500 bg-zinc-900/80 text-xs font-bold text-amber-500 opacity-75"
-            >
-              ?
-            </span>
-          ) : (
-            <SpeciesPortrait
-              icon={kind === 'eggs' ? 'egg' : 'special'}
-              name={kind === 'eggs' ? '奇波蛋' : '特殊奇波'}
-              className={cn('size-6 shrink-0', isSus && 'opacity-55')}
-            />
-          )}
-          {kind === 'sightings' && possible.length > 0 && (
-            <div className="flex shrink-0 items-center -space-x-1" title={`可能刷新：${possible.map((s) => s.name).join(' / ')}`}>
-              {possible.slice(0, 4).map((sp) => (
-                <SpeciesPortrait
-                  key={`${sp.species_id}:${sp.portrait_key}`}
-                  icon={sp.portrait_key}
-                  name={sp.name}
-                  className="size-5 rounded-full bg-muted/80 ring-1 ring-border"
-                />
-              ))}
-            </div>
-          )}
-          <span className="min-w-0 flex-1 font-mono text-xs font-medium text-foreground tabular-nums">
-            {pos ? `${isLoc ? '' : '~'}(${pos[0].toFixed(1)}, ${pos[1].toFixed(1)})` : '未定位'}
-            {Boolean(item.region_merged) && <span className="ml-1 font-sans text-[11px] font-semibold text-orange-500">（区域）</span>}
-          </span>
-          {pos && (
-            <button
-              type="button"
-              title="复制坐标"
-              aria-label="复制坐标"
-              onClick={(e) => {
-                e.stopPropagation()
-                void copy(`${pos[0].toFixed(1)}, ${pos[1].toFixed(1)}`)
-              }}
-              className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-            >
-              <Copy className="size-3" />
-            </button>
-          )}
-          {expiry && (expiry.expired || kind === 'sightings') && (
-            <span
-              className={cn(
-                'shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium tabular-nums',
-                expiry.expired
-                  ? 'bg-destructive/15 text-destructive'
-                  : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
-              )}
-            >
-              {expiry.label}
-            </span>
-          )}
-          {isUnknownFlash ? (
-            <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">
-              <ShieldQuestion className="size-3" />
-              未知闪烁
-            </span>
-          ) : isSus ? (
-            <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning">
-              <ShieldQuestion className="size-3" />
-              疑似
-            </span>
-          ) : null}
-          {kind === 'eggs' && item.vanished && (
-            <span className="shrink-0 rounded-full bg-destructive/15 px-2 py-0.5 text-[10px] font-medium text-destructive">
-              已消失
-            </span>
-          )}
-        </div>
-
-        {/* 第二行：截图证据 + 任务编号 + 观测/时间 + 误报/已捕获 */}
-        <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-          {item.evidence_image?.status === 'available' && runTag && (
-            <Button
-              size="sm"
-              variant={previewKey === key ? 'secondary' : 'ghost'}
-              className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground"
-              onMouseEnter={() => setHoverPreviewKey(key)}
-              onMouseLeave={() => setHoverPreviewKey((prev) => (prev === key ? null : prev))}
-              onClick={() => setPreviewKey((prev) => (prev === key ? null : key))}
-            >
-              {previewKey === key ? '收起截图' : '截图证据'}
-            </Button>
-          )}
-          {runTag && (
-            <span
-              title={`任务编号：${runTag} · ${item.observations} 次观测`}
-              className="mr-auto rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground tabular-nums"
-            >
-              #{runTag.slice(0, 8)} · {item.observations}次{stamp(item.last_seen) ? ` · ${stamp(item.last_seen)}` : ''}
-            </span>
-          )}
-          {!runTag && (
-            <span className="mr-auto text-[10px] text-muted-foreground tabular-nums">
-              {item.observations}次观测{stamp(item.last_seen) ? ` · ${stamp(item.last_seen)}` : ''}
-            </span>
-          )}
-          {Boolean(item.suspected_review) && kindFilter === 'suspected' ? (
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-6 border-destructive/40 px-2 text-[11px] text-destructive hover:bg-destructive/10"
-              disabled={locked}
-              onClick={() => void apply(kind, item.members?.map((m) => m.ref) ?? [item.ref], 'dismiss', true)}
-            >
-              删除
-            </Button>
-          ) : (
-            <>
-              <Button
-                size="sm"
-                variant="outline"
-                className="h-6 px-2 text-[11px]"
-                disabled={reviewLocked}
-                onClick={() => void handleReview(key, 'false_positive')}
-              >
-                误报
-              </Button>
-              <Button
-                size="sm"
-                variant="default"
-                className="h-6 px-2 text-[11px]"
-                disabled={reviewLocked}
-                onClick={() => void handleReview(key, 'captured')}
-              >
-                已捕获
-              </Button>
-            </>
-          )}
-        </div>
-
-        {/* 展开截图证据 */}
-        {(previewKey === key || hoverPreviewKey === key)
-          && item.evidence_image?.status === 'available'
-          && runTag && (
-          <div className="pt-1" onClick={(e) => e.stopPropagation()}>
-            <EvidenceImage
-              mid={mid}
-              runId={runTag}
-              kind={item.evidence_image_kind ?? (kind === 'eggs' ? 'egg' : 'special')}
-              image={item.evidence_image}
-              overlay={extractOverlayFromRecord(item, kind)}
-              compact
-            />
-          </div>
-        )}
-
-        {/* 点击卡片展开内联详情 */}
-        {isSelected && active && (
-          <div className="mt-1 border-t border-border/50 pt-2" onClick={(e) => e.stopPropagation()}>
-            <DiscoveryEvidence
-              key={`${mid}:${selected}`}
-              target={active}
-              records={evidenceRecords(active.kind === 'eggs' ? eggs.data : sightings.data, active.kind, mid)}
-              runs={[...(viewer.data?.runs ?? []), ...(viewer.data?.archived_runs ?? [])]}
-              onCopy={copy}
-              onHide={() => void act()}
-              pending={locked}
-              onVisit={onVisit}
-            />
-          </div>
-        )}
-      </div>
-    )
-  }
-
-  if (focus) {
-    return <>
-      {active ? renderCard(active) : <p role="status">这条发现已归档或不在当前列表。</p>}
-      {(message || setReview.error) && <p role="status" className="mt-2 text-sm">{setReview.error?.message ?? message}</p>}
-    </>
-  }
   return (
     <Panel
       title="发现"
@@ -811,15 +627,11 @@ export function DiscoveriesPanel({ focus }: { focus?: FocusedDiscovery } = {}) {
       )}
 
       {/* 顶部概览计数 */}
-      <div className="grid grid-cols-3 gap-2" title="按已定位的特殊奇波与奇波蛋组计数">
+      <div className="grid grid-cols-3 gap-2" title="当前筛选范围内有效的特殊奇波、奇波蛋与扫描记录数">
         {[
-          [
-            '特殊奇波',
-            (sightings.data?.groups ?? []).filter(item => isFresh(item, refreshCycle) && located(item)).length,
-            'text-primary',
-          ],
-          ['奇波蛋', eggs.data?.located_count ?? 0, 'text-warning'],
-          ['扫描记录', viewer.data?.runs.length ?? 0, 'text-foreground'],
+          ['特殊奇波', activeSightingsCount, 'text-primary'],
+          ['奇波蛋', activeEggsCount, 'text-warning'],
+          ['扫描记录', scanRunsCount, 'text-foreground'],
         ].map(([label, value, tone]) => (
           <div key={String(label)} className="rounded-xl border border-border/60 bg-muted/25 px-3 py-2">
             <div className={cn('font-mono text-lg font-semibold tabular-nums', String(tone))}>{value}</div>
@@ -836,14 +648,13 @@ export function DiscoveriesPanel({ focus }: { focus?: FocusedDiscovery } = {}) {
           {message && <p role="status" className="rounded-lg border border-primary/25 bg-primary/5 px-2.5 py-1.5 text-primary">{message}</p>}
         </div>
       )}
-      {/* 统一发现列表（同列表展示：已确认 + 疑似 + 纯闪烁未知） */}
+      {/* 类别筛选：全部 / 特殊奇波 / 奇波蛋 */}
       <div className="mt-3 flex items-center justify-between gap-2">
         <div className="flex flex-1 items-center gap-1 rounded-xl bg-muted/60 p-1 text-xs" role="group" aria-label="按类别筛选发现">
           {([
-            ['all', `全部 ${unarchivedCount}`],
+            ['all', `全部 ${categoryAllCount}`],
             ['sightings', `特殊奇波 ${sightingsCount}`],
             ['eggs', `奇波蛋 ${eggsCount}`],
-            ...(suspectedEntries.length ? [['suspected', `疑似 ${suspectedEntries.length}`] as const] : []),
           ] as const).map(([key, label]) => (
             <button
               key={key}
@@ -863,6 +674,32 @@ export function DiscoveriesPanel({ focus }: { focus?: FocusedDiscovery } = {}) {
         </div>
       </div>
 
+      {/* 状态筛选：全部 / 确认·疑似 / 已消失 / 已捕获 / 已归档（误报） */}
+      <div className="mt-1.5 flex flex-wrap items-center gap-1 rounded-xl bg-muted/45 p-1 text-xs" role="group" aria-label="按状态筛选发现">
+        {([
+          ['all', `全部 ${statusCounts.all}`],
+          ['active', `确认/疑似 ${statusCounts.active}`],
+          ['captured', `已捕获 ${statusCounts.captured}`],
+          ['vanished', `已消失 ${statusCounts.vanished}`],
+          ['false_positive', `误报 ${statusCounts.false_positive}`],
+        ] as const).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => {
+              if (selected) setSelected(null)
+              setStatusFilter(key)
+            }}
+            className={cn(
+              'rounded-lg px-2 py-1 text-center text-[11px] font-medium transition-all outline-none focus-visible:ring-[3px] focus-visible:ring-ring',
+              statusFilter === key ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground',
+            )}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
       <div className="mt-2.5 flex flex-col gap-2">
         {sightings.isPending || eggs.isPending ? (
           <p className="py-6 text-center text-xs text-muted-foreground">加载发现…</p>
@@ -872,96 +709,263 @@ export function DiscoveriesPanel({ focus }: { focus?: FocusedDiscovery } = {}) {
             <p className="mt-1 text-[11px] text-muted-foreground/80">完成巡航扫描后，识别到的特殊奇波与奇波蛋会显示在这里。</p>
           </div>
         ) : (
-          activeCards.map(renderCard)
-        )}
-      </div>
-
-      {/* 已归档记录（默认折叠） */}
-      {archivedCards.length > 0 && (
-        <details className="mt-3 rounded-xl border border-border/60 bg-muted/15 px-3 py-2 text-xs">
-          <summary className="cursor-pointer select-none font-medium text-muted-foreground hover:text-foreground">
-            已归档记录（{archivedCards.length}）
-          </summary>
-          <div className="mt-2 flex flex-col gap-1.5">
-            {archivedCards.map(({ item, kind }) => {
-              const key = `${kind}:${item.group_id ?? item.ref}`
-              const rev = reviews[key]
-              const isCaptured = rev?.status === 'captured'
-              const pos = located(item) ? (item.position as [number, number]) : estimatedPoint(item)
-              const runTag = String(item.evidence_run_id ?? item.run_id ?? '').trim()
-              const isChecked = selectedExportKeys.includes(key)
-              const toggleOrFocus = () => {
-                if (exportMode && runTag) {
-                  toggleExportKey(key)
-                  return
-                }
-                setSelected(key)
-                if (pos) mapController.flyTo(pos[0], pos[1])
+          activeCards.map(({ item, kind }) => {
+            const key = `${kind}:${item.group_id ?? item.ref}`
+            const eggResult = kind === 'eggs' && isFresh(item, refreshCycle) ? eggThiefResultForDiscovery(eggThiefResults.index, item) : null
+            const isLoc = located(item)
+            const pos = eggResult?.position ?? (isLoc ? (item.position as [number, number]) : estimatedPoint(item))
+            const isUnknownFlash = item.classification === 'unknown_flashing'
+            const possible = kind === 'sightings' && !isUnknownFlash && pos ? nearbyPossibleSpecies(pos, geometry.data?.spawns) : []
+            const expiry = !isUnknownFlash ? specialKiboExpiry(item.last_seen) : null
+            const runTag = String(item.evidence_run_id ?? item.run_id ?? '').trim()
+            const isChecked = selectedExportKeys.includes(key)
+            const isSelected = selected === key
+            const isSus = isSuspectedDiscovery(item)
+            const focusPoint = () => {
+              if (exportMode && runTag) {
+                toggleExportKey(key)
+                return
               }
-              return (
-                <div
-                  key={key}
-                  role="button"
-                  tabIndex={0}
-                  onClick={toggleOrFocus}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault()
-                      toggleOrFocus()
-                    }
-                  }}
-                  className={cn(
-                    'flex cursor-pointer items-center gap-1.5 rounded-lg border px-2 py-1.5 transition-colors hover:bg-muted/45',
-                    exportMode && isChecked
-                      ? 'border-primary/65 bg-primary/[0.08]'
-                      : 'border-border/50 bg-background/70',
-                  )}
-                >
+              setSelected(isSelected ? null : key)
+              if (pos) mapController.flyTo(pos[0], pos[1])
+            }
+            return (
+              <div
+                key={key}
+                data-discovery-key={key}
+                role="button"
+                tabIndex={0}
+                onClick={focusPoint}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    focusPoint()
+                  }
+                }}
+                title={exportMode ? '勾选/取消勾选以批量导出' : '点击定位到地图并展开详情'}
+                className={cn(
+                  'flex cursor-pointer flex-col gap-2 rounded-xl border p-2.5 transition-all outline-none focus-visible:ring-[3px] focus-visible:ring-ring',
+                  isSus && 'border-dashed',
+                  exportMode && isChecked
+                    ? 'border-primary/65 bg-primary/[0.08] shadow-xs'
+                    : isSelected
+                      ? 'border-primary/60 bg-primary/[0.05] shadow-xs'
+                      : isSus
+                        ? 'border-warning/60 bg-card/55 hover:border-primary/60 hover:bg-muted/35'
+                        : kind === 'sightings'
+                          ? 'border-violet-400/75 bg-card/70 hover:border-primary/60 hover:bg-muted/35 dark:border-violet-400/65'
+                          : 'border-warning/65 bg-card/70 hover:border-primary/60 hover:bg-muted/35',
+                )}
+              >
+                {/* 第一行：纯前景发现图标（未知保留虚线圆+问号）+ 可能奇波头像 + 坐标 + 状态徽标 */}
+                <div className="flex items-center gap-2">
                   {exportMode && runTag && (
                     <span onClick={(e) => e.stopPropagation()} className="flex shrink-0 items-center">
                       <Checkbox
                         checked={isChecked}
                         onCheckedChange={() => toggleExportKey(key)}
-                        aria-label={`选择导出已归档任务 #${runTag.slice(0, 8)}`}
+                        aria-label={`选择导出任务 #${runTag.slice(0, 8)}`}
                       />
                     </span>
                   )}
-                  <SpeciesPortrait
-                    icon={kind === 'eggs' ? 'egg' : 'special'}
-                    name={kind === 'eggs' ? '奇波蛋' : '特殊奇波'}
-                    className="size-5 shrink-0"
-                  />
-                  <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground tabular-nums">
-                    {pos ? `(${pos[0].toFixed(1)}, ${pos[1].toFixed(1)})` : '未定位'}
+                  {isUnknownFlash ? (
+                    <span
+                      aria-label="未知闪烁目标"
+                      className="inline-flex size-6 shrink-0 items-center justify-center rounded-full border-2 border-dashed border-amber-500 bg-zinc-900/80 text-xs font-bold text-amber-500 opacity-75"
+                    >
+                      ?
+                    </span>
+                  ) : (
+                    <span className="relative size-6 shrink-0">
+                      <SpeciesPortrait
+                        icon={kind === 'eggs' ? 'egg' : 'special'}
+                        name={kind === 'eggs' ? '奇波蛋' : '特殊奇波'}
+                        className={cn('size-6', isSus && 'opacity-55')}
+                      />
+                      {eggThiefResultCross(eggResult) && <X aria-hidden className="absolute inset-0 size-6 text-red-600" strokeWidth={3} />}
+                    </span>
+                  )}
+                  {kind === 'sightings' && possible.length > 0 && (
+                    <div className="flex shrink-0 items-center -space-x-1" title={`可能刷新：${possible.map((s) => s.name).join(' / ')}`}>
+                      {possible.slice(0, 4).map((sp) => (
+                        <SpeciesPortrait
+                          key={`${sp.species_id}:${sp.portrait_key}`}
+                          icon={sp.portrait_key}
+                          name={sp.name}
+                          className="size-5 rounded-full bg-muted/80 ring-1 ring-border"
+                        />
+                      ))}
+                    </div>
+                  )}
+                  <span className="min-w-0 flex-1 font-mono text-xs font-medium text-foreground tabular-nums">
+                    {pos ? `${isLoc ? '' : '~'}(${pos[0].toFixed(1)}, ${pos[1].toFixed(1)})` : '未定位'}
+                    {Boolean(item.region_merged) && <span className="ml-1 font-sans text-[11px] font-semibold text-orange-500">（区域）</span>}
                   </span>
-                  <span
-                    className={cn(
-                      'shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium',
-                      isCaptured
-                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                        : 'bg-warning/15 text-warning',
-                    )}
-                  >
-                    {isCaptured ? '已捕获' : '误报'}
-                  </span>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-6 px-1.5 text-[11px] text-muted-foreground"
-                    disabled={reviewLocked}
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      void handleReview(key, 'active')
-                    }}
-                  >
-                    恢复
-                  </Button>
+                  {pos && (
+                    <button
+                      type="button"
+                      title="复制坐标"
+                      aria-label="复制坐标"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        void copy(`${pos[0].toFixed(1)}, ${pos[1].toFixed(1)}`)
+                      }}
+                      className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                    >
+                      <Copy className="size-3" />
+                    </button>
+                  )}
+                  {expiry && (expiry.expired || kind === 'sightings') && (
+                    <span
+                      className={cn(
+                        'shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium tabular-nums',
+                        expiry.expired
+                          ? 'bg-destructive/15 text-destructive'
+                          : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
+                      )}
+                    >
+                      {expiry.label}
+                    </span>
+                  )}
+                  {isUnknownFlash ? (
+                    <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">
+                      <ShieldQuestion className="size-3" />
+                      未知闪烁
+                    </span>
+                  ) : isSus ? (
+                    <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning">
+                      <ShieldQuestion className="size-3" />
+                      疑似
+                    </span>
+                  ) : null}
+                  {kind === 'eggs' && item.vanished && (
+                    <span className="shrink-0 rounded-full bg-destructive/15 px-2 py-0.5 text-[10px] font-medium text-destructive">
+                      已消失
+                    </span>
+                  )}
                 </div>
-              )
-            })}
-          </div>
-        </details>
-      )}
+
+
+                {/* 第二行：截图证据 + 任务编号 + 观测/时间 + 误报/已捕获 */}
+                <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                  {item.evidence_image?.status === 'available' && runTag && (
+                    <Button
+                      size="sm"
+                      variant={previewKey === key ? 'secondary' : 'ghost'}
+                      className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                      onMouseEnter={() => setHoverPreviewKey(key)}
+                      onMouseLeave={() => setHoverPreviewKey((prev) => (prev === key ? null : prev))}
+                      onClick={() => setPreviewKey((prev) => (prev === key ? null : key))}
+                    >
+                      {previewKey === key ? '收起截图' : '截图证据'}
+                    </Button>
+                  )}
+                  {runTag && (
+                    <span
+                      title={`任务编号：${runTag} · ${item.observations} 次观测`}
+                      className="mr-auto rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground tabular-nums"
+                    >
+                      #{runTag.slice(0, 8)} · {item.observations}次{stamp(item.last_seen) ? ` · ${stamp(item.last_seen)}` : ''}
+                    </span>
+                  )}
+                  {!runTag && (
+                    <span className="mr-auto text-[10px] text-muted-foreground tabular-nums">
+                      {item.observations}次观测{stamp(item.last_seen) ? ` · ${stamp(item.last_seen)}` : ''}
+                    </span>
+                  )}
+                  {(() => {
+                    const cardStatus = getDiscoveryStatus(item, kind)
+                    const hasReview = Boolean(reviews[key])
+                    if (hasReview) {
+                      return (
+                        <div className="flex items-center gap-1.5">
+                          <span className={cn(
+                            'rounded-full px-2 py-0.5 text-[10px] font-medium',
+                            cardStatus === 'captured'
+                              ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                              : 'bg-warning/15 text-warning',
+                          )}>
+                            {cardStatus === 'captured' ? '已捕获' : '误报'}
+                          </span>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-6 px-2 text-[11px]"
+                            disabled={reviewLocked}
+                            onClick={() => void handleReview(key, 'active')}
+                          >
+                            恢复
+                          </Button>
+                        </div>
+                      )
+                    }
+                    return (
+                      <div className="flex items-center gap-1.5">
+                        {cardStatus === 'vanished' && (
+                          <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                            {kind === 'eggs' && item.vanished ? '已消失' : '已过期'}
+                          </span>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-6 px-2 text-[11px]"
+                          disabled={reviewLocked}
+                          onClick={() => void handleReview(key, 'false_positive')}
+                        >
+                          误报
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="default"
+                          className="h-6 px-2 text-[11px]"
+                          disabled={reviewLocked}
+                          onClick={() => void handleReview(key, 'captured')}
+                        >
+                          已捕获
+                        </Button>
+                      </div>
+                    )
+                  })()}
+                </div>
+
+                {/* 展开截图证据 */}
+                {(previewKey === key || hoverPreviewKey === key)
+                  && item.evidence_image?.status === 'available'
+                  && runTag && (
+                  <div className="pt-1" onClick={(e) => e.stopPropagation()}>
+                    <EvidenceImage
+                      mid={mid}
+                      runId={runTag}
+                      kind={item.evidence_image_kind ?? (kind === 'eggs' ? 'egg' : 'special')}
+                      image={item.evidence_image}
+                      overlay={extractOverlayFromRecord(item, kind)}
+                      compact
+                    />
+                  </div>
+                )}
+
+                {/* 点击卡片展开内联详情 */}
+                {isSelected && active && (
+                  <div className="mt-1 border-t border-border/50 pt-2" onClick={(e) => e.stopPropagation()}>
+                    <DiscoveryEvidence
+                      key={`${mid}:${selected}`}
+                      target={active}
+                      records={evidenceRecords(active.kind === 'eggs' ? eggs.data : sightings.data, active.kind, mid)}
+                      runs={[...(viewer.data?.runs ?? []), ...(viewer.data?.archived_runs ?? [])]}
+                      onCopy={copy}
+                      onHide={() => void act()}
+                      pending={locked}
+                      onVisit={onVisit}
+                    />
+                  </div>
+                )}
+              </div>
+            )
+          })
+        )}
+      </div>
+
 
       {/* 列表管理：直接展开，快速清空 / 恢复特殊奇波与奇波蛋 */}
       <div className="mt-3 rounded-xl border border-border/60 bg-card/60 p-2.5 text-xs">

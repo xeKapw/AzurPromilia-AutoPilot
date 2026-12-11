@@ -30,10 +30,10 @@ export function DetectorModelSwitch({ locked }: { locked: boolean }) {
   return (
     <section aria-label="小地图识别模型" className="rounded-xl border border-border/60 bg-muted/25 px-3 py-2.5">
       <div className="flex items-center justify-between gap-3">
-        <span className="flex-1 whitespace-nowrap text-[13px] font-semibold text-foreground">小地图识别模型</span>
+        <span className="flex-1 whitespace-nowrap text-xs font-medium text-foreground">小地图识别模型</span>
         <Select
           aria-label="小地图识别模型"
-          className="h-8 w-56 shrink-0 text-[13px]"
+          className="h-8 w-52 shrink-0 text-xs"
           value={selected}
           onValueChange={change}
           disabled={disabled}

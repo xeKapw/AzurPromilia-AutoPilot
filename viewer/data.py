@@ -583,17 +583,31 @@ def coordinate_view(record, units, *, egg=False, geometry=None, cycle=None, span
         j_status = raw_binding.get('status')
         j_pos = xy(raw_binding.get('catalog_position'))
         if j_status in ('associated', 'region_merged') and j_pos is not None:
-            is_rm = (j_status == 'region_merged') or bool(raw_binding.get('region_merged'))
+            is_rm = (not egg) and ((j_status == 'region_merged') or bool(raw_binding.get('region_merged')))
+            site_id = raw_binding.get('site_id') or record.get('fixed_site_id')
+            resolved_pos = [round(float(j_pos[0]), 1), round(float(j_pos[1]), 1)]
+            if egg and ((j_status == 'region_merged') or bool(raw_binding.get('region_merged'))) and site_id:
+                try:
+                    from src.map.fixed_sites import load_fixed_site_catalog
+                    cat_doc = load_fixed_site_catalog(record.get('map_id'))
+                    for entry in ((cat_doc or {}).get('eggs') or ()):
+                        if isinstance(entry, dict) and entry.get('site_id') == site_id:
+                            ep = xy(entry.get('position'))
+                            if ep is not None:
+                                resolved_pos = [round(float(ep[0]), 1), round(float(ep[1]), 1)]
+                            break
+                except Exception:
+                    pass
             chosen = {
-                'position': [round(float(j_pos[0]), 1), round(float(j_pos[1]), 1)],
+                'position': resolved_pos,
                 'uncertainty_units': None,
                 'position_source': 'region_merged_evidence' if is_rm else 'joint_2d_3d_catalog',
                 'coordinate_status': 'region_merged_evidence' if is_rm else 'joint_2d_3d_associated',
                 'position_timestamp': record.get('capture_timestamp') or record.get('last_seen') or record.get('first_seen'),
-                'fixed_site_id': raw_binding.get('site_id') or record.get('fixed_site_id'),
+                'fixed_site_id': site_id,
                 'fixed_site_label': 'egg' if egg else 'special',
                 'region_merged': is_rm,
-                'region_site_count': int(raw_binding.get('region_site_count') or record.get('region_site_count') or (2 if is_rm else 0)),
+                'region_site_count': (int(raw_binding.get('region_site_count') or record.get('region_site_count') or 2) if is_rm else 0),
                 'position_provenance': {
                     'source_field': 'fixed_site_binding',
                     'measurement': False,
@@ -627,7 +641,7 @@ def coordinate_view(record, units, *, egg=False, geometry=None, cycle=None, span
                 'position_provenance': {'source_field': 'fixed_site_binding.projection',
                     'measurement': True, 'human_confirmed': False,
                     'method': 'minimap_near_center_sift',
-                    'note': '小地图中心圈实测投影（官方目录未收录点位，由同帧小地图 SIFT 定位确认）。'},
+                    'note': '小地图中心圈实测投影（基准目录未收录点位，由同帧小地图 SIFT 定位确认）。'},
                 'position_gate': {'eligible': True, 'reason': 'near_center_minimap_sift',
                     'method': 'minimap_near_center_sift'},
             }
@@ -745,12 +759,17 @@ def sighting_view(record, run_id, index, mid, units, *, egg=False, geometry=None
             bp = xy(entry.get('pose') or entry.get('player_pose'))
             bd = entry.get('bearing_deg')
             if bp is not None and finite_number(bd):
-                compact_bt.append({
+                item_bt = {
                     't': entry.get('t') if finite_number(entry.get('t')) else None,
                     'pose': bp,
                     'bearing_deg': round(float(bd), 1),
                     'run_id': run_id,
-                })
+                }
+                if isinstance(entry.get('edge_clamped'), bool):
+                    item_bt['edge_clamped'] = entry['edge_clamped']
+                if finite_number(entry.get('apparent_m')):
+                    item_bt['apparent_m'] = round(float(entry['apparent_m']), 1)
+                compact_bt.append(item_bt)
     raw_w3 = record.get('world_3d_range')
     raw_w3_hist = record.get('world_3d_history')
     compact_w3_hist = []
@@ -937,16 +956,27 @@ def group_sightings(sightings, *, persistent=False, spawn_sites=None):
         return {tuple(c['position']) for c in s['candidates'] if c['position']}
 
     def simultaneous_conflict(a, b):
+        if a['run_id'] != b['run_id']:
+            return False
+        # 同帧 3D 多浮标互斥标记：同一帧内两个不同屏幕位置的同类浮标永不合并为单个目标
+        co_a = set(mapping(a.get('raw_record')).get('co_frame_buoy_ids') or ())
+        co_b = set(mapping(b.get('raw_record')).get('co_frame_buoy_ids') or ())
+        if co_a and co_b and (co_a & co_b):
+            return True
         def observation(s):
             if s['position'] is not None:
                 return s['position_timestamp'], mapping(s.get('position_provenance'))
             return s['last_seen'], s['raw_record']
         ta, ra = observation(a)
         tb, rb = observation(b)
-        if a['run_id'] != b['run_id'] or not finite_number(ta) or ta != tb:
+        if not finite_number(ta) or ta != tb:
             return False
-        pa = xy(mapping(ra.get('icon')).get('center')) or xy(ra.get('screen_xy'))
-        pb = xy(mapping(rb.get('icon')).get('center')) or xy(rb.get('screen_xy'))
+        pa = (xy(mapping(ra.get('icon')).get('center'))
+              or xy(ra.get('buoy_icon_center'))
+              or xy(ra.get('screen_xy')))
+        pb = (xy(mapping(rb.get('icon')).get('center'))
+              or xy(rb.get('buoy_icon_center'))
+              or xy(rb.get('screen_xy')))
         scale_info = mapping(mapping(ra.get('gate')).get('scale_assumption')) or mapping(ra.get('scale_assumption'))
         radius = scale_info.get('effective_radius_px', 84.8)
         scale = radius / 84.8 if finite_number(radius) and radius > 0 else 1
@@ -1045,6 +1075,16 @@ def group_sightings(sightings, *, persistent=False, spawn_sites=None):
         remaining_unplaced = []
         for _ckey, bucket in cycle_buckets.items():
             pool = list(bucket)
+            bucket_mid = _ckey[0]
+            bucket_upm = float(pool[0].get('units_per_meter') or 3.2768)
+            try:
+                from src.map.terrain import resolve_map_minimap_radius_m
+                bucket_minimap_r = float(resolve_map_minimap_radius_m(bucket_mid, bucket_upm))
+            except Exception:
+                bucket_minimap_r = 50.4 if bucket_mid == 'sprout_valley' else 60.0
+            # 非贴边（圆心内）观测：实测新芽 >35m、弗利斯 >41m 即开始贴边（约 0.69 * 小地图半径），
+            # 留 +8m 定位/图标抖动裕量封顶（新芽约 42.8m、弗利斯约 49.4m），绝不影响贴边射线（仍为 195m）。
+            inner_cap_m = bucket_minimap_r * 0.69 + 8.0
             for _ in range(8):
                 if not pool:
                     break
@@ -1052,17 +1092,32 @@ def group_sightings(sightings, *, persistent=False, spawn_sites=None):
                 member_landings = []
                 for idx_m, m in enumerate(pool):
                     rays = []
+                    m_ec = m.get('edge_clamped')
+                    m_gate = mapping(m.get('latest_observation_gate'))
+                    m_app = m_gate.get('apparent_distance_m') if finite_number(m_gate.get('apparent_distance_m')) else None
                     for entry in (m.get('bearing_track') or ()):
                         if isinstance(entry, dict):
                             bp = xy(entry.get('pose') or entry.get('player_pose'))
                             bd = entry.get('bearing_deg')
                             if bp is not None and finite_number(bd):
-                                rays.append((float(bp[0]), float(bp[1]), float(bd)))
+                                ec = entry.get('edge_clamped')
+                                if not isinstance(ec, bool):
+                                    ec = m_ec
+                                app_m = entry.get('apparent_m') if finite_number(entry.get('apparent_m')) else m_app
+                                if ec is False:
+                                    max_d = min(inner_cap_m, max(18.0, float(app_m) + 12.0)) if finite_number(app_m) else inner_cap_m
+                                else:
+                                    max_d = 195.0
+                                rays.append((float(bp[0]), float(bp[1]), float(bd), max_d))
                     if not rays:
                         mp = m.get('player_pose') or m.get('estimated_player_pose')
                         mb = m.get('bearing_deg')
                         if mp is not None and finite_number(mb):
-                            rays.append((float(mp[0]), float(mp[1]), float(mb)))
+                            if m_ec is False:
+                                max_d = min(inner_cap_m, max(18.0, float(m_app) + 12.0)) if finite_number(m_app) else inner_cap_m
+                            else:
+                                max_d = 195.0
+                            rays.append((float(mp[0]), float(mp[1]), float(mb), max_d))
                     landings = []
                     for h in (m.get('world_3d_history') or ()):
                         if isinstance(h, dict):
@@ -1083,10 +1138,10 @@ def group_sightings(sightings, *, persistent=False, spawn_sites=None):
                     hits_err = []
                     hit_members = set()
                     landing_hits = 0
-                    for idx_m, (px, py, brg) in all_rays:
+                    for idx_m, (px, py, brg, max_d) in all_rays:
                         dx, dy = sx - px, sy - py
                         dist_m = math.hypot(dx, dy) / upm
-                        if not (1.0 <= dist_m <= 195.0):
+                        if not (1.0 <= dist_m <= max_d):
                             continue
                         true_brg = math.degrees(math.atan2(dx, dy)) % 360.0
                         err = abs((true_brg - brg + 180.0) % 360.0 - 180.0)
@@ -1114,11 +1169,11 @@ def group_sightings(sightings, *, persistent=False, spawn_sites=None):
                 if not scored_sites:
                     # 目录外纯几何交汇兜底（防止表外未收录新点被完全丢弃）
                     geo_pos, geo_err = _solve_ray_landing_center(
-                        [r for _, r in all_rays], [lp for _, lp in all_landings], upm)
+                        [r[:3] for _, r in all_rays], [lp for _, lp in all_landings], upm)
                     if geo_pos is None:
                         break
                     angs = []
-                    for _, (px, py, _brg) in all_rays:
+                    for _, (px, py, _brg, _max_d) in all_rays:
                         angs.append(math.degrees(math.atan2(geo_pos[0] - px, geo_pos[1] - py)) % 360.0)
                     angs.sort()
                     spread = (360.0 - max((angs[(j + 1) % len(angs)] - angs[j]) % 360.0 for j in range(len(angs)))) if len(angs) >= 2 else 0.0
@@ -1150,7 +1205,7 @@ def group_sightings(sightings, *, persistent=False, spawn_sites=None):
                 for sc2, _, _, _, _, site2, hm2 in scored_sites[1:]:
                     d_pair = math.hypot(float(site2['position'][0]) - sx, float(site2['position'][1]) - sy)
                     if d_pair <= 38.0 * upm:
-                        if sc2 >= 0.62 * score:
+                        if not persistent and sc2 >= 0.62 * score:
                             close_competitors.append((sc2, site2, hm2))
                     else:
                         if runner_up == 0.0:
@@ -1159,7 +1214,7 @@ def group_sightings(sightings, *, persistent=False, spawn_sites=None):
                 for _, _, hm2 in close_competitors:
                     merged_hit_members |= hm2
                 matched_members = [pool[idx_m] for idx_m in sorted(merged_hit_members)]
-                matched_rays = [r for idx_m, r in all_rays if idx_m in merged_hit_members]
+                matched_rays = [r[:3] for idx_m, r in all_rays if idx_m in merged_hit_members]
                 matched_landings = [lp for idx_m, lp in all_landings if idx_m in merged_hit_members]
                 geo_pos, geo_err = _solve_ray_landing_center(matched_rays, matched_landings, upm)
                 pool = [m for idx_m, m in enumerate(pool) if idx_m not in merged_hit_members]
@@ -1240,8 +1295,16 @@ def group_sightings(sightings, *, persistent=False, spawn_sites=None):
             first_seen=min(first) if first else None, last_seen=max(last) if last else None,
             observations=sum(s['observations'] for s in members), member_count=len(members),
             anchor_member_count=sum(s['position'] is not None for s in members),
-            suspected=False if any(s['suspected'] is False for s in members) else
-                      True if any(s['suspected'] is True for s in members) else None,
+            suspected=False if any(
+                s['suspected'] is False
+                or (
+                    s.get('position') is not None
+                    and s.get('position_allowed') is not False
+                    and s.get('suspected') is not True
+                    and not s.get('boss_suspect')
+                )
+                for s in members
+            ) else True if any(s['suspected'] is True for s in members) else None,
             # 组里只要有一条不靠近 boss 的观测，就不是 boss 疑似。
             boss_suspect=(representative.get('boss_suspect')
                           if all(s.get('boss_suspect') for s in members) else None),
@@ -1261,6 +1324,12 @@ def group_sightings(sightings, *, persistent=False, spawn_sites=None):
                                             'position_source', 'position_provenance', 'coordinate_status',
                                             'estimated_position', 'estimated_position_source', 'estimated_player_pose', 'bearing_deg',
                                             'world_3d_range')} for s in members],
+            _co_frame_buoy_keys=sorted({
+                (str(m.get('run_id') or ''), str(fid))
+                for m in members
+                for fid in (mapping(m.get('raw_record')).get('co_frame_buoy_ids') or ())
+                if fid is not None
+            }),
         )
         # P5: 持续锁定一致性规则——真特殊奇波在 100m 内发现后会持续锁定到约 180~200m；
         # 若非贴边且无 3D 浮标确认，仅 1~2 帧瞬时闪现（<=1.5s）即消失，自动降级为疑似瞬时闪现，不作为已确认发现。
@@ -1278,13 +1347,13 @@ def group_sightings(sightings, *, persistent=False, spawn_sites=None):
                 group['suspected'] = True
                 if not group.get('suspected_reason'):
                     group['suspected_reason'] = 'transient_unpersisted_flash'
-        # 保留实时多帧 2D+3D 联合打分器写入的 region_merged 区域合并标记
+        # 保留实时多帧 2D+3D 联合打分器写入的 region_merged 区域合并标记（仅特殊奇波，奇波蛋不再区域合并）
         rm_counts = [
             int(mapping(m.get('raw_record')).get('region_site_count') or m.get('region_site_count') or 0)
             for m in members
             if mapping(m.get('raw_record')).get('region_merged') or m.get('region_merged')
         ]
-        if rm_counts:
+        if not persistent and rm_counts:
             group['region_merged'] = True
             group['region_site_count'] = max(2, max(rm_counts))
             if group.get('position') is not None:
@@ -1299,7 +1368,7 @@ def group_sightings(sightings, *, persistent=False, spawn_sites=None):
                     group['coordinate_status'] = 'region_merged_evidence'
         if vote_meta is not None:
             group['multi_ray_vote'] = vote_meta
-            if vote_meta.get('region_merged'):
+            if not persistent and vote_meta.get('region_merged'):
                 group['region_merged'] = True
                 group['region_site_count'] = max(2, int(vote_meta.get('region_site_count') or 2))
             if vote_meta['confirmed']:
@@ -1317,12 +1386,36 @@ def group_sightings(sightings, *, persistent=False, spawn_sites=None):
                 group['estimated_position_source'] = src_mode
             else:
                 group['estimated_position'] = vote_meta['position']
-                group['estimated_position_source'] = ('region_merged_suspected' if vote_meta.get('region_merged')
+                group['estimated_position_source'] = ('region_merged_suspected' if (not persistent and vote_meta.get('region_merged'))
                                                       else 'multi_ray_spawn_vote_suspected')
                 group['suspected'] = True
                 group['suspected_reason'] = 'ray_vote_low_consensus'
         out.append(group)
-    out = _merge_nearby_regional_groups(out, persistent=persistent)
+    if not persistent:
+        out = _merge_nearby_regional_groups(out, persistent=persistent)
+    # 过滤「0 射线且位姿未验证」的未定位孤立噪声：无定位坐标、无多射线投票、无 3D 浮标/测距证据、
+    # 且没有任何可用方位射线（同时位姿未验证），避免单帧无证据误检污染地图与发现列表。
+    def _has_usable_ray(g):
+        for entry in (g.get('bearing_track') or ()):
+            if isinstance(entry, dict):
+                bp = xy(entry.get('pose') or entry.get('player_pose'))
+                if bp is not None and finite_number(entry.get('bearing_deg')):
+                    return True
+        mp = g.get('player_pose') or g.get('estimated_player_pose')
+        if xy(mp) is not None and finite_number(g.get('bearing_deg')):
+            return True
+        return False
+
+    def _is_zero_ray_unverified(g):
+        if g.get('position') is not None or g.get('multi_ray_vote') is not None:
+            return False
+        if g.get('world_3d_range') or g.get('ocr_distance_m') or g.get('world_3d_history') or g.get('world_buoy_confirmed'):
+            return False
+        if g.get('player_pose_verified') is True:
+            return False
+        return not _has_usable_ray(g)
+
+    out = [g for g in out if not _is_zero_ray_unverified(g)]
     return sorted(out, key=lambda s: s['first_seen'] or 0, reverse=True)
 
 
@@ -1372,6 +1465,11 @@ def _merge_nearby_regional_groups(groups, *, persistent=False, radius_m=35.0):
                                    or base.get('spans_refresh') != g.get('spans_refresh')):
                 continue
             if base.get('position_source') == 'user_confirmed_sidecar' and g.get('position_source') == 'user_confirmed_sidecar':
+                continue
+            # 同帧出现过两个不同屏幕位置的同类 3D 浮标：即使空间距离 <=35m/38m 也绝不区域合并成单个目标
+            co_base = set(base.get('_co_frame_buoy_keys') or ())
+            co_g = set(g.get('_co_frame_buoy_keys') or ())
+            if co_base and co_g and (co_base & co_g):
                 continue
             # 已确认精确定位点不吞并单帧未投票的纯感应批次（如超半径单帧估算），避免污染已确认观测计数
             if (_is_confirmed(base) and g.get('group_kind') == 'sensing_batch'
@@ -2106,7 +2204,11 @@ class ViewerData:
         route = next((route for route in state['planned_routes'] if route['route_id'] == route_id), None)
         if route is None or route.get('geometry_source') != 'report_snapshot':
             raise ValueError('该路线缺少报告计划快照，不能以当前库或空间推断替代历史坐标')
-        report = self._read_json(self.root / 'checkpoints/short_full_patrol' / run_id / 'summary.json', {})
+        reports, _ = self._reports(mid, include_egg_thief=True)
+        path = next((p for p, _ in reports if p.parent.name == run_id), None)
+        if path is None:
+            raise ValueError('该地图没有这个巡航记录 ID')
+        report = self._read_json(path, {})
         names = self._map_names.get(mid, (mid, self.maps[mid].name))
         if report.get('map_id') and report['map_id'] not in names:
             raise ValueError('记录声明的地图与当前地图不一致，未猜测或转换快照坐标')
@@ -2285,13 +2387,17 @@ class ViewerData:
                                       modified=0, route_ids=ids))
         return dict(map_id=report.get('map_id'), contexts=contexts, maps=maps)
 
-    def _reports(self, mid):
-        """按版本扫描小索引，不以全局最近200份截断地图、历史或证据跳转。"""
+    def _reports(self, mid, *, include_egg_thief=False):
+        """观测页可读偷蛋独立检查点；普通巡航结算与发现索引保持原目录。"""
         self.maps[mid]
         runs = []
-        base = self.root / 'checkpoints/short_full_patrol'
+        bases = [self.root / 'checkpoints/short_full_patrol']
+        if include_egg_thief:
+            bases.append(self.root / 'checkpoints/egg_thief')
+        entries = [entry for base in bases for entry in indexed_json_files(base, '*/summary.json')]
+        entries.sort(key=lambda item: (item[1].st_mtime_ns, str(item[0])), reverse=True)
         modified = {}
-        for path, stat in indexed_json_files(base, '*/summary.json'):
+        for path, stat in entries:
             try:
                 if (not path.resolve().is_relative_to(self.root)
                         or any(getattr(p, 'is_junction', lambda: False)() for p in path.parents)):
@@ -2304,6 +2410,12 @@ class ViewerData:
                     modified[path] = stat.st_mtime
             except (ValueError, OSError, TypeError):
                 continue
+        if include_egg_thief:
+            # API只以run_id寻址；跨目录同名时不能按mtime猜测运行身份。
+            counts = {}
+            for path, _ in runs:
+                counts[path.parent.name] = counts.get(path.parent.name, 0) + 1
+            runs = [(path, report) for path, report in runs if counts[path.parent.name] == 1]
         return runs, modified
 
     def _stat_sig(self, *rel_paths):
@@ -2490,7 +2602,7 @@ class ViewerData:
         return res
 
     def report_index(self, mid):
-        runs, modified = self._reports(mid)
+        runs, modified = self._reports(mid, include_egg_thief=True)
         archived = self.archives.archived(mid)
         entries = [{'id': p.parent.name, 'modified': modified[p], 'status': d.get('status', ''),
                     'archived_at': archived.get(p.parent.name, {}).get('archived_at')}
@@ -2505,7 +2617,7 @@ class ViewerData:
                 not isinstance(rid, str) or not 0 < len(rid) <= 200 for rid in ids)):
             raise ValueError('必须明确提供待操作的报告ID集合')
         ids = list(dict.fromkeys(ids))
-        reports, _ = self._reports(mid)
+        reports, _ = self._reports(mid, include_egg_thief=True)
         allowed = {p.parent.name for p, _ in reports}
         if any(rid not in allowed for rid in ids):
             raise ValueError('只能归档/恢复当前地图内存在的报告')
@@ -2514,7 +2626,7 @@ class ViewerData:
 
     def state(self, mid, run_id=None):
         m = self.maps[mid]
-        all_runs, modified = self._reports(mid)
+        all_runs, modified = self._reports(mid, include_egg_thief=True)
         archived = self.archives.archived(mid)
         runs = [(p, d) for p, d in all_runs if p.parent.name not in archived]
         selected = next((v for v in all_runs if v[0].parent.name == run_id), None) if run_id else next(iter(runs), None)
@@ -2913,15 +3025,20 @@ class ViewerData:
         excluded = [s for s in out if s['excluded_from_special'] and not s['dismissed']]
         dismissed = [s for s in out if s['dismissed']]
         groups = group_sightings(active, spawn_sites=self._spawn_sites_for_voting(mid))
+        grouped_refs = {m.get('ref') for g in groups for m in (g.get('members') or ()) if m.get('ref')}
+        filtered_sightings = [
+            s for s in out
+            if s.get('dismissed') or s.get('excluded_from_special') or s.get('ref') in grouped_refs
+        ]
         weak_signals = self._weak_signals(mid)
         res = {'map_id': mid, **self._live_metadata(snapshot, 'sightings'),
-                'count': len(out), 'active_count': len(active),
-                'sightings': out, 'excluded_count': len(excluded), 'excluded': excluded,
+                'count': len(filtered_sightings), 'active_count': len(grouped_refs),
+                'sightings': filtered_sightings, 'excluded_count': len(excluded), 'excluded': excluded,
                 'dismissed_count': len(dismissed), 'dismissed': dismissed,
                 'group_count': len(groups), 'groups': groups,
                 'weak_signals': weak_signals,
                 'located_count': sum(g['position'] is not None for g in groups),
-                'unlocated_count': sum(s['position'] is None for s in active)}
+                'unlocated_count': sum(g['position'] is None for g in groups)}
         self._resp_cache_put(('sightings', mid), sig, res)
         return res
 
@@ -3191,6 +3308,11 @@ class ViewerData:
         if not isinstance(route_id, str):
             raise ValueError('route_id 必须是字符串')
         delete_route(self.maps[mid], route_id, path=self.route_store)
+        try:
+            from src.map.route_corridor import delete_corridor
+            delete_corridor(self.root / 'special_kibo_outputs', mid, route_id)
+        except Exception:
+            pass
         return list_routes(self.maps[mid], self.route_store)
 
     def set_routes_folder(self, mid, route_ids, folder):
@@ -3202,4 +3324,12 @@ class ViewerData:
             self.maps[mid], action, name, new_name,
             delete_routes=bool(delete_routes), path=self.route_store,
         )
-        return list_routes(self.maps[mid], self.route_store)
+        res = list_routes(self.maps[mid], self.route_store)
+        if action == 'delete' and delete_routes:
+            try:
+                from src.map.route_corridor import prune_orphan_corridors
+                valid_ids = {r.get('id') for r in (res.get('routes') or []) if isinstance(r, dict) and r.get('id')}
+                prune_orphan_corridors(self.root / 'special_kibo_outputs', mid, valid_ids)
+            except Exception:
+                pass
+        return res

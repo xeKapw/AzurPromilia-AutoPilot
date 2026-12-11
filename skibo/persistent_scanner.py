@@ -321,37 +321,6 @@ class PersistentScanner:
                 logger.debug('PersistentScanner visit record failed: %s', exc)
 
         # 2. 特殊奇波 & 奇波蛋实时检测（小地图 CNN + 3D 浮标距离 OCR）
-        # 同步设置里的「识别框叠加显示」开关，确保单独开常驻扫描时也能直接叠加全部识别框
-        if now - float(getattr(self, '_last_ov_sync', 0.0)) >= 2.0:
-            self._last_ov_sync = now
-            try:
-                ov_on = False
-                for cfg_p in (
-                    self.root / 'configs' / 'SpecialKiboScanTask.json',
-                    self.root / 'configs' / 'configs' / 'SpecialKiboScanTask.json',
-                ):
-                    if cfg_p.is_file():
-                        data_cfg = json.loads(cfg_p.read_text(encoding='utf-8'))
-                        if '识别框叠加显示' in data_cfg:
-                            ov_on = bool(data_cfg.get('识别框叠加显示', False))
-                            break
-                from src.perception.debug_overlay import get_debug_overlay
-                get_debug_overlay().set_enabled(ov_on)
-            except Exception:
-                pass
-        # 若已开启「识别框叠加显示」，无论发现日志是否初始化成功，均实时标出队伍血条/大招充能、Q/E/R冷却、连击与敌方血条/米字星
-        if frame is not None:
-            try:
-                from src.perception.debug_overlay import get_debug_overlay
-                if get_debug_overlay().is_enabled():
-                    from src.perception.combat_target import ComboHitTracker, publish_combat_ui_overlay
-                    ct = getattr(self, '_ui_combo_tracker', None)
-                    if ct is None:
-                        ct = ComboHitTracker(hold_seconds=1.8)
-                        self._ui_combo_tracker = ct
-                    publish_combat_ui_overlay(frame, combo_obs=ct.observe(frame), include_targets=True)
-            except Exception:
-                pass
         detected_eggs: list[tuple[float, float]] = []
         if self._discoveries is not None and frame is not None:
             # 消费上一帧异步 3D 浮标 OCR 结果，并同步推给识别框叠加层（供实机直测 3D 浮标 CNN 准确度）

@@ -271,8 +271,8 @@ class HeadingFilter:
     def __init__(self, cfg: EstimatorConfig):
         self.cfg = cfg
         self.theta = np.array([0.0, 1.0 / cfg.pixels_per_degree])
-        # 放宽初始灵敏度先验方差（25%），确保不同用户 DPI/游戏灵敏度在首轮即可快速自适应收敛
-        k_var = (0.25 / cfg.pixels_per_degree) ** 2 if cfg.estimate_ppd else 0.0
+        # 适度放宽初始灵敏度先验方差（18%），兼顾不同 DPI/灵敏度自适应与首帧防过冲
+        k_var = (0.18 / cfg.pixels_per_degree) ** 2 if cfg.estimate_ppd else 0.0
         self.Pc = np.diag([180.0 ** 2, k_var])
         self.S = 0.0
         self.S0 = 0.0
@@ -285,6 +285,11 @@ class HeadingFilter:
         self.hold_since = None
         self.settle_until = math.inf
         self._reject_streak: list = []
+        self._recent_mouse: deque = deque(maxlen=64)
+        self._last_large_mouse_at: float = -math.inf
+        self._steady_arrows: deque = deque(maxlen=24)
+        self._ppd_anchor: tuple | None = None
+        self._ppd_turn_samples: deque = deque(maxlen=8)
         self._turn_probe = None
         self.events: list = []
 
@@ -297,12 +302,19 @@ class HeadingFilter:
         return float(h @ self.Pc @ h)
 
     def init_camera(self, yaw, sigma):
-        self.theta = np.array([float(yaw) + self.theta[1] * (self.S - self.S0), self.theta[1]])
+        self.S0 = self.S
+        self.theta = np.array([wrap360(float(yaw)), self.theta[1]])
         self.Pc[0, 0] = float(sigma) ** 2
         self.Pc[0, 1] = self.Pc[1, 0] = 0.0
 
     def on_mouse(self, pixels, t):
-        self.S += float(pixels)
+        px = float(pixels)
+        deg = abs(px) * self.theta[1]
+        self._recent_mouse.append((float(t), deg))
+        if deg > 4.0:
+            self._last_large_mouse_at = float(t)
+            self._steady_arrows.clear()
+        self.S += px
         if abs(self.S - self.S0) > 3000.0:
             d = self.S - self.S0
             J = np.array([[1.0, -d], [0.0, 1.0]])
@@ -334,9 +346,27 @@ class HeadingFilter:
             self.holding = False
             self.hold_since = None
             self.settle_until = math.inf
+            self._steady_arrows.clear()
             # 转速只按同一次连续持 W 内的箭头斜率估计（原地转身的点按间隔不计入）
             if self._turn_probe is not None:
                 self._turn_probe = dict(started=None, gap=self._turn_probe['gap'], samples=[])
+
+    def _steady_arrow_camera_mean(self, t, *, min_count=4, min_span=0.35, max_spread=8.0,
+                                  min_hold=1.0, max_mouse_deg=6.0):
+        if (not self.holding or self.hold_since is None or t - self.hold_since < min_hold
+                or t - self._last_large_mouse_at < 0.8):
+            return None
+        mouse_deg = sum(deg for mt, deg in self._recent_mouse if t - 0.8 <= mt <= t)
+        if mouse_deg > max_mouse_deg:
+            return None
+        recent = [a for a in self._steady_arrows if 0.0 <= t - a[0] <= 0.65]
+        if len(recent) < min_count or recent[-1][0] - recent[0][0] < min_span:
+            return None
+        ref = recent[-1][1]
+        unwrapped = [ref + angle_diff(a[1], ref) for a in recent]
+        if max(unwrapped) - min(unwrapped) > max_spread:
+            return None
+        return wrap360(sum(unwrapped) / len(unwrapped))
 
     def steady(self, t) -> bool:
         return (self.holding and self.hold_since is not None and t - self.hold_since >= 0.4
@@ -372,6 +402,9 @@ class HeadingFilter:
         """箭头/航迹角观测；返回 (是否采纳, 新息)。"""
         heading = float(heading)
         r = float(sigma) ** 2
+        if self.holding and source == "arrow" and 0.0 < float(sigma) <= 4.5:
+            if not self._steady_arrows or float(t) > self._steady_arrows[-1][0]:
+                self._steady_arrows.append((float(t), wrap360(heading), float(sigma)))
         if self.character is None:
             self.character, self.character_var = wrap360(heading), r
             self.events.append(dict(event="character_initialized", at=t, heading=heading, source=source))
@@ -390,8 +423,17 @@ class HeadingFilter:
                         self.character, self.character_var = mean, r + 9.0
                         self._reject_streak = []
                         self.events.append(dict(event="character_reset", at=t, heading=mean, source=source))
-                        if self.steady(t):
-                            self._camera_update(mean, r + 9.0, t, force=True)
+                        steady_cam = self._steady_arrow_camera_mean(t)
+                        cam_bias = abs(angle_diff(mean, self.camera_yaw()))
+                        bias_hold_ok = (self.hold_since is not None
+                                        and t - self.hold_since >= (1.5 if cam_bias > 45.0 else 1.0))
+                        if self.steady(t) or (steady_cam is not None and bias_hold_ok
+                                              and abs(angle_diff(steady_cam, mean)) <= 10.0):
+                            target_cam = mean if self.steady(t) else steady_cam
+                            self._camera_update(target_cam, r + 9.0, t, force=True)
+                            self.character, self.character_var = target_cam, r + 9.0
+                            self._steady_arrows.clear()
+                            self._refresh_settle(t)
                         return True, innov
                     if self.holding and streak[-1][0] - streak[0][0] <= 0.8:
                         d1 = angle_diff(streak[1][1], streak[0][1])
@@ -411,22 +453,88 @@ class HeadingFilter:
         self._probe_turn(heading, t)
         if self.steady(t):
             self._camera_update(heading, r + 4.0, t)
+        elif source == "arrow":
+            steady_cam = self._steady_arrow_camera_mean(t)
+            if steady_cam is not None:
+                cam_bias = abs(angle_diff(steady_cam, self.camera_yaw()))
+                if (cam_bias >= 8.0 and self.hold_since is not None
+                        and t - self.hold_since >= (1.5 if cam_bias > 45.0 else 1.2)):
+                    self._camera_update(steady_cam, r + 9.0, t, force=True)
+                    self.character, self.character_var = steady_cam, r + 9.0
+                    self._steady_arrows.clear()
+                    self._refresh_settle(t)
         return True, innov
+
+    def _learn_ppd_from_turn(self, heading, t, *, update_anchor=True):
+        """仅在两头稳态的高信噪比大转弯上按 Δ像素/Δ真实转角 校准 ppd，全用户 DPI 通用。"""
+        heading = wrap360(float(heading))
+        t = float(t)
+        if not self.cfg.estimate_ppd:
+            if update_anchor:
+                self._ppd_anchor = (self.S, heading, t)
+            return False
+        if self._ppd_anchor is None:
+            if update_anchor:
+                self._ppd_anchor = (self.S, heading, t)
+            return False
+        s_prev, h_prev, _ = self._ppd_anchor
+        delta_s = self.S - s_prev
+        if abs(delta_s) < 500.0:
+            return False
+        current_ppd = 1.0 / max(float(self.theta[1]), 1e-6)
+        expected_dh = -delta_s / current_ppd
+        if not (40.0 <= abs(expected_dh) <= 300.0):
+            if update_anchor:
+                self._ppd_anchor = (self.S, heading, t)
+            return False
+        actual_dh = angle_diff(heading, h_prev)
+        if abs(expected_dh - actual_dh) > 180.0:
+            actual_dh += 360.0 if expected_dh > actual_dh else -360.0
+        if (-delta_s * actual_dh) <= 0.0 or abs(actual_dh) < 40.0:
+            return False
+        measured_ppd = -delta_s / actual_dh
+        if not (4.0 <= measured_ppd <= 45.0):
+            return False
+        ratio = measured_ppd / current_ppd
+        if not (0.55 <= ratio <= 1.80):
+            return False
+        self._ppd_turn_samples.append(measured_ppd)
+        target_ppd = float(np.median(self._ppd_turn_samples)) if len(self._ppd_turn_samples) >= 2 else measured_ppd
+        new_ppd = min(45.0, max(4.0, current_ppd + 0.55 * (target_ppd - current_ppd)))
+        self.theta[1] = 1.0 / new_ppd
+        self.Pc[1, 1] = min(float(self.Pc[1, 1]), (0.08 / new_ppd) ** 2)
+        self.events.append(dict(
+            event="ppd_turn_calibrated", at=t,
+            before_ppd=round(current_ppd, 3), measured_ppd=round(measured_ppd, 3),
+            after_ppd=round(new_ppd, 3), delta_px=round(delta_s, 1),
+            delta_deg=round(actual_dh, 1), samples=len(self._ppd_turn_samples),
+        ))
+        if update_anchor:
+            self._ppd_anchor = (self.S, heading, t)
+        return True
 
     def _camera_update(self, heading, r, t, *, force=False):
         d = self.S - self.S0
-        h = np.array([1.0, -d]) if self.cfg.estimate_ppd else np.array([1.0, 0.0])
+        update_ppd = bool(self.cfg.estimate_ppd and abs(d) >= 350.0)
+        h = np.array([1.0, -d]) if update_ppd else np.array([1.0, 0.0])
         innov = angle_diff(heading, self.camera_yaw())
         s = float(h @ self.Pc @ h) + r
         if not force and innov * innov > (self.cfg.heading_gate_sigma ** 2) * s:
             self.events.append(dict(event="camera_update_rejected", at=t, innovation=round(innov, 2)))
             return
         if force:
+            self._learn_ppd_from_turn(heading, t, update_anchor=True)
             self.init_camera(heading, math.sqrt(r))
             self.events.append(dict(event="camera_reset", at=t, heading=round(heading, 2)))
             return
+        prev_k = float(self.theta[1])
         K = (self.Pc @ h) / s
-        self.theta = self.theta + K * innov
+        delta = K * innov
+        if update_ppd:
+            # 单步灵敏度变化封顶 ±3%，主要交由高信噪比大转弯配对校准
+            max_dk = 0.03 * prev_k
+            delta[1] = max(-max_dk, min(max_dk, float(delta[1])))
+        self.theta = self.theta + delta
         if not self.cfg.estimate_ppd:
             self.theta[1] = 1.0 / self.cfg.pixels_per_degree
         # 放宽至物理合理区间 [4.0, 45.0] px/deg，适配不同用户的鼠标 DPI 与游戏内镜头灵敏度
@@ -437,6 +545,10 @@ class HeadingFilter:
             self.Pc[1, 1] += (0.004 / self.cfg.pixels_per_degree) ** 2
         else:
             self.Pc[0, 1] = self.Pc[1, 0] = self.Pc[1, 1] = 0.0
+        recent_mouse = sum(deg for mt, deg in self._recent_mouse if t - 0.6 <= mt <= t)
+        if recent_mouse <= 3.0 and abs(innov) <= 6.0:
+            if not self._learn_ppd_from_turn(heading, t, update_anchor=True) and self._ppd_anchor is None:
+                self._ppd_anchor = (self.S, wrap360(heading), float(t))
 
     def _probe_turn(self, heading, t):
         probe = self._turn_probe
@@ -607,7 +719,8 @@ class NavEstimator:
             return (0.0, 0.0), self.cfg.brake_tau, 25.0
         if h.holding and h.character is not None:
             ux, uy = math.cos(math.radians(h.character)), math.sin(math.radians(h.character))
-            target = self.speed_gain * self.cfg.speed
+            v_scale = float(getattr(self, 'vertical_speed_scale', 1.0) or 1.0)
+            target = self.speed_gain * self.cfg.speed * max(0.5, min(1.2, v_scale))
             x = self.pos.latest.x
             current = math.hypot(x[2], x[3])
             tau = self.cfg.follow_tau if current >= 0.7 * target else self.cfg.accel_tau
@@ -778,6 +891,28 @@ class NavEstimator:
         self.events.append(dict(event="hold_in_place", at=until, seconds=until - since,
                                 x=float(x[0]), y=float(x[1]), drift=drift))
 
+    def sync_settled_pivot_camera(self, now, heading, *, sigma_deg=6.0, source='continuous_raw_arrow_settled'):
+        """大转角持 W 转身落稳后若实测航向与模型镜头角存在显著偏置，立刻对齐镜头偏置避免巡航长期偏航。"""
+        heading = wrap360(float(heading))
+        sigma = max(3.0, float(sigma_deg))
+        now = float(now)
+        before = self.heading.camera_yaw()
+        self.heading.S0 = self.heading.S
+        self.heading.theta[0] = heading
+        k_var = float(self.heading.Pc[1, 1])
+        self.heading.Pc = np.diag([sigma ** 2, k_var])
+        self.heading.character = heading
+        self.heading.character_var = sigma ** 2
+        self.heading._reject_streak.clear()
+        self.heading._steady_arrows.clear()
+        self.heading._turn_probe = None
+        self.heading._refresh_settle(now)
+        self.events.append(dict(event='camera_pivot_sync', at=now, camera_before=before,
+                                camera_after=self.heading.camera_yaw(),
+                                innovation=round(angle_diff(heading, before), 2),
+                                pixels_per_degree=1.0 / self.heading.theta[1], source=source))
+        return True
+
     def sync_camera_course(self, now):
         """由控制tick调用；观测采集时刻不能自行推进当前时钟并证明新鲜。"""
         if not self.cfg.camera_course_sync or not self.heading.holding or now < self.t:
@@ -787,7 +922,8 @@ class NavEstimator:
             return False
         self.advance(now)
         before = self.heading.camera_yaw()
-        # 只修offset，保留灵敏度k；不以历史拟合位置或模型角色角作为证据。
+        # 若此前已有稳态基准且本次累计大转弯，顺带按高信噪比配对样本校准 ppd；否则保留原灵敏度。
+        self.heading._learn_ppd_from_turn(evidence['heading'], now, update_anchor=True)
         self.heading.S0 = self.heading.S
         self.heading.theta[0] = evidence['heading']
         k_var = float(self.heading.Pc[1, 1])

@@ -1051,3 +1051,11 @@ export function useAppearanceSet() {
     onSuccess: (result) => qc.setQueryData(['appearance'], result),
   })
 }
+
+export const useShinyPlusStatus = () =>
+  useQuery({
+    queryKey: ['shiny-plus-status'],
+    queryFn: api.shinyPlusStatus,
+    staleTime: 60_000,
+    retry: false,
+  })

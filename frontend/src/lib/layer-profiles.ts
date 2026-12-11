@@ -1,14 +1,16 @@
 /** 每个任务页独立的显示偏好；只影响图层，不改业务数据或统计。 */
-export const MAP_VIEWS = ['patrol', 'farm', 'discoveries', 'gathering', 'routes', 'history'] as const
+export const MAP_VIEWS = ['patrol', 'farm', 'discoveries', 'eggthief', 'gathering', 'routes', 'shinylab', 'history'] as const
 export type MapViewPage = (typeof MAP_VIEWS)[number]
 export type LayerFlags = Record<string, boolean>
 export type LayerProfiles = Partial<Record<MapViewPage, LayerFlags>>
 export const PAGE_TITLES: Record<MapViewPage, string> = {
   patrol: '巡航',
-  farm: '刷怪/刷闪',
+  farm: '刷闪',
   discoveries: '发现',
+  eggthief: '偷蛋大王',
   gathering: '采集',
   routes: '线路',
+  shinylab: '刷闪工坊',
   history: '记录',
 }
 const base: LayerFlags = {
@@ -70,8 +72,10 @@ const presets: Record<MapViewPage, LayerFlags> = {
     sightings: true,
   },
   discoveries: { ...base, sightings: true, eggs: true },
+  eggthief: { ...base, eggs: true, tp: true },
   gathering: { ...base, planned: true, tp: true },
   routes: { ...base, planned: true, spawns: true, visited: true },
+  shinylab: { ...base, planned: true, spawns: true, tp: true },
   history: { ...base, planned: true, coverage: true, estimated: true, estCoverage: true, target: true },
 }
 export const isMapView = (value: unknown): value is MapViewPage => MAP_VIEWS.some((page) => page === value)
@@ -146,7 +150,9 @@ export const LAYER_GROUPS: Record<MapViewPage, LayerGroupDef[]> = {
   patrol: [evidence, kiboPoints, flight, collectibles, exploration, shared],
   farm: [evidence, kiboPoints, flight, collectibles, exploration, shared],
   discoveries: [evidence, kiboPoints, { ...flight, defaultOpen: false }, collectibles, exploration, shared],
+  eggthief: [evidence, kiboPoints, { ...flight, defaultOpen: false }, collectibles, exploration, shared],
   gathering: [{ ...collectibles, defaultOpen: true }, exploration, { ...flight, title: '采集航线' }, kiboPoints, evidence, shared],
   routes: [{ ...flight, title: '编辑与航线' }, kiboPoints, evidence, collectibles, exploration, shared],
+  shinylab: [{ ...flight, title: '刷闪线路' }, kiboPoints, evidence, collectibles, exploration, shared],
   history: [{ ...flight, title: '飞行记录与覆盖' }, evidence, kiboPoints, collectibles, exploration, shared],
 }

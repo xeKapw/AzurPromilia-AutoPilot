@@ -51,7 +51,7 @@ REQUIRED_INPUTS = (
     'assets/map/bigmap_arrow_south.png', 'assets/map/bigmap_arrow_south_mask.png',
     'assets/map/heading_tinyconv_v1.xml', 'assets/map/heading_tinyconv_v1.bin',
     'assets/map/elevation/sprout_valley.json', 'assets/map/elevation/felis.json',
-    # 追踪锚点选点读取的官方点位表；缺失会让 load_map_points 返回空表并静默跳过本功能。
+    # 追踪锚点选点读取的基准点位表；缺失会让 load_map_points 返回空表并静默跳过本功能。
     'assets/map/official_tables/map_scale_and_tp.json',
     'assets/map/official_tables/collectibles_felis.json',
     'assets/map/official_tables/collectibles_sprout_valley.json',

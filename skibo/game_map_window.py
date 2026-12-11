@@ -65,6 +65,12 @@ def _run_forms(host):
 
     user = ctypes.windll.user32
     user.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+    user.SetWindowPos.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        ctypes.c_uint,
+    ]
+    user.SetWindowPos.restype = ctypes.c_bool
     form = Form()
     form.Text = 'APAP · 游戏地图发现'
     form.FormBorderStyle = getattr(FormBorderStyle, 'None')
@@ -72,12 +78,11 @@ def _run_forms(host):
     form.StartPosition = FormStartPosition.Manual
     form.Location = Point(-32000, -32000)
     form.TopMost = True
-    # WebView2's transparent canvas exposes the WinForms background.
-    clear = Color.FromArgb(1, 2, 3)
-    form.BackColor = clear
-    form.TransparencyKey = clear
+    # Clipping via form.Region handles transparency & click-through natively without
+    # WS_EX_LAYERED / TransparencyKey, which breaks WebView2 DirectComposition on Win11.
+    form.BackColor = Color.FromArgb(24, 24, 32)
     view = WebView2()
-    view.DefaultBackgroundColor = Color.Transparent
+    view.DefaultBackgroundColor = Color.FromArgb(24, 24, 32)
     props = CoreWebView2CreationProperties()
     session_id = Process.GetCurrentProcess().SessionId
     props.UserDataFolder = str(Path(host.root) / 'desktop-profile' / f'game-map-{session_id}')
@@ -88,6 +93,9 @@ def _run_forms(host):
     host.overlay_hwnd = hwnd
     style = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
     win32gui.SetWindowLong(hwnd, win32con.GWL_EXSTYLE, style | win32con.WS_EX_NOACTIVATE | win32con.WS_EX_TOOLWINDOW)
+    # Detach WinForms' hidden non-topmost ParkingWindow owner (created by ShowInTaskbar=False),
+    # otherwise Windows silently refuses WS_EX_TOPMOST on SetWindowPos(-1).
+    win32gui.SetWindowLong(hwnd, win32con.GWL_HWNDPARENT, 0)
     user.SetWindowDisplayAffinity(ctypes.c_void_p(hwnd), 0x11)
     region = Region()
     region.MakeEmpty()
@@ -97,6 +105,8 @@ def _run_forms(host):
     last = None
     generation = 0
     ready = False
+    topmost_tick = 0
+    _HWND_TOPMOST = ctypes.c_void_p(-1)
     origin = urlsplit(host.url)
 
     def local(uri):
@@ -140,11 +150,26 @@ def _run_forms(host):
             return
         data = json.loads(event.WebMessageAsJson)
         if data == 'ready':
+            if not ready:
+                logging.getLogger(__name__).info('Game map overlay WebView2 ready')
             ready = True
-        elif isinstance(data, dict) and data.get('generation') == generation and last and bounds:
-            values = data.get('regions')
-            if isinstance(values, list):
-                set_region(hit_regions(values, bounds[2], bounds[3]))
+        elif isinstance(data, dict) and last and bounds:
+            msg_gen = data.get('generation')
+            if isinstance(msg_gen, int) and msg_gen >= generation - 2:
+                values = data.get('regions')
+                if isinstance(values, list):
+                    rects = list(hit_regions(values, bounds[2], bounds[3]))
+                    changed_cnt = len(rects) != len(last_rects)
+                    set_region(rects)
+                    if changed_cnt:
+                        ex_now = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
+                        logging.getLogger(__name__).info(
+                            'Game map overlay regions updated: gen=%s/%s count=%d topmost=%s vis=%s sample=%s',
+                            msg_gen, generation, len(rects),
+                            bool(ex_now & win32con.WS_EX_TOPMOST),
+                            bool(win32gui.IsWindowVisible(hwnd)),
+                            rects[:2],
+                        )
 
     def initialized(_, event):
         if not event.IsSuccess:
@@ -163,8 +188,25 @@ def _run_forms(host):
         core.NewWindowRequested += new_window
         core.WebMessageReceived += message
 
+    def _promote_topmost(rect_bounds=None, *, show=False):
+        flags = win32con.SWP_NOACTIVATE
+        if show:
+            flags |= win32con.SWP_SHOWWINDOW
+        if rect_bounds is not None:
+            user.SetWindowPos(
+                ctypes.c_void_p(hwnd), _HWND_TOPMOST,
+                int(rect_bounds[0]), int(rect_bounds[1]), int(rect_bounds[2]), int(rect_bounds[3]),
+                flags,
+            )
+        else:
+            user.SetWindowPos(
+                ctypes.c_void_p(hwnd), _HWND_TOPMOST,
+                0, 0, 0, 0,
+                flags | win32con.SWP_NOMOVE | win32con.SWP_NOSIZE,
+            )
+
     def tick(_, __):
-        nonlocal last, generation, bounds
+        nonlocal last, generation, bounds, topmost_tick
         if host.stopped.is_set():
             Application.ExitThread()
             return
@@ -176,6 +218,11 @@ def _run_forms(host):
             state = None
         signature = (state.map_id, state.hwnd, state.bounds, state.projection) if state else None
         if signature == last:
+            if state is not None:
+                topmost_tick += 1
+                if topmost_tick >= 8:
+                    topmost_tick = 0
+                    _promote_topmost(None, show=False)
             return
         opening = last is None
         if reset_region_for(last, signature):
@@ -184,13 +231,23 @@ def _run_forms(host):
         generation += 1
         payload = {'generation': generation}
         if state:
-            if state.bounds != bounds:
+            bounds_changed = state.bounds != bounds
+            if bounds_changed:
                 bounds = state.bounds
-                win32gui.SetWindowPos(hwnd, win32con.HWND_TOPMOST, *bounds, win32con.SWP_NOACTIVATE)
-            if opening:
+                form.SetBounds(bounds[0], bounds[1], bounds[2], bounds[3])
+            if opening or bounds_changed:
                 win32gui.ShowWindow(hwnd, win32con.SW_SHOWNOACTIVATE)
+                _promote_topmost(bounds, show=True)
+                topmost_tick = 0
+            if opening:
+                ex_now = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
+                logging.getLogger(__name__).info(
+                    'Game map overlay showing: map=%s gen=%d bounds=%s topmost=%s',
+                    state.map_id, generation, bounds, bool(ex_now & win32con.WS_EX_TOPMOST),
+                )
             payload.update(mapId=state.map_id, projection=state.projection, roundedRegions=True)
         else:
+            topmost_tick = 0
             win32gui.ShowWindow(hwnd, win32con.SW_HIDE)
         view.CoreWebView2.PostWebMessageAsJson(json.dumps(payload))
 

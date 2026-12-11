@@ -15,7 +15,8 @@ from src.image.detection_assets import write_image
 
 SUMMARY = "summary.json"
 INTERRUPTION = "interruption.json"
-STOP_FRAME = "stop_last_world.png"
+STOP_FRAME = "stop_last_world.jpg"
+STOP_FRAME_JPEG_QUALITY = 88
 #: summary.json 被网页读取时 Windows 的 os.replace 会报 WinError 5；按指数退避重试。
 REPLACE_ATTEMPTS = 6
 
@@ -51,11 +52,11 @@ def write_interruption(out_dir, payload):
 
 
 def save_stop_frame(out_dir, status, frame, stamp, report, *, log, clock=time):
-    """异常停机时留最后一张世界帧（含帧龄），用于复盘撞墙/偏航；正常完成或失败都不影响收尾。"""
+    """异常停机时留最后一张世界帧（接近无损 JPG，含帧龄），用于复盘撞墙/偏航；正常完成或失败都不影响收尾。"""
     if not out_dir or str(status).endswith("complete") or frame is None or stamp is None:
         return
     try:
-        if write_image(Path(out_dir) / STOP_FRAME, frame):
+        if write_image(Path(out_dir) / STOP_FRAME, frame, params=[int(cv2.IMWRITE_JPEG_QUALITY), STOP_FRAME_JPEG_QUALITY]):
             report["stop_frame"] = {"file": STOP_FRAME, "age_seconds": round(clock.perf_counter()-stamp, 3)}
     except Exception as exc:
         log(f"stop frame save skipped: {exc}")

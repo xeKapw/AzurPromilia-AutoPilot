@@ -1,0 +1,26 @@
+{
+  "map_id": "felis",
+  "gw": 2200,
+  "gh": 2200,
+  "cell_m": 1.0,
+  "xmin": -1100.0,
+  "zmin": -1100.0,
+  "scale": 3.2768,
+  "ox": 600.0,
+  "oz": 600.0,
+  "legend": {
+    "0": "unwalkable",
+    "1": "water",
+    "2": "climb_ledge",
+    "3": "ground",
+    "4": "road"
+  },
+  "cliff_refined": {
+    "source": "nav_101.apnav + felis-2d-router-fixed.png",
+    "cliff_m": 3.2,
+    "ledge_m": 2.0,
+    "cliff_px": 434749,
+    "ledge_px": 74206,
+    "road_1m_added_px": 3972
+  }
+}

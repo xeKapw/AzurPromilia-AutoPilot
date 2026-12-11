@@ -820,6 +820,7 @@ class TaskRunner:
                         self.paused = False
                         self.pause_start = None
                         self.current_task = None
+                        self._stopping = False
 
             self.thread = threading.Thread(target=_worker, name=f"task-{self.task.name}", daemon=True)
             self.thread.start()

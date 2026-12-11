@@ -11,7 +11,62 @@ export const sprintKeys: readonly SprintKey[] = ['W', 'A', 'S', 'D', 'Space', 'C
 export const sprintLimit = 4096
 
 export type MapTool = 'browse' | 'edit'
-export type RouteWorkbench = 'edit' | 'record'
+export type RouteWorkbench = 'edit' | 'record' | 'shiny'
+export type FenceEditMode = 'none' | 'soft_fence' | 'hard_fence' | 'patrol_loop'
+
+export interface SelectedFenceVertex {
+  kind: 'soft_fence' | 'patrol_loop' | 'hard_fence'
+  ownerId: string
+  index: number
+}
+
+export interface PickedSpawnPoint {
+  id: string
+  x: number
+  y: number
+  name: string
+  species?: string[]
+}
+
+export function isPointInPolygon(px: number, py: number, poly: readonly [number, number][]): boolean {
+  if (!poly || poly.length < 3) return true
+  let inside = false
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i]
+    const [xj, yj] = poly[j]
+    const intersect = (yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-12) + xi
+    if (intersect) inside = !inside
+  }
+  return inside
+}
+
+export function countLoopVerticesOutsideSoftFence(
+  loop: readonly [number, number][] | undefined,
+  softFence: readonly [number, number][] | undefined,
+  repeats?: number,
+): number {
+  if (repeats === 0 || !loop || loop.length < 2 || !softFence || softFence.length < 3) return 0
+  let count = 0
+  for (const [px, py] of loop) {
+    if (!isPointInPolygon(px, py, softFence)) count += 1
+  }
+  return count
+}
+
+function isShinyZoneWaypoint(p: Route['waypoints'][number] | undefined): boolean {
+  if (!p) return false
+  return (
+    (p.soft_fence?.length ?? 0) >= 3 ||
+    (p.patrol_loop?.length ?? 0) >= 2 ||
+    (p.farm_fence_radius_m ?? 0) > 0 ||
+    (p.farm_seconds ?? 0) > 0
+  )
+}
+
+function isAutoNavWaypoint(p: Route['waypoints'][number] | undefined): boolean {
+  if (!p || p.departure_ref || isShinyZoneWaypoint(p)) return false
+  return p.id.startsWith('wp-nav-') || (p.name || '').startsWith('A*路点')
+}
 
 interface DraftSlot {
   route: Route | null
@@ -68,6 +123,19 @@ interface RouteDraftState extends DraftSlot {
   cancelNumeric: (key?: string) => void
   adding: boolean
   mapEditing: boolean
+  fenceEditMode: FenceEditMode
+  setFenceEditMode: (mode: FenceEditMode) => void
+  activeHardFenceId: string | null
+  setActiveHardFenceId: (id: string | null) => void
+  selectedFenceVertex: SelectedFenceVertex | null
+  setSelectedFenceVertex: (v: SelectedFenceVertex | null) => void
+  drawingHardFence: [number, number][]
+  setDrawingHardFence: (pts: [number, number][]) => void
+  spawnPickMode: boolean
+  pickedSpawns: PickedSpawnPoint[]
+  setSpawnPickMode: (on: boolean) => void
+  togglePickedSpawn: (pt: PickedSpawnPoint) => void
+  clearPickedSpawns: () => void
   inserting: boolean
   setInserting: (on: boolean) => void
   saving: boolean
@@ -126,6 +194,34 @@ export const useRouteDraft = create<RouteDraftState>((set, get) => ({
   ...emptySlot(),
   workspace: 'edit',
   workspaces: {},
+  fenceEditMode: 'none',
+  setFenceEditMode: fenceEditMode => set({
+    fenceEditMode,
+    selectedFenceVertex: null,
+    ...(fenceEditMode !== 'hard_fence' ? { drawingHardFence: [] } : {}),
+  }),
+  activeHardFenceId: null,
+  setActiveHardFenceId: activeHardFenceId => set({ activeHardFenceId, selectedFenceVertex: null }),
+  selectedFenceVertex: null,
+  setSelectedFenceVertex: selectedFenceVertex => set({ selectedFenceVertex }),
+  drawingHardFence: [],
+  setDrawingHardFence: drawingHardFence => set({ drawingHardFence }),
+  spawnPickMode: false,
+  pickedSpawns: [],
+  setSpawnPickMode: spawnPickMode => set(state => ({
+    spawnPickMode,
+    ...(spawnPickMode ? { fenceEditMode: 'none', mapEditing: false, drawingHardFence: [] } : {}),
+    pickedSpawns: spawnPickMode ? state.pickedSpawns : [],
+  })),
+  togglePickedSpawn: pt => set(state => {
+    const exists = state.pickedSpawns.some(item => item.id === pt.id)
+    return {
+      pickedSpawns: exists
+        ? state.pickedSpawns.filter(item => item.id !== pt.id)
+        : [...state.pickedSpawns, pt],
+    }
+  }),
+  clearPickedSpawns: () => set({ pickedSpawns: [] }),
   switchWorkspace: workspace => {
     const state = get()
     if (state.saving || taskLocked()) return false
@@ -134,14 +230,14 @@ export const useRouteDraft = create<RouteDraftState>((set, get) => ({
     stored.activeEdit = null
     stored.historyGroup = null
     set({ ...emptySlot(), ...state.workspaces[workspace], workspace,
-      workspaces: { ...state.workspaces, [state.workspace]: stored }, adding: false, inserting: false })
+      workspaces: { ...state.workspaces, [state.workspace]: stored }, adding: false, inserting: false, spawnPickMode: false, pickedSpawns: [] })
     return true
   },
   anyDirty: () => {
     const state = get()
     return state.dirty || Object.entries(state.workspaces).some(([name, slot]) => name !== state.workspace && slot?.dirty)
   },
-  clearAll: () => set({ ...emptySlot(), workspaces: {}, adding: false, inserting: false }),
+  clearAll: () => set({ ...emptySlot(), workspaces: {}, adding: false, inserting: false, spawnPickMode: false, pickedSpawns: [] }),
   setNewLegMode: newLegGround => { if (!get().saving && !taskLocked()) set({ newLegGround }) },
   setSourceDigest: (route, sourceDigest) => {
     const current = get().route
@@ -158,7 +254,32 @@ export const useRouteDraft = create<RouteDraftState>((set, get) => ({
   removePoints: ids => {
     const state = get()
     if (!state.route || state.route.input_track || state.saving || taskLocked()) return false
-    state.edit(route => { route.waypoints = route.waypoints.filter(p => !ids.includes(p.id)) })
+    state.edit(route => {
+      const idSet = new Set(ids)
+      // 刷闪线路删除某个据点时，同步清理该据点关联的软围栏/巡逻环线（随节点移除）以及直连该据点的孤立 A* 过渡路点
+      if (route.farm_profile) {
+        const wps = route.waypoints
+        const toRemove = new Set(idSet)
+        for (let i = 0; i < wps.length; i++) {
+          if (!idSet.has(wps[i].id) || !isShinyZoneWaypoint(wps[i])) continue
+          // 向后清理直达下一个非过渡节点前的孤立 A* 过渡点
+          let r = i + 1
+          while (r < wps.length && isAutoNavWaypoint(wps[r])) {
+            toRemove.add(wps[r].id)
+            r++
+          }
+          // 向前清理从上一个非过渡节点到当前已删据点的孤立 A* 过渡点
+          let l = i - 1
+          while (l >= 0 && isAutoNavWaypoint(wps[l])) {
+            toRemove.add(wps[l].id)
+            l--
+          }
+        }
+        route.waypoints = wps.filter(p => !toRemove.has(p.id))
+      } else {
+        route.waypoints = route.waypoints.filter(p => !idSet.has(p.id))
+      }
+    })
     return true
   },
   applyRecordedRoute: (source, canonical) => {

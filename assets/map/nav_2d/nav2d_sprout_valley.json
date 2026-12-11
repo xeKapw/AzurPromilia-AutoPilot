@@ -1,0 +1,18 @@
+{
+  "map_id": "sprout_valley",
+  "gw": 2200,
+  "gh": 2200,
+  "cell_m": 1.0,
+  "xmin": -1100.0,
+  "zmin": -1100.0,
+  "scale": 3.900952,
+  "ox": 11.0,
+  "oz": -44.0,
+  "legend": {
+    "0": "unwalkable",
+    "1": "water",
+    "2": "climb_ledge",
+    "3": "ground",
+    "4": "road"
+  }
+}

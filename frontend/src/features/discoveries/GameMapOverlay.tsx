@@ -172,13 +172,24 @@ export function GameMapOverlay() {
   useEngineStream()
   useAppearanceSync()
   useEffect(() => {
+    let acked = false
     function receive(event: MessageEvent<View>) {
       const message = event.data
-      if (message && Number.isSafeInteger(message.generation)) setView(message)
+      if (message && Number.isSafeInteger(message.generation)) {
+        acked = true
+        setView(message)
+      }
     }
     bridge?.addEventListener('message', receive)
     bridge?.postMessage('ready')
-    return () => bridge?.removeEventListener('message', receive)
+    const retry = window.setInterval(() => {
+      if (acked) { window.clearInterval(retry); return }
+      bridge?.postMessage('ready')
+    }, 500)
+    return () => {
+      window.clearInterval(retry)
+      bridge?.removeEventListener('message', receive)
+    }
   }, [])
   useLayoutEffect(() => {
     if (!view.mapId) return

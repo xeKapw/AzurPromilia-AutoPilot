@@ -18,12 +18,18 @@ logger = logging.getLogger(__name__)
 WM_ACTIVATE, WM_NCACTIVATE = 0x0006, 0x0086
 WM_KEYDOWN, WM_KEYUP = 0x0100, 0x0101
 WM_MOUSEMOVE, WM_MOUSEWHEEL = 0x0200, 0x020A
+WM_XBUTTONDOWN, WM_XBUTTONUP = 0x020B, 0x020C
 MAPVK_VK_TO_VSC_EX = 4
 _REQUIRED_CLIENT_SIZE = (1920, 1080)
 _BUTTONS = {
     "left": (0x0201, 0x0202, 0x0001),
     "right": (0x0204, 0x0205, 0x0002),
     "middle": (0x0207, 0x0208, 0x0010),
+}
+# 鼠标侧键：(XBUTTON_HIWORD, MK_XBUTTON_LOWORD)
+_XBUTTONS = {
+    "xbutton1": (0x0001, 0x0020),
+    "xbutton2": (0x0002, 0x0040),
 }
 # 消息 VK、用于 MapVirtualKey 的 VK、扩展键标记；修饰键的消息用通用 VK。
 _SPECIAL_KEYS = {
@@ -288,6 +294,12 @@ class BackgroundInteraction:
             return None
         name = key.lower()
         name = _KEY_ALIASES.get(name, name)
+        if name in ("mouse4", "mb4", "x1"):
+            name = "xbutton1"
+        elif name in ("mouse5", "mb5", "x2"):
+            name = "xbutton2"
+        if name in _XBUTTONS:
+            return name
         if name in _SPECIAL_KEYS or (len(name) == 1 and name in "abcdefghijklmnopqrstuvwxyz0123456789"):
             return name
         if name in {f"f{number}" for number in range(1, 13)}:
@@ -322,15 +334,24 @@ class BackgroundInteraction:
                 | (int(up or repeat) << 30) | (int(up) << 31))
 
     def send_key_down(self, key, activate=True) -> bool:
-        """activate 为 Native 签名兼容参数，始终忽略。"""
+        """activate 为 Native 签名兼容参数，始终忽略。支持键盘键与鼠标侧键 xbutton1/xbutton2。"""
         with self._input_lock:
             name = self._key_identity(key)
             if name is None:
                 return self._deny("unsupported_key")
+            count = self._pressed_keys.get(name, 0)
+            if name in _XBUTTONS:
+                xbtn, mk_flag = _XBUTTONS[name]
+                wparam = (xbtn << 16) | mk_flag
+                lparam = self._make_lparam(_REQUIRED_CLIENT_SIZE[0] // 2, _REQUIRED_CLIENT_SIZE[1] // 2)
+                if not self._post(WM_XBUTTONDOWN, wparam, lparam):
+                    return False
+                self._pressed_keys[name] = count + 1
+                self._pressed_codes[name] = (xbtn, mk_flag, True)
+                return True
             code = self._key_code(name)
             if code is None:
                 return False
-            count = self._pressed_keys.get(name, 0)
             if not self._post(WM_KEYDOWN, code[0], self._key_lparam(code, repeat=count > 0)):
                 return False
             self._pressed_keys[name] = count + 1
@@ -346,10 +367,18 @@ class BackgroundInteraction:
             count = self._pressed_keys.get(name, 0)
             if not count:
                 return True
-            code = self._pressed_codes[name]
-            if not self._post(WM_KEYUP, code[0], self._key_lparam(code, up=True), releasing=True):
-                self._residual_keys.add(name)
-                return False
+            if name in _XBUTTONS:
+                xbtn, _ = _XBUTTONS[name]
+                wparam = xbtn << 16
+                lparam = self._make_lparam(_REQUIRED_CLIENT_SIZE[0] // 2, _REQUIRED_CLIENT_SIZE[1] // 2)
+                if not self._post(WM_XBUTTONUP, wparam, lparam, releasing=True):
+                    self._residual_keys.add(name)
+                    return False
+            else:
+                code = self._pressed_codes[name]
+                if not self._post(WM_KEYUP, code[0], self._key_lparam(code, up=True), releasing=True):
+                    self._residual_keys.add(name)
+                    return False
             if count == 1:
                 del self._pressed_keys[name]
                 del self._pressed_codes[name]

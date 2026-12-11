@@ -102,7 +102,7 @@ def _fresh_world_frame(task):
 
 
 def _resolve_expected_start_heading(route, start_heading: float | None) -> tuple[float | None, str]:
-    """优先取起点 departure_ref 对应的官方 TP 落地朝向（0 误差），未命中再回退到录制记录值。"""
+    """优先取起点 departure_ref 对应的基准 TP 落地朝向（0 误差），未命中再回退到录制记录值。"""
     if isinstance(route, (list, tuple)) and route and isinstance(route[0], dict):
         dep_ref = route[0].get('departure_ref')
         if dep_ref is not None:
@@ -121,7 +121,7 @@ def _resolve_expected_start_heading(route, start_heading: float | None) -> tuple
 
 
 def _align_start_heading(task, start_heading: float | None, *, route=None) -> dict:
-    """一次性核对起始朝向（锚定官方 TP 落地朝向）：
+    """一次性核对起始朝向（锚定基准 TP 落地朝向）：
     - |diff| <= 8°：在箭头识别噪声内，直接放行、不发任何鼠标转动；
     - |diff| > 25°：直接拒跑（录制起点与本次传送点不符）；
     - 8° < |diff| <= 25°：仅在转镜头模式且具备标定灵敏度时发单次修正并复核，固定镜头模式直接拒跑。
@@ -139,7 +139,7 @@ def _align_start_heading(task, start_heading: float | None, *, route=None) -> di
     )
     if expected is None:
         row['reason'] = 'no_start_heading'
-        task.log_info('跳过宏起始朝向核对：该线路既无官方传送点基准也无录制起始朝向')
+        task.log_info('跳过宏起始朝向核对：该线路既无传送点基准也无录制起始朝向')
         return row
 
     from src.autopilot.arrow import ArrowReader

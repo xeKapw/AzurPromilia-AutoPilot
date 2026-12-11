@@ -1,4 +1,4 @@
-"""官方点位表加载 + 追踪锚点选择。只测本次改动（不依赖真实路线文件）。"""
+"""基准点位表加载 + 追踪锚点选择。只测本次改动（不依赖真实路线文件）。"""
 import json
 import math
 import os
@@ -205,7 +205,7 @@ class SelectTrackAnchorTests(unittest.TestCase):
 class RealTableSmokeTests(unittest.TestCase):
     def test_felis_real_table(self):
         if not REAL_FELIS_TABLE.is_file():
-            self.skipTest(f'真实官方表不存在：{REAL_FELIS_TABLE}')
+            self.skipTest(f'本地基准表不存在：{REAL_FELIS_TABLE}')
         points = load_map_points('felis')
         self.assertGreater(len(points), 4000)
         self.assertTrue(all(math.isfinite(p.world_y_alt) for p in points))

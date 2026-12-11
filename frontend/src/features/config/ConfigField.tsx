@@ -1,5 +1,5 @@
 import { RotateCcw, X } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
@@ -7,8 +7,8 @@ import { Segmented } from '@/components/ui/segmented'
 import { Select } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
+import { captureGameKey, captureGameMouseButton, captureHotkey, formatGameKeyLabel } from '@/lib/hotkey'
 import { ESC_RECOVERY_CONFIG_KEY } from '@/lib/config-visibility'
-import { captureGameKey, captureHotkey, formatGameKeyLabel } from '@/lib/hotkey'
 import { useConfigReset, useConfigSet } from '@/lib/queries'
 import type { ConfigItem } from '@/lib/types'
 import { cn } from '@/lib/utils'
@@ -328,7 +328,7 @@ function HotkeyInput({
   )
 }
 
-/** 游戏内单键绑定：聚焦后按下任意单键即提交；Esc 取消。 */
+/** 游戏内单键绑定：聚焦后按下任意单键或鼠标侧键即提交；Esc 取消。 */
 function GameKeyInput({
   item,
   onCommit,
@@ -340,10 +340,17 @@ function GameKeyInput({
 }) {
   const [listening, setListening] = useState(false)
   const [error, setError] = useState('')
+  const inputRef = useRef<HTMLInputElement>(null)
   const value = String(item.value ?? item.default ?? '')
+  const commitKey = (next: string) => {
+    setError('')
+    if (next !== value.toLowerCase()) onCommit(next)
+    inputRef.current?.blur()
+  }
   return (
-    <div className={cn('w-40', className)}>
+    <div className={cn('w-44', className)}>
       <Input
+        ref={inputRef}
         aria-label={item.label}
         readOnly
         className={cn(
@@ -351,22 +358,57 @@ function GameKeyInput({
           listening && 'ring-2 ring-ring',
         )}
         value={listening ? '' : formatGameKeyLabel(value)}
-        placeholder={listening ? '按下按键…（Esc 取消）' : '未设置'}
+        placeholder={listening ? '按键或侧键…（Esc 取消）' : '未设置'}
         onFocus={() => {
           setListening(true)
           setError('')
         }}
         onBlur={() => setListening(false)}
+        onMouseDown={(e) => {
+          if (!listening) return
+          const res = captureGameMouseButton(e.button)
+          if (res?.kind === 'bound') {
+            e.preventDefault()
+            e.stopPropagation()
+            commitKey(res.value)
+          }
+        }}
+        onAuxClick={(e) => {
+          if (e.button === 3 || e.button === 4) {
+            e.preventDefault()
+            e.stopPropagation()
+          }
+        }}
         onKeyDown={(e) => {
           e.preventDefault()
           const result = captureGameKey(e)
           if (result.kind === 'pending') return
           if (result.kind === 'invalid') return setError(result.reason)
           setError('')
-          if (result.kind === 'bound' && result.value !== value.toLowerCase()) onCommit(result.value)
-          e.currentTarget.blur()
+          if (result.kind === 'bound') commitKey(result.value)
+          else e.currentTarget.blur()
         }}
       />
+      {listening && (
+        <div className="mt-1 flex items-center justify-center gap-1">
+          {([
+            ['xbutton1', '侧键1'],
+            ['xbutton2', '侧键2'],
+          ] as const).map(([code, label]) => (
+            <button
+              key={code}
+              type="button"
+              onMouseDown={(e) => {
+                e.preventDefault()
+                commitKey(code)
+              }}
+              className="rounded border border-border/70 bg-muted/60 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:bg-primary/15 hover:text-primary"
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
       {error && (
         <p role="alert" className="mt-1 text-xs text-destructive">
           {error}

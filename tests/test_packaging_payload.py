@@ -220,7 +220,7 @@ class SourcePayloadContracts(PackagingFixture):
         relatives = (set(builder.REQUIRED_INPUTS) | set(builder.NATIVE_HOSTS)
                      | builder.PROGRAM_MAP_ASSETS | builder.BUILTIN_RESOURCE_FILES)
         contents = {relative: ('source:' + relative).encode('utf-8') for relative in relatives}
-        contents['pyproject.toml'] = b'[project]\nversion = "0.2.7.post88"\n'
+        contents['pyproject.toml'] = b'[project]\nversion = "0.3.0.post89"\n'
         policy = {'files': [{'path': relative, 'sha256': hashlib.sha256(content).hexdigest(),
                              'license': 'MIT', 'category': 'test-fixture'}
                             for relative, content in contents.items() if relative != 'release-policy.json']}
@@ -238,7 +238,7 @@ class SourcePayloadContracts(PackagingFixture):
 
     def save_sources(self):
         self.payload['source_files'] = file_entries(self.stage)
-        info = make_build_info('0.2.7.post88', self.payload['source_files'], '2026-12-08T00:00:00Z')
+        info = make_build_info('0.3.0.post89', self.payload['source_files'], '2026-12-08T00:00:00Z')
         content = (json.dumps(info, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
         self.payload.update(build_info=info, build_info_sha256=hashlib.sha256(content).hexdigest())
         write_file(self.root, BUILD_INFO_NAME, content)

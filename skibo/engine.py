@@ -27,6 +27,14 @@ from skibo.signals import Signal
 logger = logging.getLogger(__name__)
 
 
+def finish_egg_run(run, status, reason=''):
+    """结果落盘故障不得遮蔽启动错误，或截断输入/截图资源的释放。"""
+    try:
+        run.finish(status, reason)
+    except Exception:
+        logger.exception('egg thief finalization failed: %s', getattr(run, 'run_id', None))
+
+
 def _project_patrol(task, state, plan, *, stopping=False):
     """只读投影已冻结的执行计划，不读航线库或把实测/估计坐标当计划。"""
     if (not (state['running'] or state['paused']) or state['recording_active'] or stopping
@@ -115,6 +123,7 @@ class EngineRuntime:
         self._actions = deque()
         self._start_generation = 0
         self._pending_starts = set()
+        self._egg_thief_run = None
         self._recording_lease = None
         self._manual_lease = None
         self._observation_handoffs = 0
@@ -232,6 +241,8 @@ class EngineRuntime:
                         action_name, action = self._actions.popleft()
                     try:
                         action()
+                        if not self._boot_error:
+                            self.bootStateChanged.emit(self._boot_stage, '')
                     except Exception as exc:
                         logger.error('engine action %s failed: %s', action_name, traceback.format_exc())
                         self.bootStateChanged.emit(f'{action_name}失败: {exc}', str(exc))
@@ -368,7 +379,14 @@ class EngineRuntime:
         task.validate_patrol_recovery(launch.candidate, current)
         return launch
 
-    def start(self, *, guard=None, perception_snapshot=None, recovery=None, recorded_follow=None):
+    def start(self, *, guard=None, perception_snapshot=None, recovery=None, recorded_follow=None, egg_thief=None):
+        if egg_thief is not None:
+            from src.map.egg_thief_plan import SUPPORTED_MAPS
+            if (recovery is not None or recorded_follow is not None or not callable(guard)
+                    or not callable(getattr(egg_thief, 'snapshot', None))
+                    or not isinstance(getattr(egg_thief, 'plan', None), dict)
+                    or egg_thief.plan.get('map_id') not in SUPPORTED_MAPS):
+                raise ValueError('偷蛋启动计划无效，不能与巡航恢复或录制跟飞混用')
         if recorded_follow is not None:
             fields = {'map_id', 'route_id', 'route_fingerprint', 'config_fingerprint'}
             if (recovery is not None or not callable(guard) or not isinstance(recorded_follow, dict)
@@ -381,9 +399,10 @@ class EngineRuntime:
             if not current():
                 return False
             return self._start_after_observation(guard=current, perception_snapshot=perception_snapshot,
-                                                 recovery=recovery, recorded_follow=recorded_follow)
+                                                 recovery=recovery, recorded_follow=recorded_follow, egg_thief=egg_thief)
 
-    def _start_after_observation(self, *, guard=None, perception_snapshot=None, recovery=None, recorded_follow=None):
+    def _start_after_observation(self, *, guard=None, perception_snapshot=None, recovery=None, recorded_follow=None,
+                                 egg_thief=None):
         """先登记准备状态，再锁外验证感知选择；模型初始化留给 task.run。"""
         with self._lock:
             if self._shutting_down:
@@ -400,13 +419,23 @@ class EngineRuntime:
                 raise ValueError('上次失败航线的恢复机会已失效')
             if recorded_follow is not None and (self.task.enabled or self.task.paused):
                 raise ValueError('录制跟飞只能在任务停止后开始，不能继续已暂停的巡航')
+            if egg_thief is not None and (self.task.enabled or self.task.paused or getattr(self.runner, 'stopping', False)):
+                raise ValueError('请先停止当前任务，再启动偷蛋')
+            active_egg_run = getattr(self, '_egg_thief_run', None)
+            if active_egg_run is not None and active_egg_run.snapshot().get('status') in ('preparing', 'running', 'cancelling'):
+                raise ValueError('偷蛋任务尚未结束，请等待清理完成')
             generation = self._start_generation
             token = object()
             self._pending_starts.add(token)
+            self._egg_thief_run = egg_thief
             task, runner = self.task, self.runner
             resuming = bool(task.enabled and task.paused)
 
+        handed_off = False
+
         def allowed():
+            if egg_thief is not None and egg_thief.cancel_event.is_set():
+                return False
             if guard is not None and not guard():
                 return False
             with self._lock:
@@ -416,6 +445,9 @@ class EngineRuntime:
         def finished():
             with self._lock:
                 self._pending_starts.discard(token)
+            if egg_thief is not None and not handed_off:
+                finish_egg_run(egg_thief, 'cancelled' if egg_thief.cancel_event.is_set() else 'failed',
+                               '启动已取消' if egg_thief.cancel_event.is_set() else '引擎未完成任务启动，请检查日志')
 
         def fingerprint(snapshot):
             if not isinstance(snapshot, dict) or not isinstance(snapshot.get('fingerprint'), str) or not snapshot['fingerprint']:
@@ -434,6 +466,7 @@ class EngineRuntime:
             return deepcopy(snapshot)
 
         def do_start():
+            nonlocal handed_off
             try:
                 if not allowed():
                     return
@@ -450,6 +483,8 @@ class EngineRuntime:
                 with getattr(runner, '_lock', nullcontext()):
                     if not allowed():
                         return
+                    if egg_thief is not None and (task.enabled or task.paused or getattr(runner, 'stopping', False)):
+                        raise ValueError('请先停止当前任务，再启动偷蛋')
                     if task.enabled and task.paused:
                         if recovery is None and recorded_follow is None and runner.resume():
                             self._running_since = time.monotonic()
@@ -473,14 +508,17 @@ class EngineRuntime:
                         task._patrol_recovery_guard = self.start_guard()
                         # 只在任务接管前交付，排队/被取消的请求不能污染下一次普通巡航。
                         task._recorded_follow_once = recorded_follow
+                        task._egg_thief_once = egg_thief
                     started = False
                     try:
                         started = runner.start()
                         if not started:
                             raise RuntimeError('启动任务失败，详见日志')
+                        handed_off = True
                     finally:
                         if not started:
                             task._recorded_follow_once = None
+                            task._egg_thief_once = None
                             task._patrol_recovery_launch = None
                             task._patrol_recovery_guard = None
                     self._running_since = time.monotonic()
@@ -541,23 +579,34 @@ class EngineRuntime:
 
     def stop(self):
         with self._lock:
+            egg_run = self._egg_thief_run
+            if egg_run is not None:
+                egg_run.cancel_event.set()
             self._start_generation += 1
             recording = self._recording_lease
             manual = self._manual_lease
-        if manual is not None:
-            manual[1]()
+        try:
+            if manual is not None:
+                manual[1]()
+        finally:
+            if recording is not None:
+                recording[1]()
         if recording is not None:
-            recording[1]()
             return True
         if self.task is None:
             return
 
         def do_stop():
-            completed = self.runner.stop() if self.runner else True
+            # 键鼠会在 stop() 入口立刻释放，这里给后台巡航线程留足 6s 优雅收尾与落盘，避免 1s 误报“仍未停止”
+            completed = self.runner.stop(timeout=6.0) if self.runner else True
             self._accumulated += max(0.0, (time.monotonic() - self._running_since)) if self._running_since is not None else 0.0
             self._running_since = None
             if not completed:
                 raise RuntimeError('任务仍在停止或输入释放未确认；禁止重新启动')
+            if egg_run is not None:
+                if getattr(self.task, '_egg_thief_once', None) is egg_run:
+                    self.task._egg_thief_once = None
+                finish_egg_run(egg_run, 'cancelled', '用户停止任务')
         self._run_action('停止', do_stop)
 
     def apply_panic_hotkey(self, spec) -> str | None:
@@ -615,6 +664,9 @@ class EngineRuntime:
         控制队列里可能正有耗时操作（启动/开图），常规 ``stop`` 要等它做完，急停不能等。
         """
         with self._lock:
+            egg_run = self._egg_thief_run
+            if egg_run is not None:
+                egg_run.cancel_event.set()
             self._start_generation += 1
             pending = bool(self._pending_starts)
             runner, task = self.runner, self.task
@@ -627,7 +679,10 @@ class EngineRuntime:
             return True
         if task is None or runner is None:
             return pending or manual is not None
-        if not getattr(task, 'enabled', False) and not pending:
+        worker = getattr(runner, 'thread', None)
+        if (not getattr(task, 'enabled', False) and not pending and egg_run is None
+                and not getattr(runner, 'cleanup_error', None)
+                and not (worker is not None and worker.is_alive())):
             return manual is not None
         logger.warning('%s：取消待启动请求，立即停止任务并释放输入', source)
         try:
@@ -638,38 +693,48 @@ class EngineRuntime:
         return True
 
     def shutdown(self):
-        """应用退出时优雅收尾。"""
+        """先取消并请求释放，任何结果写盘或辅助资源故障均不得截断收尾。"""
         with self._lock:
+            egg_run = self._egg_thief_run
+            if egg_run is not None:
+                egg_run.cancel_event.set()
             self._shutting_down = True
+            self._start_generation += 1
             self._actions.clear()
             self._pending_starts.clear()
             worker = self._action_thread
+            task, runner = self.task, self.runner
             panic, self._panic = self._panic, None
             start_hk, self._start_hotkey = self._start_hotkey, None
             recording = self._recording_lease
             manual = self._manual_lease
-        if manual is not None:
-            manual[1]()
-        if recording is not None:
-            recording[1]()
-        if panic is not None:
-            panic.stop()
-        if start_hk is not None:
-            start_hk.stop()
-        if self.task is not None:
-            self.task.exit_event.set()
-        if self.runner is not None:
-            self.runner.exit_event.set()
+        for owner in (task, runner):
+            event = getattr(owner, 'exit_event', None)
+            if event is not None:
+                event.set()
+        completed = runner is None
+        try:
+            if runner is not None:
+                completed = runner.stop()
+                if not completed:
+                    logger.error('engine shutdown: task/input cleanup not confirmed')
+        except Exception:
+            logger.exception('engine shutdown error')
+        for close in (manual[1] if manual else None, recording[1] if recording else None,
+                      panic.stop if panic else None, start_hk.stop if start_hk else None):
+            if close is not None:
+                try:
+                    close()
+                except Exception:
+                    logger.exception('engine shutdown resource cleanup failed')
         if worker is not None and worker is not threading.current_thread():
             worker.join(timeout=2.0)
             if worker.is_alive():
                 logger.error('engine shutdown waiting for active command; task exit requested')
-                return
-        try:
-            if self.runner is not None and not self.runner.stop():
-                logger.error('engine shutdown: task/input cleanup not confirmed')
-        except Exception:
-            logger.error('engine shutdown error: %s', traceback.format_exc())
+        if completed and egg_run is not None:
+            if getattr(task, '_egg_thief_once', None) is egg_run:
+                task._egg_thief_once = None
+            finish_egg_run(egg_run, 'cancelled', '应用关闭')
 
     # ── 状态快照 ─────────────────────────────────────────────
 
@@ -748,6 +813,12 @@ class EngineRuntime:
             phase = '待机'
         state = {'phase': phase, 'running': running, 'paused': paused, 'enabled': enabled,
                  'recording_active': recording, 'preparing': preparing, 'info': info, 'elapsed': self.elapsed(), 'boot_error': self._boot_error or ''}
+        egg_run = getattr(self, '_egg_thief_run', None)
+        if egg_run is not None:
+            state['egg_thief'] = egg_run.snapshot()
+            if egg_run.cancel_event.is_set() and state['egg_thief'].get('status') in ('preparing', 'running'):
+                state['egg_thief']['status'] = 'cancelling'
+            state['task_kind'] = 'egg_thief' if state['egg_thief'].get('status') in ('preparing', 'running', 'cancelling') else None
         from src.tasks.input_track_display import project_input_track
         project_input_track(task, state)
         state['patrol'] = _project_patrol(task, state, plan, stopping=getattr(self.runner, 'stopping', False))

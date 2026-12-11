@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { isTaskActive } from './patrol-state'
 import { refreshConfigSchema, refreshLiveData } from './queries'
 import { wsUrl } from './api'
+import { eggThiefStatusKey } from './useEggThiefResults'
 import type { ServerEvent } from './types'
 import { useEngine } from '@/stores/engine'
 
@@ -36,8 +37,18 @@ export function useEngineStream() {
           return
         }
         if (msg.type === 'state') {
-          const wasActive = isTaskActive(useEngine.getState().snapshot)
+          const previous = useEngine.getState().snapshot
+          const wasActive = isTaskActive(previous)
           setSnapshot(msg.data)
+          const egg = msg.data.egg_thief
+          if (egg) {
+            qc.setQueryData(eggThiefStatusKey(egg.map_id, egg.cycle_start), egg)
+            if (previous.egg_thief?.results_revision !== egg.results_revision || previous.egg_thief?.cycle_start !== egg.cycle_start ||
+                previous.egg_thief?.status !== egg.status) {
+              void qc.invalidateQueries({ queryKey: ['egg-thief-results', egg.map_id] })
+              void qc.invalidateQueries({ queryKey: ['egg-thief-candidates', egg.map_id] })
+            }
+          }
           if (wasActive !== isTaskActive(msg.data)) refreshLiveData(qc)
           // 初始化快照没有 recording_active；首个真实任务快照也补偿错过的就绪事件。
           if (!realTaskSeen && typeof msg.data.recording_active === 'boolean') {

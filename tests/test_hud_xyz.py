@@ -167,7 +167,8 @@ class XyzPublishTests(unittest.TestCase):
         terrain = SimpleNamespace(live_est_z=Mock(return_value=12.5))
         runner = SimpleNamespace(task=SimpleNamespace(config={'追踪距离Z校正': True}),
                                  controller=SimpleNamespace(), _last_publish_at=10.,
-                                 PUBLISH_INTERVAL=1., _terrain_alt=terrain)
+                                 PUBLISH_INTERVAL=1., _terrain_alt=terrain,
+                                 _is_pose_verified=lambda *a: False)
         AutopilotPatrolRunner._publish(runner, 10., frame)
         self.assertIs(runner.task._hud_xyz, True)
         self.assertEqual(runner.task._hud_z, 12.5)
@@ -193,7 +194,8 @@ class XyzPublishTests(unittest.TestCase):
                                      config={'追踪距离Z校正': True}),
                                  controller=SimpleNamespace(), writer=None, _aa_io_failure=None,
                                  _receive_io=lambda: None,
-                                 _last_publish_at=10., PUBLISH_INTERVAL=1., _terrain_alt=terrain)
+                                 _last_publish_at=10., PUBLISH_INTERVAL=1., _terrain_alt=terrain,
+                                 _is_pose_verified=lambda *a: False)
         AAPatrolRunner._publish(runner, 10., frame)
         self.assertIs(runner.task._hud_xyz, True)
         self.assertEqual(runner.task._hud_z, -4.5)

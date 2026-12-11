@@ -1,4 +1,6 @@
+import type { EggThiefCandidates, EggThiefHistory, EggThiefPlan, EggThiefResults, EggThiefStatus } from './egg-thief'
 import type {
+  FarmProfile,
   HealthStatus,
   ChildSessionConfig,
   ChildSessionStatus,
@@ -254,6 +256,22 @@ export const api = {
     return blob
   },
   eggs: (mid: string) => get<{ data: DiscoveryData }>(`/api/maps/${mid}/eggs`).then((r) => r.data),
+  eggThiefCandidates: (mid: string, includeSuspected: boolean, signal?: AbortSignal) =>
+    request<EggThiefCandidates>(`/api/maps/${encodeURIComponent(mid)}/egg-thief/candidates?include_suspected=${includeSuspected}`, { signal, cache: 'no-store' }),
+  eggThiefPreview: (mid: string, targetIds: string[], includeSuspected: boolean) =>
+    post<EggThiefPlan>(`/api/maps/${encodeURIComponent(mid)}/egg-thief/preview`, { target_ids: targetIds, include_suspected: includeSuspected }),
+  eggThiefStart: (mid: string, planId: string) =>
+    post<{ ok: true; egg_thief: EggThiefStatus }>(`/api/maps/${encodeURIComponent(mid)}/egg-thief/start`, { plan_id: planId }),
+  eggThiefStatus: (mid: string, signal?: AbortSignal) =>
+    request<EggThiefStatus>(`/api/maps/${encodeURIComponent(mid)}/egg-thief/status`, { signal, cache: 'no-store' }),
+  eggThiefResults: (mid: string, signal?: AbortSignal) =>
+    request<EggThiefResults>(`/api/maps/${encodeURIComponent(mid)}/egg-thief/results`, { signal, cache: 'no-store' }),
+  eggThiefHistory: (mid: string, signal?: AbortSignal) =>
+    request<EggThiefHistory>(`/api/maps/${encodeURIComponent(mid)}/egg-thief/history`, { signal, cache: 'no-store' }),
+  eggThiefSkip: (mid: string, runId: string, targetId: string, attemptId: string) =>
+    post<{ ok: true; egg_thief: EggThiefStatus }>(`/api/maps/${encodeURIComponent(mid)}/egg-thief/skip`, {
+      run_id: runId, target_id: targetId, attempt_id: attemptId,
+    }),
 
   recording: (signal: AbortSignal) => request<{ ok: true; recording: ManualRecording }>('/api/recording', { signal, cache: 'no-store' }).then(r => r.recording),
   recordingStart: (map_id: string, takeoff_mode: TakeoffMode) =>
@@ -283,7 +301,7 @@ export const api = {
   resetSpecialKiboAlarmSound: () => request<SpecialKiboAlarmSettings>('/api/special-kibo-alarm/sound', { method: 'DELETE' }),
   testSpecialKiboAlarmSound: () => post<{ ok: true }>('/api/special-kibo-alarm/test', {}),
   uiPreferences: () => request<import('./types').UiPreferencesResponse>('/api/ui-preferences', { cache: 'no-store' }),
-  setUiPreferences: (patch: Partial<Pick<import('./types').UiPreferences, 'last_map_id' | 'persistent_coordinates' | 'persistent_scan' | 'persistent_auto_refresh' | 'persistent_coverage' | 'special_icon_model'>>) =>
+  setUiPreferences: (patch: Partial<Pick<import('./types').UiPreferences, 'last_map_id' | 'persistent_coordinates' | 'persistent_scan' | 'persistent_auto_refresh' | 'persistent_coverage' | 'special_icon_model' | 'game_map_overlay_enabled'>>) =>
     post<import('./types').UiPreferencesResponse>('/api/ui-preferences', patch),
   specialIconModel: () => request<import('./types').SpecialIconModelResponse>('/api/special-icon-model', { cache: 'no-store' }),
   recordingDraft: (session_id: string, smoothing: number, signal?: AbortSignal) =>
@@ -450,6 +468,251 @@ export const api = {
       `/api/schedules/${encodeURIComponent(id)}/run-now`,
       {},
     ),
+  shinyPlusStatus: () => get<ShinyPlusStatus>('/api/shiny-plus/status'),
+  shinyPlusCatalog: (mapId: string) =>
+    get<ShinyPlusCatalog>(`/api/shiny-plus/catalog?map_id=${encodeURIComponent(mapId)}`),
+  shinyPlusPlan: (body: ShinyPlusPlanRequest) => post<ShinyPlusPlanResponse>('/api/shiny-plus/plan', body),
+  shinyLabStatus: () => get<Record<string, unknown>>('/api/shiny-lab/status'),
+  shinyLabConfig: (body: Record<string, unknown>) => post<Record<string, unknown>>('/api/shiny-lab/config', body),
+  shinyLabProbeStart: (mapId: string) => post<Record<string, unknown>>('/api/shiny-lab/probe/start', { map_id: mapId }),
+  shinyLabProbeStop: () => post<Record<string, unknown>>('/api/shiny-lab/probe/stop', {}),
+  shinyLabSelfTest: () => post<Record<string, unknown>>('/api/shiny-lab/selftest', {}),
+  shinyLabTrackARoutes: (mapId: string) =>
+    get<Record<string, unknown>>(`/api/shiny-lab/track-a/routes?map_id=${encodeURIComponent(mapId)}`),
+  shinyLabTrackAConvert: (mapId: string, sourceRouteId: string) =>
+    post<Record<string, unknown>>('/api/shiny-lab/track-a/convert', { map_id: mapId, source_route_id: sourceRouteId }),
+  shinyLabTrackASaveFences: (mapId: string, routeId: string, fences: Record<string, unknown>[]) =>
+    post<Record<string, unknown>>('/api/shiny-lab/track-a/fences', { map_id: mapId, route_id: routeId, fences }),
+  shinyLabTrackASimulate: (mapId: string, routeId: string) =>
+    post<Record<string, unknown>>('/api/shiny-lab/track-a/simulate', { map_id: mapId, route_id: routeId }),
+  shinyLabExperienceGraph: (mapId: string) =>
+    get<Record<string, unknown>>(`/api/shiny-lab/experience-graph?map_id=${encodeURIComponent(mapId)}`),
+  shinyLabTrackBOverview: (mapId: string) =>
+    get<Record<string, unknown>>(`/api/shiny-lab/track-b/overview?map_id=${encodeURIComponent(mapId)}`),
+  shinyLabTrackBPlan: (mapId: string, targetNodeIds: string[] | null, hybridFlightThresholdM = 65) =>
+    post<Record<string, unknown>>('/api/shiny-lab/track-b/plan', {
+      map_id: mapId,
+      target_node_ids: targetNodeIds,
+      hybrid_flight_threshold_m: hybridFlightThresholdM,
+    }),
+  shinyLabTrackBBlacklist: (mapId: string, edgeId: string, clear = false) =>
+    post<Record<string, unknown>>('/api/shiny-lab/track-b/blacklist', {
+      map_id: mapId,
+      edge_id: edgeId,
+      clear,
+    }),
+  shinyLabNoMeshStart: (body: Record<string, unknown>) =>
+    post<Record<string, unknown>>('/api/shiny-lab/no-mesh/start', body),
+  shinyLabMeshStart: (body: Record<string, unknown>) =>
+    post<Record<string, unknown>>('/api/shiny-lab/mesh/start', body),
+  shinyLabRoutes: (mapId: string) =>
+    get<ShinyLabRoutesResponse>(`/api/shiny-lab/routes?map_id=${encodeURIComponent(mapId)}`),
+  shinyLabCreateNoMeshRoute: (body: Record<string, unknown>) =>
+    post<{ ok: boolean; error?: string; route?: Route; no_mesh?: Route[] }>(
+      '/api/shiny-lab/routes/no-mesh',
+      body,
+    ),
+  shinyLabOptimizeNoMeshPath: (body: { map_id: string; waypoints: unknown[]; max_seg_m?: number; mode?: 'ground' | 'flight' | 'hybrid'; hard_fences?: unknown[]; no_mesh?: boolean }) =>
+    post<{ ok: boolean; error?: string; mode?: string; waypoints?: Route['waypoints']; added_count?: number; phases?: Record<string, number>; navmesh_used?: boolean }>(
+      '/api/shiny-lab/routes/no-mesh/optimize-path',
+      body,
+    ),
+  shinyWorkshopCatalog: (mapId: string) =>
+    request<{
+      ok: boolean
+      map_id: string
+      nav2d_available?: boolean
+      mesh_available: boolean
+      error?: string
+      species: { species_id: string; name: string; portrait_key: string; count: number; points: [number, number][] }[]
+    }>(`/api/shiny-workshop/catalog?map_id=${encodeURIComponent(mapId)}`),
+  shinyWorkshopPlan: (body: {
+    map_id: string
+    species?: string[]
+    selected_points?: { x: number; y: number; name?: string; species?: string[] }[]
+    hard_fences?: unknown[]
+    zone_radius_m?: number
+    patrol_loop_repeats?: number
+    realtime_astar?: boolean
+  }) =>
+    post<{ ok: boolean; error?: string; nav2d_used?: boolean; mesh_used?: boolean; route?: Route; zone_count?: number; waypoint_count?: number }>(
+      '/api/shiny-workshop/plan',
+      body,
+    ),
+  shinyWorkshopInsetLoop: (body: {
+    map_id: string
+    soft_fence: [number, number][]
+    hard_fences?: unknown[]
+    inset_ratio?: number
+  }) =>
+    post<{ ok: boolean; patrol_loop: [number, number][] }>(
+      '/api/shiny-workshop/inset-loop',
+      body,
+    ),
+  shinyWorkshopGenerateHardFences: (body: {
+    map_id: string
+    waypoints: unknown[]
+    buffer_m?: number
+  }) =>
+    post<{ ok: boolean; nav2d_available?: boolean; mesh_available?: boolean; source?: string; count?: number; error?: string; hard_fences: { id: string; name?: string; source?: string; points: [number, number][] }[] }>(
+      '/api/shiny-workshop/generate-hard-fences',
+      body,
+    ),
+  shinyLabCreateMeshRoute: (body: Record<string, unknown>) =>
+    post<{ ok: boolean; error?: string; route?: Route; mesh?: Route[]; segment?: ShinyPlusSegment }>(
+      '/api/shiny-lab/routes/mesh',
+      body,
+    ),
+  shinyLabDeleteRoute: (mapId: string, routeId: string) =>
+    request<ShinyLabRoutesResponse>(
+      `/api/shiny-lab/routes/${encodeURIComponent(routeId)}?map_id=${encodeURIComponent(mapId)}`,
+      { method: 'DELETE' },
+    ),
+  shinyLabStartRoute: (mapId: string, routeId: string, body?: Record<string, unknown>) =>
+    post<Record<string, unknown>>(
+      `/api/shiny-lab/routes/${encodeURIComponent(routeId)}/start?map_id=${encodeURIComponent(mapId)}`,
+      { map_id: mapId, ...(body ?? {}) },
+    ),
+  shinyWorkshopGlobalPrefs: () =>
+    get<{ ok: boolean; prefs: ShinyGlobalPrefs }>('/api/shiny-workshop/global-prefs'),
+  shinyWorkshopSaveGlobalPrefs: (body: { force_realtime_astar?: boolean; rotation?: Partial<FarmProfile> }) =>
+    post<{ ok: boolean; prefs: ShinyGlobalPrefs }>('/api/shiny-workshop/global-prefs', body),
+  shinyWorkshopHistory: (mapId?: string) =>
+    get<{ ok: boolean; records: ShinyHistoryRecord[] }>(
+      mapId ? `/api/shiny-workshop/history?map_id=${encodeURIComponent(mapId)}` : '/api/shiny-workshop/history',
+    ),
+  shinyWorkshopHistoryDelete: (recordId: string, mapId?: string) =>
+    request<{ ok: boolean; deleted: boolean; records: ShinyHistoryRecord[] }>(
+      mapId
+        ? `/api/shiny-workshop/history/${encodeURIComponent(recordId)}?map_id=${encodeURIComponent(mapId)}`
+        : `/api/shiny-workshop/history/${encodeURIComponent(recordId)}`,
+      { method: 'DELETE' },
+    ),
+  shinyWorkshopHistoryClear: (mapId?: string) =>
+    request<{ ok: boolean; deleted_count: number; records: ShinyHistoryRecord[] }>(
+      mapId ? `/api/shiny-workshop/history?map_id=${encodeURIComponent(mapId)}` : '/api/shiny-workshop/history',
+      { method: 'DELETE' },
+    ),
+  shinyWorkshopHistoryImageUrl: (filename: string) =>
+    `/api/shiny-workshop/history/image/${encodeURIComponent(filename)}`,
+}
+
+export interface ShinyGlobalPrefs {
+  force_realtime_astar: boolean
+  rotation: Partial<FarmProfile>
+}
+
+export interface ShinyHistoryRecord {
+  id: string
+  timestamp: string
+  unix_ts: number
+  map_id: string
+  route_id: string
+  route_name: string
+  position: [number, number]
+  detail: string
+  buoy_level: 'low' | 'medium' | 'high' | string
+  image: string
+  image_url?: string
+  elapsed_s: number
+  fights: number
+  stations_done: number
+  tp_name: string
+  tp_return_ok: boolean
+}
+
+export interface ShinyLabRoutesResponse {
+  ok: boolean
+  map_id: string
+  no_mesh: Route[]
+  mesh: Route[]
+}
+
+export interface ShinyPlusStatus {
+  ok: boolean
+  available: boolean
+  maps: string[]
+}
+
+export interface ShinyPlusSpawn {
+  point_id: string
+  name: string
+  category: string
+  x: number
+  y: number
+  nav_x: number
+  nav_y: number
+}
+
+export interface ShinyPlusSpecies {
+  name: string
+  category: string
+  count: number
+  spawn_ids: string[]
+}
+
+export interface ShinyPlusTeleport {
+  name: string
+  x: number
+  y: number
+  in_nav: boolean
+}
+
+export interface ShinyPlusCatalog {
+  ok: boolean
+  available: boolean
+  map_id: string
+  map_name?: string
+  units_per_meter?: number
+  nav_bounds?: { min_x: number; max_x: number; min_y: number; max_y: number }
+  nav_grid_size?: number
+  nav_cell_m?: number
+  nav_mask_png?: string
+  species: ShinyPlusSpecies[]
+  spawns: ShinyPlusSpawn[]
+  teleports: ShinyPlusTeleport[]
+}
+
+export interface ShinyPlusPlanRequest {
+  map_id: string
+  spawn_ids?: string[]
+  species?: string[]
+  radius_m?: number
+  max_seg_dist_m?: number
+  max_segments?: number
+  combat_preset?: 'single_basic' | 'basic_e' | 'smart_mash'
+  ranged_char?: number
+  loop_mode?: 'once' | 'rounds' | 'minutes' | 'infinite'
+  loop_value?: number
+  route_prefix?: string
+  save?: boolean
+  activate?: boolean
+}
+
+export interface ShinyPlusSegment {
+  index: number
+  name: string
+  species: string[]
+  spawn_count: number
+  spawns: ShinyPlusSpawn[]
+  teleport: ShinyPlusTeleport | null
+  activity_polygon: [number, number][]
+  walkable_area_m2: number
+  astar_path: [number, number][]
+  path_length_m: number
+}
+
+export interface ShinyPlusPlanResponse {
+  ok: boolean
+  error?: string
+  map_id: string
+  selected_count: number
+  segment_count: number
+  auto_split: boolean
+  segments: ShinyPlusSegment[]
+  saved?: boolean
+  saved_ids?: string[]
+  saved_names?: string[]
 }
 
 export type ScheduleKind = 'daily' | 'once' | 'interval'

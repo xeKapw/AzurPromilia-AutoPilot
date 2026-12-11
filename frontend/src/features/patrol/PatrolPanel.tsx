@@ -3,6 +3,7 @@ import { ChevronDown, CircleHelp, MapPin, Pause, Play, RotateCcw, Settings, Squa
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { Panel } from '@/components/shell/Panel'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Segmented } from '@/components/ui/segmented'
 import { Tip } from '@/components/ui/tooltip'
@@ -98,46 +99,56 @@ export function PatrolPanel({ purpose = 'patrol' }: { purpose?: 'patrol' | 'farm
   const settings = (
     <Popover>
       <PopoverTrigger asChild>
-        <Button size="lg" variant="outline" aria-label="巡航设置" className="size-11 shrink-0 px-0">
+        <Button size="lg" variant="outline" aria-label={purpose === 'farm' ? '刷闪设置' : '巡航设置'} className="size-11 shrink-0 px-0">
           <Settings />
         </Button>
       </PopoverTrigger>
-      <PopoverContent side="top" align="end" className="max-h-[70vh] w-[min(92vw,380px)] overflow-y-auto p-3">
-        <div className="flex min-w-0 flex-col gap-3">
-          <DetectorModelSwitch locked={locked} />
-          {schema.data?.ready && (
-            <ModeSection locked={locked} conversion={conversion} onConversionChange={setConversion} />
+      <PopoverContent side="top" align="end" className="max-h-[70vh] w-[min(92vw,380px)] overflow-y-auto p-3.5">
+        <div className="flex min-w-0 flex-col divide-y divide-border/50 [&>*]:py-3 [&>*:first-child]:pt-0 [&>*:last-child]:pb-0">
+          {purpose === 'farm' ? (
+            <FarmSettingsControls locked={locked || readonly} />
+          ) : (
+            <>
+              <div className="min-w-0 space-y-2.5">
+                <DetectorModelSwitch locked={locked} />
+                {schema.data?.ready && (
+                  <ModeSection locked={locked} conversion={conversion} onConversionChange={setConversion} />
+                )}
+              </div>
+              <div className="min-w-0">
+                <section aria-label="快扫" className="flex items-center justify-between gap-3">
+                  <p className="whitespace-nowrap text-xs font-medium text-foreground">快扫</p>
+                  <Segmented
+                    compact
+                    aria-label="快扫模式"
+                    className="w-32 shrink-0 [&_button]:whitespace-nowrap"
+                    value={quickScanOn ? 'on' : 'off'}
+                    options={[
+                      { value: 'off', label: '关', disabled: quickScanDisabled, hint: '标准 50m 走廊' },
+                      { value: 'on', label: '开', disabled: quickScanDisabled, hint: '78m 宽走廊 + 1/2/3 轮切刷新' },
+                    ]}
+                    onValueChange={(next) => hudWrite.mutate({ key: '快速扫描刷新', value: next === 'on' })}
+                  />
+                </section>
+                <p className="mt-1 text-right text-[11px] text-muted-foreground">
+                  {quickScanOn ? '当前显示：78m 快扫航线（旧 50m 已隐藏）' : '当前显示：50m 标准航线（78m 快扫已隐藏）'}
+                </p>
+              </div>
+            </>
           )}
-          <div className="min-w-0">
-            <section aria-label="快扫" className="flex items-center justify-between gap-3">
-              <p className="whitespace-nowrap text-[13px] font-semibold text-foreground">快扫</p>
-              <Segmented
-                aria-label="快扫模式"
-                className="h-8 w-32 shrink-0 rounded-lg p-0"
-                value={quickScanOn ? 'on' : 'off'}
-                options={[
-                  { value: 'off', label: '关', disabled: quickScanDisabled, hint: '标准 50m 走廊' },
-                  { value: 'on', label: '开', disabled: quickScanDisabled, hint: '78m 宽走廊 + 1/2/3 轮切刷新' },
-                ]}
-                onValueChange={(next) => hudWrite.mutate({ key: '快速扫描刷新', value: next === 'on' })}
-              />
-            </section>
-            <p className="mt-1 text-right text-[11px] text-muted-foreground">
-              {quickScanOn ? '当前显示：78m 快扫航线（旧 50m 已隐藏）' : '当前显示：50m 标准航线（78m 快扫已隐藏）'}
-            </p>
-          </div>
           <PatrolLoopControl locked={locked || readonly} />
           <div className="min-w-0">
             <div className="flex items-center justify-between gap-3">
               <span className="flex min-w-0 items-center gap-1.5">
-                <span className="whitespace-nowrap text-[13px] font-semibold text-foreground">游戏内巡航 HUD</span>
+                <span className="whitespace-nowrap text-xs font-medium text-foreground">游戏内巡航 HUD</span>
                 <Tip content="运行时在游戏画面叠加状态提示" side="top">
                   <CircleHelp className="size-3.5 shrink-0 text-muted-foreground" />
                 </Tip>
               </span>
               <Segmented
+                compact
                 aria-label="巡航HUD"
-                className="h-8 w-32 shrink-0 rounded-lg p-0"
+                className="w-32 shrink-0 [&_button]:whitespace-nowrap"
                 value={hud?.value === false ? 'off' : 'on'}
                 options={[
                   { value: 'off', label: '关', disabled: locked || readonly || configPending || !hud },
@@ -146,9 +157,11 @@ export function PatrolPanel({ purpose = 'patrol' }: { purpose?: 'patrol' | 'farm
                 onValueChange={(next) => hudWrite.mutate({ key: '游戏内巡航HUD', value: next === 'on' })}
               />
             </div>
+            {hudWrite.error && <p role="alert" className="mt-1.5 text-xs text-destructive">{hudWrite.error.message}</p>}
           </div>
-          {hudWrite.error && <p role="alert" className="text-xs text-destructive">{hudWrite.error.message}</p>}
-          <PatrolScheduleCard readonly={readonly} />
+          <div className="min-w-0">
+            <PatrolScheduleCard readonly={readonly} />
+          </div>
         </div>
       </PopoverContent>
     </Popover>
@@ -195,13 +208,141 @@ export function PatrolPanel({ purpose = 'patrol' }: { purpose?: 'patrol' | 'farm
   )
 }
 
+function FarmSettingsControls({ locked }: { locked: boolean }) {
+  const shinyStopItem = useConfigItem('刷闪遇闪停机起飞')
+  const shinyLevelItem = useConfigItem('刷闪浮标识别档位')
+  const farmLoopItem = useConfigItem('刷怪多线循环')
+  const farmCooldownItem = useConfigItem('刷怪刷新冷却(分钟)')
+  const write = useConfigSet()
+  const configPending = useConfigPending()
+
+  const shinyStopOn = shinyStopItem ? shinyStopItem.value !== false : true
+  const shinyLevelRaw = String(shinyLevelItem?.value ?? 'medium').toLowerCase()
+  const shinyLevel: 'low' | 'medium' | 'high' =
+    shinyLevelRaw === 'low'
+      ? 'low'
+      : shinyLevelRaw === 'high' || shinyLevelRaw === 'ultra'
+        ? 'high'
+        : 'medium'
+  const farmLoopOn = farmLoopItem?.value === true
+  const farmCooldownMin = Number(farmCooldownItem?.value ?? 10) || 10
+  const [cooldownVal, setCooldownVal] = useState(String(farmCooldownMin))
+
+  useEffect(() => {
+    setCooldownVal(String(farmCooldownMin))
+  }, [farmCooldownMin])
+
+  const commitCooldown = (raw: string) => {
+    const parsed = Math.max(0, Math.min(120, Number.parseInt(raw, 10) || 0))
+    setCooldownVal(String(parsed))
+    if (parsed !== farmCooldownMin && !locked && !configPending && farmCooldownItem) {
+      write.mutate({ key: '刷怪刷新冷却(分钟)', value: parsed })
+    }
+  }
+
+  return (
+    <>
+      <div className="min-w-0">
+        <div className="flex items-center justify-between gap-3">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span className="whitespace-nowrap text-xs font-medium text-foreground">遇特殊奇波停机</span>
+            <Tip content="识别 3D 特殊奇波浮标命中后立即截图、报警并传回起点停机" side="top">
+              <CircleHelp className="size-3.5 shrink-0 text-muted-foreground" />
+            </Tip>
+          </span>
+          <Segmented
+            compact
+            aria-label="遇特殊奇波截图回城停机"
+            className="w-32 shrink-0 [&_button]:whitespace-nowrap"
+            value={shinyStopOn ? 'on' : 'off'}
+            options={[
+              { value: 'off', label: '关', disabled: locked || configPending || !shinyStopItem },
+              { value: 'on', label: '开', disabled: locked || configPending || !shinyStopItem },
+            ]}
+            onValueChange={(next) => write.mutate({ key: '刷闪遇闪停机起飞', value: next === 'on' })}
+          />
+        </div>
+        {shinyStopOn && (
+          <div className="mt-2.5 flex items-center justify-between gap-3">
+            <span className="whitespace-nowrap text-xs font-medium text-foreground">3D 浮标识别档位</span>
+            <Segmented
+              compact
+              aria-label="3D 浮标识别档位"
+              className="w-32 shrink-0 [&_button]:whitespace-nowrap"
+              value={shinyLevel}
+              options={[
+                { value: 'low', label: '低', disabled: locked || configPending || !shinyLevelItem },
+                { value: 'medium', label: '中', disabled: locked || configPending || !shinyLevelItem },
+                { value: 'high', label: '高', disabled: locked || configPending || !shinyLevelItem },
+              ]}
+              onValueChange={(v) => {
+                if (locked || configPending || !shinyLevelItem) return
+                const next = v === 'low' || v === 'high' ? v : 'medium'
+                write.mutate({ key: '刷闪浮标识别档位', value: next })
+              }}
+            />
+          </div>
+        )}
+      </div>
+
+      <div className="min-w-0">
+        <div className="flex items-center justify-between gap-3">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span className="whitespace-nowrap text-xs font-medium text-foreground">跨线循环刷闪</span>
+            <Tip content="跑完本轮勾选线路后按刷新周期自动重开（TP1 → TP2 → …）" side="top">
+              <CircleHelp className="size-3.5 shrink-0 text-muted-foreground" />
+            </Tip>
+          </span>
+          <Segmented
+            compact
+            aria-label="跨线循环刷闪"
+            className="w-32 shrink-0 [&_button]:whitespace-nowrap"
+            value={farmLoopOn ? 'on' : 'off'}
+            options={[
+              { value: 'off', label: '关', disabled: locked || configPending || !farmLoopItem },
+              { value: 'on', label: '开', disabled: locked || configPending || !farmLoopItem },
+            ]}
+            onValueChange={(next) => write.mutate({ key: '刷怪多线循环', value: next === 'on' })}
+          />
+        </div>
+        {farmLoopOn && (
+          <div className="mt-2.5 flex items-center justify-between gap-3">
+            <span className="whitespace-nowrap text-xs font-medium text-foreground">每轮奇波刷新冷却</span>
+            <div className="relative flex items-center">
+              <input
+                type="number"
+                min={0}
+                max={120}
+                step={1}
+                aria-label="每轮刷新冷却分钟"
+                disabled={locked || configPending || !farmCooldownItem}
+                value={cooldownVal}
+                onChange={(e) => setCooldownVal(e.target.value)}
+                onBlur={() => commitCooldown(cooldownVal)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') commitCooldown(cooldownVal)
+                }}
+                className="h-7 w-20 rounded-md border border-border bg-background pr-7 pl-2 text-right font-mono text-xs outline-none focus:border-primary disabled:opacity-50"
+              />
+              <span className="pointer-events-none absolute right-2 text-[11px] text-muted-foreground">分</span>
+            </div>
+          </div>
+        )}
+        {write.error && <p role="alert" className="mt-1.5 text-[11px] text-destructive">{write.error.message}</p>}
+      </div>
+    </>
+  )
+}
+
 function PatrolLoopControl({ locked }: { locked: boolean }) {
   const loopItem = useConfigItem('巡航循环次数')
+  const shutdownItem = useConfigItem('循环完成后自动关机')
   const write = useConfigSet()
   const configPending = useConfigPending()
   const current = typeof loopItem?.value === 'number' && Number.isInteger(loopItem.value) ? loopItem.value : 1
   const mode: 'once' | 'infinite' | 'custom' = current === 0 ? 'infinite' : current === 1 ? 'once' : 'custom'
   const [customVal, setCustomVal] = useState(current > 1 ? String(current) : '3')
+  const autoShutdown = shutdownItem?.value === true
 
   useEffect(() => {
     if (current > 1) setCustomVal(String(current))
@@ -217,10 +358,11 @@ function PatrolLoopControl({ locked }: { locked: boolean }) {
   return (
     <div className="min-w-0">
       <div className="flex items-center justify-between gap-3">
-        <span className="whitespace-nowrap text-[13px] font-semibold text-foreground">巡航循环</span>
+        <span className="whitespace-nowrap text-xs font-medium text-foreground">巡航循环</span>
         <Segmented
+          compact
           aria-label="巡航循环模式"
-          className="w-56 shrink-0 h-8 rounded-lg p-0 [&>button]:px-2 [&>button]:whitespace-nowrap"
+          className="w-52 shrink-0 [&_button]:whitespace-nowrap"
           value={mode}
           options={[
             { value: 'once', label: '单轮', disabled },
@@ -235,8 +377,8 @@ function PatrolLoopControl({ locked }: { locked: boolean }) {
         />
       </div>
       {mode === 'custom' && (
-        <div className="mt-2 flex items-center justify-between gap-2 border-t border-border/40 pt-2">
-          <span className="text-[11px] text-muted-foreground">连续执行轮数（含跨图往返）</span>
+        <div className="mt-2.5 flex items-center justify-between gap-3">
+          <span className="whitespace-nowrap text-xs font-medium text-foreground">连续执行轮数（含跨图往返）</span>
           <div className="relative flex items-center">
             <input
               type="number"
@@ -257,18 +399,31 @@ function PatrolLoopControl({ locked }: { locked: boolean }) {
                   if (Number.isFinite(parsed) && parsed >= 2) commit(parsed)
                 }
               }}
-              className="h-6 w-20 rounded-md border border-border bg-background pr-6 pl-2 text-right font-mono text-[11px] outline-none focus:border-primary disabled:opacity-50"
+              className="h-7 w-20 rounded-md border border-border bg-background pr-6 pl-2 text-right font-mono text-xs outline-none focus:border-primary disabled:opacity-50"
             />
-            <span className="pointer-events-none absolute right-2 text-[10px] text-muted-foreground">轮</span>
+            <span className="pointer-events-none absolute right-2 text-[11px] text-muted-foreground">轮</span>
           </div>
         </div>
       )}
-      {mode === 'infinite' && (
+      {mode === 'infinite' ? (
         <p className="mt-1.5 text-[11px] text-muted-foreground">
           跑完当前图或跨图队列后将自动往返循环，直到手动停止或触发急停热键。
         </p>
+      ) : (
+        <label className="mt-2.5 flex cursor-pointer items-center justify-between gap-3">
+          <span>
+            <span className="block text-xs font-medium text-foreground">完成后自动关机</span>
+            <span className="text-[11px] text-muted-foreground">跑完设定轮数后倒计时 30 秒关机（可随时停止取消）</span>
+          </span>
+          <Checkbox
+            aria-label="循环完成后自动关机"
+            checked={autoShutdown}
+            disabled={locked || configPending || !shutdownItem}
+            onCheckedChange={(v) => write.mutate({ key: '循环完成后自动关机', value: v === true })}
+          />
+        </label>
       )}
-      {write.error && <p role="alert" className="mt-1 text-[11px] text-destructive">{write.error.message}</p>}
+      {write.error && <p role="alert" className="mt-1.5 text-[11px] text-destructive">{write.error.message}</p>}
     </div>
   )
 }

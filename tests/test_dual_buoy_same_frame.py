@@ -1,0 +1,137 @@
+"""回归测试：同帧多 3D 浮标（特殊奇波 / 奇波蛋）互斥分配与防区域合并误吞（Issue #28）。"""
+from __future__ import annotations
+
+from collections import OrderedDict
+import threading
+import types
+
+from src.map.discovery_journal import DiscoveryJournal
+from viewer.data import _merge_nearby_regional_groups
+
+
+class _DummySightings:
+    def __init__(self, records):
+        self.records = records
+        self.directory = None
+
+
+class _DummyClock:
+    def __init__(self, t: float):
+        self._t = t
+
+    def time(self) -> float:
+        return self._t
+
+
+def _make_journal(now_ts: float = 1700000000.0) -> DiscoveryJournal:
+    j = object.__new__(DiscoveryJournal)
+    j._shared_runtime = types.SimpleNamespace(
+        lock=threading.RLock(),
+        sources={
+            now_ts: {
+                'frame_id': 24703,
+                'icon_epoch': 1,
+                'run_id': 'run-issue28',
+                'route_id': 'route-felis',
+                'map_id': 'felis',
+                'valid': True,
+            }
+        },
+        fixes={now_ts: {'position': [-490.0, 995.0]}},
+        range_results=OrderedDict(),
+        binder=None,
+    )
+    j._binding_source_valid = lambda src: True
+    j._publish_live_snapshot = lambda: None
+    j._log = lambda *a, **kw: None
+    j._clock = _DummyClock(now_ts)
+    j.map_id = 'felis'
+    j.units = 3.2768
+    j.report = {}
+    j.egg_path = None
+    j._egg_dirty = False
+    j._egg_pending_evidence = []
+    j._spawn_points_3d = ()
+    j.fixed_catalog = {}
+    j.eggs = []
+    j.sightings = _DummySightings([])
+    return j
+
+
+def test_same_frame_dual_special_buoys_keep_two_records():
+    now_ts = 1700000000.0
+    j = _make_journal(now_ts)
+    j.sightings.records.append({
+        'id': 'icon_0002',
+        'run_id': 'run-issue28',
+        'route_id': 'route-felis',
+        'map_id': 'felis',
+        'first_seen': now_ts - 1.0,
+        'last_seen': now_ts - 0.2,
+        'capture_timestamp': now_ts - 0.2,
+        'frame_id': 24700,
+        'observations': 5,
+        'edge_clamped': False,
+        'bearing_track': [{'t': now_ts - 0.2, 'apparent_m': 44.0, 'edge_clamped': False}],
+    })
+    readings = [
+        types.SimpleNamespace(category='special', icon_center=(426.5, 721.2), text_box=(410, 740, 32, 16), text='80m', distance_m=80, confidence=0.92),
+        types.SimpleNamespace(category='special', icon_center=(692.3, 854.1), text_box=(676, 872, 32, 16), text='46m', distance_m=46, confidence=0.95),
+    ]
+    res = types.SimpleNamespace(
+        captured_at=now_ts, frame_id=24703, epoch=1,
+        context=('run-issue28', 'route-felis', 'felis'),
+        status='ok', icon_counts={'special': 2, 'egg': 0}, readings=readings,
+    )
+    j.accept_world_range(res)
+    assert len(j.sightings.records) == 2
+    r0, r1 = j.sightings.records
+    assert r0['id'] == 'icon_0002' and r0['ocr_distance_m'] == 46
+    assert r1['id'].startswith('world_sp_') and r1['ocr_distance_m'] == 80
+    assert 24703 in r0['co_frame_buoy_ids'] and 24703 in r1['co_frame_buoy_ids']
+
+
+def test_same_frame_dual_egg_buoys_keep_two_records():
+    now_ts = 1700000000.0
+    j = _make_journal(now_ts)
+    j.eggs.append({
+        'id': 'egg_0001',
+        'run_id': 'run-issue28',
+        'map_id': 'felis',
+        'first_seen': now_ts - 1.0,
+        'last_seen': now_ts - 0.2,
+        'capture_timestamp': now_ts - 0.2,
+        'frame_id': 24700,
+        'observations': 3,
+        'edge_clamped': False,
+        'bearing_track': [{'t': now_ts - 0.2, 'apparent_m': 40.0, 'edge_clamped': False}],
+    })
+    readings = [
+        types.SimpleNamespace(category='egg', icon_center=(320.0, 500.0), text_box=(305, 520, 30, 14), text='75m', distance_m=75, confidence=0.91),
+        types.SimpleNamespace(category='egg', icon_center=(710.0, 620.0), text_box=(695, 640, 30, 14), text='42m', distance_m=42, confidence=0.94),
+    ]
+    res = types.SimpleNamespace(
+        captured_at=now_ts, frame_id=24703, epoch=1,
+        context=('run-issue28', 'route-felis', 'felis'),
+        status='ok', icon_counts={'special': 0, 'egg': 2}, readings=readings,
+    )
+    j.accept_world_range(res)
+    assert len(j.eggs) == 2
+
+
+def test_co_frame_dual_buoys_not_collapsed_by_regional_merge():
+    now_ts = 1700000000.0
+    g1 = {
+        'map_id': 'felis', 'cycle_start': 100, 'spans_refresh': False,
+        'units_per_meter': 3.2768, 'position': [-552.1, 1135.5], 'position_allowed': True,
+        'suspected': False, 'observations': 10, 'last_seen': now_ts,
+        '_co_frame_buoy_keys': [('run-issue28', '24703')],
+    }
+    g2 = {
+        'map_id': 'felis', 'cycle_start': 100, 'spans_refresh': False,
+        'units_per_meter': 3.2768, 'position': [-520.0, 1135.5], 'position_allowed': True,
+        'suspected': True, 'observations': 1, 'last_seen': now_ts,
+        '_co_frame_buoy_keys': [('run-issue28', '24703')],
+    }
+    merged = _merge_nearby_regional_groups([g1, g2], persistent=False, radius_m=38.0)
+    assert len(merged) == 2

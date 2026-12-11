@@ -125,13 +125,23 @@ class MapRegistration:
 
 
 class GameMapOverlay:
-    def __init__(self, root, url):
+    def __init__(self, root, url, *, enabled: bool = True):
         self.root, self.url = root, url
+        self._enabled = bool(enabled)
         self.stopped = threading.Event()
         self.current: MapView | None = None
         self.overlay_hwnd = 0
         self.worker = threading.Thread(target=self._observe, name='game-map-observer', daemon=True)
         self.window = None
+
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
+
+    def set_enabled(self, enabled: bool) -> None:
+        self._enabled = bool(enabled)
+        if not self._enabled:
+            self.current = None
 
     def start(self):
         self.worker.start()
@@ -159,6 +169,11 @@ class GameMapOverlay:
         try:
             while not self.stopped.wait(.24 if self.current else 1.0):
                 try:
+                    if not self._enabled:
+                        if self.current is not None:
+                            self.current = None
+                        source.close()
+                        continue
                     target = source.foreground()
                     if not target or win32gui.GetForegroundWindow() not in (target[0], self.overlay_hwnd):
                         self.current = None
@@ -185,6 +200,8 @@ class GameMapOverlay:
                     if ((self.window is None or not self.window.is_alive())
                             and time.monotonic() - last_window_start > 30):
                         last_window_start = time.monotonic()
+                        log.info('Game map overlay matched map=%s bounds=%s, starting overlay window',
+                                 self.current.map_id, self.current.bounds)
                         self.window = threading.Thread(target=run_window, args=(self,), name='game-map-window', daemon=True)
                         self.window.start()
                 except Exception:

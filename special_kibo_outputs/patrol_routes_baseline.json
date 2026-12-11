@@ -1719,56 +1719,33 @@
             }
           ]
         },
-        "farm-491a45dd-e920-43ac-be55-9432a3aa50fe": {
-          "id": "farm-491a45dd-e920-43ac-be55-9432a3aa50fe",
-          "name": "刷蝶测试（无法实用）",
+        "shiny-360776ed-a6bb-4a67-aada-a73970bf7f5e": {
+          "id": "shiny-360776ed-a6bb-4a67-aada-a73970bf7f5e",
+          "name": "刷闪测试A",
+          "updatetime": "2026-12-12T05:36:39+08:00",
           "farm_profile": {
             "purpose": "shiny",
             "loop_mode": "once",
-            "loop_value": 3,
+            "loop_value": 1,
             "roam_shape": "zone",
-            "fence_radius_m": 30.0,
+            "fence_radius_m": 20.0,
             "actions": [
-              "e",
-              "q",
-              "r",
-              "e",
-              "lmb",
-              "lmb",
-              "lmb",
-              "wait:0.5",
-              "lmb",
-              "lmb",
-              "e",
-              "wait:0.5",
               "2",
               "e",
-              "q",
-              "lmb",
-              "lmb",
-              "e",
-              "wait:0.5",
-              "3",
-              "q",
-              "e",
-              "lmb",
-              "lmb",
-              "e",
-              "wait:0.5",
-              "1",
-              "e",
-              "q",
               "r",
+              "1",
+              "q",
               "e",
               "lmb",
               "lmb",
               "lmb",
-              "wait:0.5",
-              "lmb",
-              "lmb",
-              "wait:0.5"
+              "r",
+              "3",
+              "e",
+              "1"
             ],
             "target_name": "",
+            "scan_switch_enabled": true,
             "refresh_interval_s": 0.0,
             "refresh_keys": [
               "1",
@@ -1776,11 +1753,14 @@
               "3"
             ],
             "suspected_action": "pause",
+            "use_q": true,
+            "use_e": true,
+            "use_r": true,
             "auto_ult_switch": false,
-            "low_hp_switch": true,
+            "low_hp_switch": false,
             "auto_f_break": true,
-            "ranged_pull_char": 2,
-            "ranged_pull_next_char": 1,
+            "ranged_pull_char": 0,
+            "ranged_pull_next_char": 0,
             "smart_mash": true,
             "smart_mash_chars": [
               1,
@@ -1790,31 +1770,26 @@
             "smart_mash_main_char": 1,
             "smart_mash_main_s": 24.0,
             "smart_mash_sub_s": 6.0,
-            "smart_mash_combo_char": 1,
-            "smart_mash_combo": [
-              "lmb_hold",
-              "lmb",
-              "lmb",
-              "lmb",
-              "wait:0.45",
-              "lmb",
-              "lmb_hold"
-            ],
-            "smart_mash_r_after_s": 4.6,
+            "smart_mash_combo_char": 0,
+            "smart_mash_combo": [],
+            "smart_mash_r_after_s": 4.5,
             "smart_mash_e_after_s": 2.5,
             "step_interval_ms": 140,
             "lmb_hold_s": 0.65,
-            "rotation_name": "双辅保主C轴",
+            "rotation_name": "智能滚键盘",
             "char_roles": {
               "1": "主C",
-              "2": "治疗辅",
-              "3": "增益辅"
-            }
+              "2": "辅助",
+              "3": "副C"
+            },
+            "patrol_loop_inset": 0.4,
+            "patrol_loop_repeats": 1,
+            "realtime_astar": true
           },
           "actions_version": 1,
           "waypoints": [
             {
-              "id": "wp-ab457fe0-b518-4c93-bd99-bd3e8ce11d6a",
+              "id": "wp-4f142126-5e38-42a6-97df-e9ccf4a037dc",
               "x": -1219.1,
               "y": 824.4,
               "name": "Boss · 森彩灵蝶",
@@ -1831,9 +1806,9 @@
               }
             },
             {
-              "id": "wp-24bcd734-b933-418c-92fc-f20ec046cfbd",
-              "x": -1197.9994571140273,
-              "y": 551.9954804978051,
+              "id": "wp-70224fe0-211f-4176-8f93-13a7567975f0",
+              "x": -1161.8923990693575,
+              "y": 543.3261396883131,
               "name": "",
               "must_reach": false,
               "altitude_seconds": 0.0,
@@ -1842,13 +1817,89 @@
               "actions": [],
               "farm_seconds": 45.0,
               "farm_mode": "orbit",
-              "farm_fence_radius_m": 28.0,
-              "farm_idle_leave_s": 8.0
+              "farm_fence_radius_m": 20.0,
+              "farm_idle_leave_s": 8.0,
+              "soft_fence": [
+                [
+                  -1161.89,
+                  477.79
+                ],
+                [
+                  -1083.85,
+                  487.22
+                ],
+                [
+                  -1071.63,
+                  534.84
+                ],
+                [
+                  -1107.67,
+                  594.7
+                ],
+                [
+                  -1158.51,
+                  601.13
+                ],
+                [
+                  -1201.64,
+                  581.82
+                ],
+                [
+                  -1247.33,
+                  581.19
+                ],
+                [
+                  -1278.2,
+                  559.95
+                ],
+                [
+                  -1217.08,
+                  491.07
+                ]
+              ],
+              "patrol_loop": [
+                [
+                  -1236.38,
+                  542.57
+                ],
+                [
+                  -1215.15,
+                  561.23
+                ],
+                [
+                  -1182.97,
+                  570.89
+                ],
+                [
+                  -1156.96,
+                  585.92
+                ],
+                [
+                  -1127.47,
+                  582.65
+                ],
+                [
+                  -1099.61,
+                  553.16
+                ],
+                [
+                  -1114.36,
+                  540.05
+                ],
+                [
+                  -1144.37,
+                  497.5
+                ],
+                [
+                  -1202.83,
+                  502.37
+                ]
+              ]
             },
             {
-              "id": "wp-231205dc-5198-46a5-8dac-01b66c7f2d09",
-              "x": -1224.2080675836587,
-              "y": 449.697588512156,
+              "id": "wp-702ebeed-169a-4a6b-9408-4e185bb0ebd9",
+              "x": -1230.9103924351316,
+              "y": 486.44110538598716,
               "name": "",
               "must_reach": false,
               "altitude_seconds": 0.0,
@@ -1857,9 +1908,9 @@
               "actions": []
             },
             {
-              "id": "wp-b69a0b9b-5de5-4897-90df-477937be39cc",
-              "x": -1135.597422946305,
-              "y": 352.92273210531494,
+              "id": "wp-6c60d8fb-d9c6-4d63-99b8-b96038dfd2d5",
+              "x": -1156.2085643215883,
+              "y": 386.48597368332685,
               "name": "",
               "must_reach": false,
               "altitude_seconds": 0.0,
@@ -1868,28 +1919,81 @@
               "actions": [],
               "farm_seconds": 45.0,
               "farm_mode": "orbit",
-              "farm_fence_radius_m": 22.0,
-              "farm_idle_leave_s": 8.0
+              "farm_fence_radius_m": 20.0,
+              "farm_idle_leave_s": 8.0,
+              "soft_fence": [
+                [
+                  -1135.99,
+                  319.87
+                ],
+                [
+                  -1096.73,
+                  341.11
+                ],
+                [
+                  -1069.7,
+                  383.59
+                ],
+                [
+                  -1078.07,
+                  433.79
+                ],
+                [
+                  -1150.15,
+                  438.29
+                ],
+                [
+                  -1210.64,
+                  454.4
+                ],
+                [
+                  -1224.8,
+                  446.67
+                ],
+                [
+                  -1235.1,
+                  438.96
+                ],
+                [
+                  -1188.42,
+                  349.73
+                ]
+              ],
+              "patrol_loop": [
+                [
+                  -1127.06,
+                  338.24
+                ],
+                [
+                  -1162.54,
+                  350.34
+                ],
+                [
+                  -1221.3,
+                  431.55
+                ],
+                [
+                  -1203.57,
+                  442.12
+                ],
+                [
+                  -1148.2,
+                  414.13
+                ],
+                [
+                  -1092.89,
+                  419.1
+                ],
+                [
+                  -1087.57,
+                  380.55
+                ]
+              ]
             },
             {
-              "id": "wp-c41e8399-c15c-4e57-b580-d65472340294",
-              "x": -1215.299286854015,
-              "y": 294.7965908240576,
-              "name": "",
-              "must_reach": false,
-              "altitude_seconds": 0.0,
-              "ground_arrival": true,
-              "landing_seconds": 0.0,
-              "actions": [],
-              "farm_seconds": 45.0,
-              "farm_mode": "orbit",
-              "farm_fence_radius_m": 18.0,
-              "farm_idle_leave_s": 8.0
-            },
-            {
-              "id": "wp-105a8bf1-d937-4473-8e3e-fd4dea8cdd5c",
-              "x": -1293.9607896942862,
-              "y": 336.1575277499005,
+              "id": "wp-2045164f-5d0c-4826-99e2-4509d00fd844",
+              "x": -1145.6528712185877,
+              "y": 305.2216389657174,
               "name": "",
               "must_reach": false,
               "altitude_seconds": 0.0,
@@ -1898,9 +2002,9 @@
               "actions": []
             },
             {
-              "id": "wp-25f3fc20-4d24-470e-8bb1-f64fe868acac",
-              "x": -1337.754737328415,
-              "y": 452.1330798099075,
+              "id": "wp-006df186-9b19-4530-85f1-48fe6a4fd0a6",
+              "x": -1198.4313367335908,
+              "y": 281.6549818976109,
               "name": "",
               "must_reach": false,
               "altitude_seconds": 0.0,
@@ -1909,8 +2013,1180 @@
               "actions": [],
               "farm_seconds": 45.0,
               "farm_mode": "orbit",
-              "farm_fence_radius_m": 28.0,
-              "farm_idle_leave_s": 8.0
+              "farm_fence_radius_m": 20.0,
+              "farm_idle_leave_s": 8.0,
+              "soft_fence": [
+                [
+                  -1189.31,
+                  225.53
+                ],
+                [
+                  -1158.09,
+                  251.8
+                ],
+                [
+                  -1116.47,
+                  271.11
+                ],
+                [
+                  -1152.09,
+                  328.0
+                ],
+                [
+                  -1193.77,
+                  330.57
+                ],
+                [
+                  -1244.77,
+                  328.0
+                ],
+                [
+                  -1278.99,
+                  303.32
+                ],
+                [
+                  -1240.35,
+                  242.38
+                ]
+              ],
+              "patrol_loop": [
+                [
+                  -1198.23,
+                  241.38
+                ],
+                [
+                  -1267.52,
+                  300.9
+                ],
+                [
+                  -1239.67,
+                  307.45
+                ],
+                [
+                  -1201.2,
+                  317.21
+                ],
+                [
+                  -1160.58,
+                  312.25
+                ],
+                [
+                  -1135.31,
+                  282.01
+                ],
+                [
+                  -1173.46,
+                  261.2
+                ]
+              ]
+            },
+            {
+              "id": "wp-462c9299-1bb6-480e-982b-bd2626bd0789",
+              "x": -1334.0313942875223,
+              "y": 402.73884062684874,
+              "name": "",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": true,
+              "landing_seconds": 0.0,
+              "actions": []
+            },
+            {
+              "id": "wp-c599cc19-2df3-40cd-ac53-51d54c9751fb",
+              "x": -1406.2972932234497,
+              "y": 416.55377752884215,
+              "name": "",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": true,
+              "landing_seconds": 0.0,
+              "actions": [],
+              "farm_seconds": 45.0,
+              "farm_mode": "orbit",
+              "farm_fence_radius_m": 20.0,
+              "farm_idle_leave_s": 8.0,
+              "soft_fence": [
+                [
+                  -1412.28,
+                  363.78
+                ],
+                [
+                  -1367.7,
+                  369.72
+                ],
+                [
+                  -1351.83,
+                  417.29
+                ],
+                [
+                  -1359.96,
+                  462.89
+                ],
+                [
+                  -1411.29,
+                  450.98
+                ],
+                [
+                  -1446.48,
+                  449.99
+                ],
+                [
+                  -1471.83,
+                  416.55
+                ],
+                [
+                  -1452.64,
+                  370.21
+                ]
+              ],
+              "patrol_loop": [
+                [
+                  -1455.45,
+                  412.93
+                ],
+                [
+                  -1430.87,
+                  437.51
+                ],
+                [
+                  -1408.0,
+                  437.76
+                ],
+                [
+                  -1373.15,
+                  445.05
+                ],
+                [
+                  -1363.73,
+                  405.4
+                ],
+                [
+                  -1383.55,
+                  377.14
+                ],
+                [
+                  -1420.72,
+                  372.69
+                ],
+                [
+                  -1443.98,
+                  383.44
+                ]
+              ]
+            }
+          ]
+        },
+        "shiny-ea5d79435e": {
+          "id": "shiny-ea5d79435e",
+          "name": "刷闪测试B",
+          "updatetime": "2026-12-12T05:36:50+08:00",
+          "farm_profile": {
+            "purpose": "shiny",
+            "loop_mode": "once",
+            "loop_value": 1,
+            "roam_shape": "zone",
+            "fence_radius_m": 20.0,
+            "actions": [
+              "2",
+              "e",
+              "r",
+              "1",
+              "q",
+              "e",
+              "lmb",
+              "lmb",
+              "lmb",
+              "r",
+              "3",
+              "e",
+              "1"
+            ],
+            "target_name": "",
+            "scan_switch_enabled": true,
+            "refresh_interval_s": 0.0,
+            "refresh_keys": [
+              "1",
+              "2",
+              "3"
+            ],
+            "suspected_action": "pause",
+            "use_q": true,
+            "use_e": true,
+            "use_r": true,
+            "auto_ult_switch": false,
+            "low_hp_switch": false,
+            "auto_f_break": true,
+            "ranged_pull_char": 0,
+            "ranged_pull_next_char": 0,
+            "smart_mash": true,
+            "smart_mash_chars": [
+              1,
+              2,
+              3
+            ],
+            "smart_mash_main_char": 1,
+            "smart_mash_main_s": 24.0,
+            "smart_mash_sub_s": 6.0,
+            "smart_mash_combo_char": 0,
+            "smart_mash_combo": [],
+            "smart_mash_r_after_s": 4.5,
+            "smart_mash_e_after_s": 2.5,
+            "step_interval_ms": 140,
+            "lmb_hold_s": 0.65,
+            "rotation_name": "智能滚键盘",
+            "char_roles": {
+              "1": "主C",
+              "2": "辅助",
+              "3": "副C"
+            },
+            "hard_fences": [
+              {
+                "id": "hf-mxiz8kfl",
+                "name": "硬围栏 1",
+                "source": "manual",
+                "points": [
+                  [
+                    -1155.34,
+                    636.95
+                  ],
+                  [
+                    -1235.91,
+                    580.34
+                  ],
+                  [
+                    -1274.59,
+                    533.38
+                  ],
+                  [
+                    -1340.52,
+                    570.82
+                  ],
+                  [
+                    -1298.05,
+                    673.63
+                  ],
+                  [
+                    -1190.22,
+                    673.75
+                  ]
+                ]
+              },
+              {
+                "id": "hf-mxizaid4",
+                "name": "硬围栏 2",
+                "source": "manual",
+                "points": [
+                  [
+                    -1259.12,
+                    395.28
+                  ],
+                  [
+                    -1228.94,
+                    392.93
+                  ],
+                  [
+                    -1170.93,
+                    348.64
+                  ],
+                  [
+                    -1213.68,
+                    341.58
+                  ],
+                  [
+                    -1259.52,
+                    356.48
+                  ],
+                  [
+                    -1274.41,
+                    375.29
+                  ]
+                ]
+              },
+              {
+                "id": "hf-mxizbabq",
+                "name": "硬围栏 4",
+                "source": "manual",
+                "points": [
+                  [
+                    -1002.6,
+                    463.62
+                  ],
+                  [
+                    -1055.23,
+                    424.91
+                  ],
+                  [
+                    -1064.74,
+                    387.47
+                  ],
+                  [
+                    -1058.4,
+                    362.72
+                  ],
+                  [
+                    -1103.33,
+                    335.32
+                  ],
+                  [
+                    -1107.06,
+                    282.25
+                  ],
+                  [
+                    -1073.36,
+                    246.67
+                  ],
+                  [
+                    -1104.6,
+                    243.54
+                  ],
+                  [
+                    -1152.03,
+                    260.4
+                  ],
+                  [
+                    -1206.12,
+                    205.97
+                  ],
+                  [
+                    -1149.06,
+                    164.72
+                  ],
+                  [
+                    -1030.5,
+                    235.16
+                  ],
+                  [
+                    -993.09,
+                    463.62
+                  ]
+                ]
+              },
+              {
+                "id": "hf-mxizc0ka",
+                "name": "硬围栏 5",
+                "source": "manual",
+                "points": [
+                  [
+                    -1322.66,
+                    323.75
+                  ],
+                  [
+                    -1354.32,
+                    372.79
+                  ],
+                  [
+                    -1413.65,
+                    361.55
+                  ],
+                  [
+                    -1469.85,
+                    310.97
+                  ],
+                  [
+                    -1477.19,
+                    186.26
+                  ],
+                  [
+                    -1306.5,
+                    110.44
+                  ],
+                  [
+                    -1187.32,
+                    157.95
+                  ],
+                  [
+                    -1273.17,
+                    215.58
+                  ],
+                  [
+                    -1288.32,
+                    301.51
+                  ]
+                ]
+              },
+              {
+                "id": "hf-mxizd10l",
+                "name": "硬围栏 6",
+                "source": "manual",
+                "points": [
+                  [
+                    -1161.53,
+                    472.89
+                  ],
+                  [
+                    -1168.98,
+                    450.94
+                  ],
+                  [
+                    -1141.94,
+                    428.2
+                  ],
+                  [
+                    -1127.42,
+                    431.34
+                  ],
+                  [
+                    -1111.36,
+                    440.75
+                  ],
+                  [
+                    -1114.49,
+                    469.75
+                  ],
+                  [
+                    -1133.31,
+                    460.34
+                  ]
+                ]
+              },
+              {
+                "id": "hf-mxizo1l6",
+                "name": "硬围栏 7",
+                "source": "manual",
+                "points": [
+                  [
+                    -1417.37,
+                    500.78
+                  ],
+                  [
+                    -1456.74,
+                    480.81
+                  ],
+                  [
+                    -1501.0,
+                    395.75
+                  ],
+                  [
+                    -1540.3,
+                    328.93
+                  ],
+                  [
+                    -1640.13,
+                    402.62
+                  ],
+                  [
+                    -1531.68,
+                    547.62
+                  ]
+                ]
+              },
+              {
+                "id": "hf-mxizohtf",
+                "name": "硬围栏 8",
+                "source": "manual",
+                "points": [
+                  [
+                    -1385.51,
+                    484.09
+                  ],
+                  [
+                    -1331.84,
+                    470.16
+                  ],
+                  [
+                    -1297.05,
+                    526.87
+                  ],
+                  [
+                    -1356.69,
+                    561.7
+                  ],
+                  [
+                    -1392.47,
+                    507.97
+                  ]
+                ]
+              },
+              {
+                "id": "hf-mxizowg9",
+                "name": "硬围栏 9",
+                "source": "manual",
+                "points": [
+                  [
+                    -1063.47,
+                    453.25
+                  ],
+                  [
+                    -1078.38,
+                    490.06
+                  ],
+                  [
+                    -1070.6,
+                    569.31
+                  ],
+                  [
+                    -1098.26,
+                    629.35
+                  ],
+                  [
+                    -1073.41,
+                    674.12
+                  ],
+                  [
+                    -945.19,
+                    628.36
+                  ],
+                  [
+                    -950.16,
+                    515.93
+                  ],
+                  [
+                    -1058.5,
+                    451.26
+                  ]
+                ]
+              }
+            ],
+            "patrol_loop_inset": 0.4,
+            "patrol_loop_repeats": 1,
+            "realtime_astar": true,
+            "target_species": [
+              "小浮蝶",
+              "浮蝶",
+              "幻蝶"
+            ]
+          },
+          "actions_version": 1,
+          "waypoints": [
+            {
+              "id": "wp-tp-1",
+              "x": -1219.1,
+              "y": 824.4,
+              "name": "森彩灵蝶",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": false,
+              "landing_seconds": 0.0,
+              "actions": [],
+              "departure_ref": {
+                "map_id": "sprout_valley",
+                "kind": "boss",
+                "x": -1219.1,
+                "y": 824.4
+              }
+            },
+            {
+              "id": "wp-land-2",
+              "x": -1218.48,
+              "y": 549.83,
+              "name": "森彩灵蝶 · 实际落点",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": true,
+              "landing_seconds": 0.0,
+              "actions": []
+            },
+            {
+              "id": "wp-zone-1",
+              "x": -1244.4,
+              "y": 550.03,
+              "name": "刷闪区 1（1点）",
+              "must_reach": true,
+              "altitude_seconds": 0.0,
+              "ground_arrival": true,
+              "landing_seconds": 0.0,
+              "actions": [],
+              "farm_seconds": 45.0,
+              "farm_mode": "orbit",
+              "farm_fence_radius_m": 20.0,
+              "farm_idle_leave_s": 6.0,
+              "soft_fence": [
+                [
+                  -1244.4,
+                  484.49
+                ],
+                [
+                  -1198.06,
+                  503.69
+                ],
+                [
+                  -1178.86,
+                  550.03
+                ],
+                [
+                  -1198.06,
+                  596.37
+                ],
+                [
+                  -1229.45,
+                  583.2
+                ],
+                [
+                  -1248.19,
+                  557.61
+                ],
+                [
+                  -1267.55,
+                  523.26
+                ],
+                [
+                  -1271.92,
+                  502.66
+                ]
+              ],
+              "patrol_loop": [
+                [
+                  -1236.94,
+                  503.28
+                ],
+                [
+                  -1194.06,
+                  530.53
+                ],
+                [
+                  -1205.08,
+                  550.03
+                ],
+                [
+                  -1189.75,
+                  567.25
+                ],
+                [
+                  -1229.74,
+                  567.73
+                ],
+                [
+                  -1248.17,
+                  540.68
+                ],
+                [
+                  -1254.44,
+                  533.25
+                ],
+                [
+                  -1261.92,
+                  518.27
+                ]
+              ],
+              "realtime_astar": true
+            },
+            {
+              "id": "wp-nav-4",
+              "x": -1203.44,
+              "y": 550.03,
+              "name": "A*路点 4",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": true,
+              "landing_seconds": 0.0,
+              "actions": [],
+              "realtime_astar": true
+            },
+            {
+              "id": "wp-nav-5",
+              "x": -1162.48,
+              "y": 550.03,
+              "name": "A*路点 5",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": true,
+              "landing_seconds": 0.0,
+              "actions": [],
+              "realtime_astar": true
+            },
+            {
+              "id": "wp-zone-2",
+              "x": -1142.98,
+              "y": 542.23,
+              "name": "刷闪区 2（2点）",
+              "must_reach": true,
+              "altitude_seconds": 0.0,
+              "ground_arrival": true,
+              "landing_seconds": 0.0,
+              "actions": [],
+              "farm_seconds": 35.0,
+              "farm_mode": "orbit",
+              "farm_fence_radius_m": 24.0,
+              "farm_idle_leave_s": 6.0,
+              "soft_fence": [
+                [
+                  -1131.28,
+                  464.21
+                ],
+                [
+                  -1185.89,
+                  483.72
+                ],
+                [
+                  -1213.2,
+                  553.94
+                ],
+                [
+                  -1209.3,
+                  569.54
+                ],
+                [
+                  -1174.19,
+                  573.44
+                ],
+                [
+                  -1197.59,
+                  592.94
+                ],
+                [
+                  -1193.69,
+                  608.55
+                ],
+                [
+                  -1146.88,
+                  628.05
+                ],
+                [
+                  -1096.17,
+                  608.55
+                ],
+                [
+                  -1076.66,
+                  573.44
+                ],
+                [
+                  -1084.46,
+                  499.32
+                ]
+              ],
+              "patrol_loop": [
+                [
+                  -1134.56,
+                  490.42
+                ],
+                [
+                  -1167.32,
+                  501.89
+                ],
+                [
+                  -1185.35,
+                  546.13
+                ],
+                [
+                  -1154.22,
+                  565.79
+                ],
+                [
+                  -1162.41,
+                  596.92
+                ],
+                [
+                  -1150.94,
+                  601.84
+                ],
+                [
+                  -1113.26,
+                  590.37
+                ],
+                [
+                  -1100.15,
+                  567.43
+                ],
+                [
+                  -1105.07,
+                  511.72
+                ]
+              ],
+              "realtime_astar": true
+            },
+            {
+              "id": "wp-nav-7",
+              "x": -1169.9261744442952,
+              "y": 516.4622377839942,
+              "name": "A*路点 7",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": true,
+              "landing_seconds": 0.0,
+              "actions": [],
+              "realtime_astar": true
+            },
+            {
+              "id": "wp-nav-8",
+              "x": -1206.6235472314106,
+              "y": 480.2680789274168,
+              "name": "A*路点 8",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": true,
+              "landing_seconds": 0.0,
+              "actions": [],
+              "realtime_astar": true
+            },
+            {
+              "id": "wp-zone-3",
+              "x": -1183.0098847562617,
+              "y": 408.3843128599897,
+              "name": "刷闪区 3（3点）",
+              "must_reach": true,
+              "altitude_seconds": 0.0,
+              "ground_arrival": true,
+              "landing_seconds": 0.0,
+              "actions": [],
+              "farm_seconds": 35.0,
+              "farm_mode": "orbit",
+              "farm_fence_radius_m": 28.5,
+              "farm_idle_leave_s": 6.0,
+              "soft_fence": [
+                [
+                  -1076.66,
+                  362.79
+                ],
+                [
+                  -1142.78,
+                  339.52
+                ],
+                [
+                  -1229.25,
+                  396.82
+                ],
+                [
+                  -1279.01,
+                  400.84
+                ],
+                [
+                  -1252.21,
+                  483.72
+                ],
+                [
+                  -1205.39,
+                  503.22
+                ],
+                [
+                  -1162.48,
+                  487.62
+                ],
+                [
+                  -1174.19,
+                  448.61
+                ],
+                [
+                  -1135.18,
+                  421.3
+                ],
+                [
+                  -1107.87,
+                  436.91
+                ],
+                [
+                  -1111.77,
+                  460.31
+                ],
+                [
+                  -1080.56,
+                  456.41
+                ],
+                [
+                  -1064.96,
+                  429.1
+                ]
+              ],
+              "patrol_loop": [
+                [
+                  -1090.24,
+                  379.36
+                ],
+                [
+                  -1137.73,
+                  366.99
+                ],
+                [
+                  -1199.07,
+                  401.12
+                ],
+                [
+                  -1254.47,
+                  417.94
+                ],
+                [
+                  -1236.29,
+                  467.8
+                ],
+                [
+                  -1193.13,
+                  469.39
+                ],
+                [
+                  -1193.69,
+                  438.31
+                ],
+                [
+                  -1144.65,
+                  409.04
+                ],
+                [
+                  -1095.18,
+                  421.9
+                ]
+              ],
+              "realtime_astar": true
+            },
+            {
+              "id": "wp-nav-10",
+              "x": -1153.8613521771695,
+              "y": 369.17610620184723,
+              "name": "A*路点 10",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": true,
+              "landing_seconds": 0.0,
+              "actions": [],
+              "realtime_astar": true
+            },
+            {
+              "id": "wp-nav-11",
+              "x": -1153.8708126632423,
+              "y": 319.4084629340655,
+              "name": "A*路点 11",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": true,
+              "landing_seconds": 0.0,
+              "actions": [],
+              "realtime_astar": true
+            },
+            {
+              "id": "wp-nav-12",
+              "x": -1179.5064502691484,
+              "y": 296.2852320220586,
+              "name": "A*路点 12",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": true,
+              "landing_seconds": 0.0,
+              "actions": [],
+              "realtime_astar": true
+            },
+            {
+              "id": "wp-zone-4",
+              "x": -1217.1,
+              "y": 280.87,
+              "name": "刷闪区 4（2点）",
+              "must_reach": true,
+              "altitude_seconds": 0.0,
+              "ground_arrival": true,
+              "landing_seconds": 0.0,
+              "actions": [],
+              "farm_seconds": 35.0,
+              "farm_mode": "orbit",
+              "farm_fence_radius_m": 24.0,
+              "farm_idle_leave_s": 6.0,
+              "soft_fence": [
+                [
+                  -1223.81,
+                  202.98
+                ],
+                [
+                  -1257.45,
+                  220.74
+                ],
+                [
+                  -1287.31,
+                  300.37
+                ],
+                [
+                  -1266.45,
+                  351.58
+                ],
+                [
+                  -1211.16,
+                  332.98
+                ],
+                [
+                  -1160.39,
+                  341.03
+                ],
+                [
+                  -1147.68,
+                  274.04
+                ],
+                [
+                  -1182.57,
+                  249.29
+                ]
+              ],
+              "patrol_loop": [
+                [
+                  -1225.08,
+                  227.72
+                ],
+                [
+                  -1246.35,
+                  232.73
+                ],
+                [
+                  -1269.46,
+                  298.3
+                ],
+                [
+                  -1259.4,
+                  326.95
+                ],
+                [
+                  -1216.18,
+                  319.91
+                ],
+                [
+                  -1171.95,
+                  327.45
+                ],
+                [
+                  -1158.38,
+                  276.18
+                ],
+                [
+                  -1197.8,
+                  249.3
+                ]
+              ],
+              "realtime_astar": true
+            },
+            {
+              "id": "wp-nav-14",
+              "x": -1250.26,
+              "y": 304.27,
+              "name": "A*路点 14",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": true,
+              "landing_seconds": 0.0,
+              "actions": [],
+              "realtime_astar": true
+            },
+            {
+              "id": "wp-nav-15",
+              "x": -1283.41,
+              "y": 327.68,
+              "name": "A*路点 15",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": true,
+              "landing_seconds": 0.0,
+              "actions": [],
+              "realtime_astar": true
+            },
+            {
+              "id": "wp-nav-16",
+              "x": -1312.67,
+              "y": 353.04,
+              "name": "A*路点 16",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": true,
+              "landing_seconds": 0.0,
+              "actions": [],
+              "realtime_astar": true
+            },
+            {
+              "id": "wp-nav-17",
+              "x": -1341.93,
+              "y": 378.39,
+              "name": "A*路点 17",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": true,
+              "landing_seconds": 0.0,
+              "actions": [],
+              "realtime_astar": true
+            },
+            {
+              "id": "wp-nav-18",
+              "x": -1380.94,
+              "y": 388.15,
+              "name": "A*路点 18",
+              "must_reach": false,
+              "altitude_seconds": 0.0,
+              "ground_arrival": true,
+              "landing_seconds": 0.0,
+              "actions": [],
+              "realtime_astar": true
+            },
+            {
+              "id": "wp-zone-5",
+              "x": -1419.95,
+              "y": 397.9,
+              "name": "刷闪区 5（1点）",
+              "must_reach": true,
+              "altitude_seconds": 0.0,
+              "ground_arrival": true,
+              "landing_seconds": 0.0,
+              "actions": [],
+              "farm_seconds": 35.0,
+              "farm_mode": "orbit",
+              "farm_fence_radius_m": 24.0,
+              "farm_idle_leave_s": 6.0,
+              "soft_fence": [
+                [
+                  -1454.23,
+                  339.07
+                ],
+                [
+                  -1470.66,
+                  347.18
+                ],
+                [
+                  -1487.32,
+                  401.51
+                ],
+                [
+                  -1456.73,
+                  448.96
+                ],
+                [
+                  -1414.89,
+                  481.43
+                ],
+                [
+                  -1331.25,
+                  456.46
+                ],
+                [
+                  -1316.25,
+                  389.65
+                ],
+                [
+                  -1359.32,
+                  377.78
+                ],
+                [
+                  -1390.54,
+                  375.91
+                ],
+                [
+                  -1424.26,
+                  366.54
+                ]
+              ],
+              "patrol_loop": [
+                [
+                  -1455.75,
+                  362.32
+                ],
+                [
+                  -1468.86,
+                  403.28
+                ],
+                [
+                  -1452.48,
+                  434.41
+                ],
+                [
+                  -1418.07,
+                  447.51
+                ],
+                [
+                  -1383.66,
+                  427.85
+                ],
+                [
+                  -1370.56,
+                  396.72
+                ],
+                [
+                  -1393.65,
+                  389.65
+                ],
+                [
+                  -1426.26,
+                  385.26
+                ]
+              ],
+              "realtime_astar": true
             }
           ]
         }

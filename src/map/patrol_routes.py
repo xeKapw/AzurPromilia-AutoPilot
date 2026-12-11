@@ -123,6 +123,14 @@ class RouteWaypoint:
     farm_target: str = ''
     farm_fence_radius_m: float = 0.0
     farm_idle_leave_s: float = 0.0
+    #: 可编辑多边形软围栏顶点（地图坐标 [[x, y], ...]）；空时由 farm_fence_radius_m 自动转正八边形。
+    soft_fence: tuple[tuple[float, float], ...] = ()
+    #: 软围栏内缩 40% 自动生成的巡逻锁定怪环线顶点（支持手动拖拽编辑）。
+    patrol_loop: tuple[tuple[float, float], ...] = ()
+    #: 软围栏内清怪后沿巡逻环线重复巡查的次数（默认 1 次）。
+    patrol_loop_repeats: int = 1
+    #: 到达本航点的路段在运行时是否启用无 Mesh 实时 A* 寻路。
+    realtime_astar: bool = False
 
 
 def effective_altitude_mode(seconds, mode=None):
@@ -227,7 +235,11 @@ class PatrolRoute:
              **({'farm_actions': list(p.farm_actions)} if p.farm_actions else {}),
              **({'farm_target': p.farm_target} if p.farm_target else {}),
              **({'farm_fence_radius_m': p.farm_fence_radius_m} if p.farm_fence_radius_m > 0 else {}),
-             **({'farm_idle_leave_s': p.farm_idle_leave_s} if p.farm_idle_leave_s > 0 else {})}
+             **({'farm_idle_leave_s': p.farm_idle_leave_s} if p.farm_idle_leave_s > 0 else {}),
+             **({'soft_fence': [[pt[0], pt[1]] for pt in p.soft_fence]} if len(p.soft_fence) >= 3 else {}),
+             **({'patrol_loop': [[pt[0], pt[1]] for pt in p.patrol_loop]} if len(p.patrol_loop) >= 2 else {}),
+             **({'patrol_loop_repeats': p.patrol_loop_repeats} if p.patrol_loop_repeats != 1 else {}),
+             **({'realtime_astar': True} if p.realtime_astar else {})}
             for p in self.waypoints]}
 
 
@@ -554,11 +566,40 @@ def validate_route(data, world_map=None):
         if farm_idle_leave_s is None or isinstance(farm_idle_leave_s, bool) or not isinstance(farm_idle_leave_s, (int, float)) or not math.isfinite(farm_idle_leave_s):
             farm_idle_leave_s = 0.0
         farm_idle_leave_s = round(max(3.0, min(60.0, float(farm_idle_leave_s))), 1) if farm_idle_leave_s > 0 else 0.0
+        def _clean_poly(raw_poly, max_pts=64):
+            if not isinstance(raw_poly, (list, tuple)):
+                return ()
+            cleaned = []
+            for pt in raw_poly[:max_pts]:
+                if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                    px, py = pt[0], pt[1]
+                elif isinstance(pt, dict):
+                    px, py = pt.get('x'), pt.get('y')
+                else:
+                    continue
+                if isinstance(px, bool) or isinstance(py, bool):
+                    continue
+                if isinstance(px, (int, float)) and isinstance(py, (int, float)) and math.isfinite(px) and math.isfinite(py):
+                    cleaned.append((round(float(px), 2), round(float(py), 2)))
+            return tuple(cleaned)
+        soft_fence = _clean_poly(p.get('soft_fence'), max_pts=64)
+        if len(soft_fence) < 3:
+            soft_fence = ()
+        patrol_loop = _clean_poly(p.get('patrol_loop'), max_pts=48)
+        if len(patrol_loop) < 2:
+            patrol_loop = ()
+        raw_repeats = p.get('patrol_loop_repeats', 1)
+        if isinstance(raw_repeats, bool) or not isinstance(raw_repeats, (int, float)) or not math.isfinite(raw_repeats):
+            patrol_loop_repeats = 1
+        else:
+            patrol_loop_repeats = max(0, min(10, int(round(float(raw_repeats)))))
+        realtime_astar = bool(p.get('realtime_astar', False))
         result.append(RouteWaypoint(pid, float(p['x']), float(p['y']), point_name, must_reach, float(altitude_seconds),
                                     ground_arrival, float(landing_seconds), altitude_mode, intervals, ref, gap, track_t,
                                     actions, float(gather_seconds), gather_item,
                                     float(farm_seconds), farm_mode, farm_actions, farm_target,
-                                    float(farm_fence_radius_m), float(farm_idle_leave_s)))
+                                    float(farm_fence_radius_m), float(farm_idle_leave_s),
+                                    soft_fence, patrol_loop, patrol_loop_repeats, realtime_astar))
     mode, digest = data.get('departure_input'), data.get('departure_input_digest')
     if 'departure_input' in data or 'departure_input_digest' in data:
         from src.map.input_origin import departure_digest
@@ -595,9 +636,7 @@ def validate_route(data, world_map=None):
         purpose = str(raw_fp.get('purpose', 'shiny') or 'shiny').strip().lower()
         if purpose not in ('shiny', 'farm'):
             fail('刷怪用途模式无效', 'farm_profile', 'purpose 必须为 shiny 或 farm。', field='farm_profile')
-        loop_mode = str(raw_fp.get('loop_mode', 'infinite') or 'infinite').strip().lower()
-        if loop_mode not in ('once', 'rounds', 'minutes', 'infinite'):
-            fail('循环模式无效', 'farm_profile', 'loop_mode 必须为 once、rounds、minutes 或 infinite。', field='farm_profile')
+        loop_mode = 'once'
         loop_value = raw_fp.get('loop_value', 10)
         if isinstance(loop_value, bool) or not isinstance(loop_value, (int, float)) or not math.isfinite(loop_value) or loop_value < 1 or loop_value > 1440:
             loop_value = 10
@@ -721,16 +760,20 @@ def validate_route(data, world_map=None):
             sm_e_after_s = 2.5
         sm_e_after_s = round(max(0.0, min(10.0, float(sm_e_after_s))), 2)
         farm_profile = {
-            'purpose': purpose,
+            'purpose': 'shiny',
             'loop_mode': loop_mode,
             'loop_value': int(round(loop_value)),
             'roam_shape': roam_shape,
             'fence_radius_m': round(fence_radius_m, 1),
             'actions': acts,
             'target_name': target_name,
+            'scan_switch_enabled': bool(raw_fp.get('scan_switch_enabled', True)),
             'refresh_interval_s': round(refresh_interval_s, 1),
             'refresh_keys': rkeys,
             'suspected_action': suspected_action,
+            'use_q': bool(raw_fp.get('use_q', True)),
+            'use_e': bool(raw_fp.get('use_e', True)),
+            'use_r': bool(raw_fp.get('use_r', True)),
             'auto_ult_switch': bool(raw_fp.get('auto_ult_switch', False)),
             'low_hp_switch': bool(raw_fp.get('low_hp_switch', False)),
             'auto_f_break': bool(raw_fp.get('auto_f_break', True)),
@@ -750,6 +793,49 @@ def validate_route(data, world_map=None):
             **({'rotation_name': rotation_name} if rotation_name else {}),
             **({'char_roles': char_roles} if char_roles else {}),
             **({'skill_cooldowns': skill_cooldowns} if skill_cooldowns else {}),
+            **({'use_astar': True} if bool(raw_fp.get('use_astar', False)) else {}),
+            **({'v89_mode': str(raw_fp['v89_mode']).strip().lower()}
+               if str(raw_fp.get('v89_mode') or '').strip().lower() in ('no_mesh_recorded', 'mesh_astar') else {}),
+            **({'v89_anchors': [
+                {
+                    'id': str(a.get('id') or f'anc-{idx + 1}')[:48],
+                    'kind': str(a.get('kind') or 'jump')[:24],
+                    'x': round(float(a.get('x', 0.0)), 2),
+                    'y': round(float(a.get('y', 0.0)), 2),
+                    'trigger_radius_m': round(max(1.0, min(10.0, float(a.get('trigger_radius_m', 2.8) or 2.8))), 2),
+                    'hold_s': round(max(0.05, min(1.0, float(a.get('hold_s', 0.18) or 0.18))), 3),
+                }
+                for idx, a in enumerate((raw_fp.get('v89_anchors') or [])[:64])
+                if isinstance(a, dict)
+            ]} if isinstance(raw_fp.get('v89_anchors'), list) and len(raw_fp.get('v89_anchors') or []) > 0 else {}),
+            **({'hard_fences': [
+                {
+                    'id': str(hf.get('id') or f'hf-{idx + 1}')[:48],
+                    'name': str(hf.get('name') or f'硬围栏 {idx + 1}')[:40],
+                    **({'source': str(hf['source'])[:16]} if hf.get('source') else {}),
+                    'points': [
+                        [round(float(pt[0]), 2), round(float(pt[1]), 2)]
+                        for pt in (hf.get('points') or [])[:64]
+                        if isinstance(pt, (list, tuple)) and len(pt) >= 2
+                        and not isinstance(pt[0], bool) and not isinstance(pt[1], bool)
+                        and isinstance(pt[0], (int, float)) and isinstance(pt[1], (int, float))
+                        and math.isfinite(pt[0]) and math.isfinite(pt[1])
+                    ],
+                }
+                for idx, hf in enumerate((raw_fp.get('hard_fences') or [])[:64])
+                if isinstance(hf, dict) and isinstance(hf.get('points'), list) and len(hf.get('points') or []) >= 3
+            ]} if isinstance(raw_fp.get('hard_fences'), list) and len(raw_fp.get('hard_fences') or []) > 0 else {}),
+            **({'patrol_loop_inset': round(max(0.10, min(0.80, float(raw_fp['patrol_loop_inset']))), 2)}
+               if not isinstance(raw_fp.get('patrol_loop_inset'), bool)
+               and isinstance(raw_fp.get('patrol_loop_inset'), (int, float))
+               and math.isfinite(raw_fp.get('patrol_loop_inset')) else {}),
+            **({'patrol_loop_repeats': max(0, min(10, int(round(float(raw_fp['patrol_loop_repeats'])))))}
+               if not isinstance(raw_fp.get('patrol_loop_repeats'), bool)
+               and isinstance(raw_fp.get('patrol_loop_repeats'), (int, float))
+               and math.isfinite(raw_fp.get('patrol_loop_repeats')) else {}),
+            **({'realtime_astar': bool(raw_fp['realtime_astar'])} if 'realtime_astar' in raw_fp else {}),
+            **({'target_species': [str(s).strip()[:40] for s in (raw_fp.get('target_species') or [])[:32] if str(s).strip()]}
+               if isinstance(raw_fp.get('target_species'), list) and len(raw_fp.get('target_species') or []) > 0 else {}),
         }
     raw_updatetime = data.get('updatetime')
     updatetime = None

@@ -248,6 +248,13 @@
   max-width: 18px !important;
   max-height: 18px !important;
 }
+.map-discovery-marker.map-egg-selected {
+  border-color: var(--primary) !important;
+  border-style: solid !important;
+  background: color-mix(in oklch, var(--primary) 24%, var(--card));
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--primary) 65%, transparent), 0 2px 6px rgb(0 0 0 / 0.28) !important;
+  opacity: 1 !important;
+}
 .map-suspected {
   border-style: dashed !important;
 }
@@ -568,7 +575,7 @@ body:has(> #root > .game-map-overlay) { background: transparent; }
   position: absolute; bottom: 3%; left: 2%; display: flex; gap: 14px; align-items: center;
   color: white; padding: 8px 12px; font-size: 13px; text-shadow: 0 1px 2px #000, 0 0 3px #000;
 }
-.game-map-filters label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
+.game-map-filters label { display: flex; align-items: center; gap: 5px; cursor: pointer; background: #181822; padding: 4px 10px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, 0.16); }
 .game-map-filters input { accent-color: #a78bfa; }
 .game-map-card {
   position: absolute; z-index: 2; width: min(224px, calc(100vw - 16px));

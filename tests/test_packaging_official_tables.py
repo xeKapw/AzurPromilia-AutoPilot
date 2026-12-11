@@ -1,4 +1,4 @@
-"""发行包必须携带追踪锚点选点读取的官方点位表。
+"""发行包必须携带追踪锚点选点读取的基准点位表。
 
 ``load_map_points`` 对缺失的表静默跳过，所以打包遗漏不会报错、只会让锚点选择
 返回空表并跳过功能。这里只核对构建清单与 stage 复制结果，不执行完整安装包构建。
@@ -43,7 +43,7 @@ class OfficialTablePackagingContracts(unittest.TestCase):
     def test_stage_copies_present_anchor_tables_byte_identical(self):
         present = [relative for relative in OFFICIAL_TABLES if (ROOT / relative).is_file()]
         if not present:
-            self.skipTest('本地未提供官方点位表；数据文件不入库，跳过 stage 复制校验')
+            self.skipTest('本地未提供基准点位表；数据文件不入库，跳过 stage 复制校验')
         with TemporaryDirectory() as directory:
             directory = Path(directory)
             project = directory / 'project'

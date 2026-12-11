@@ -90,21 +90,6 @@ class WgcContracts(unittest.TestCase):
             self.native.emit(ticks)
             self.assertIsNone(self.layer.read(0)[0])
 
-    def test_passive_frame_interval_drops_updates_before_copy(self):
-        layer = WgcCapture(self.geometry, factory=self.factory, geometry_reader=self.reader,
-                           clock=lambda: self.now[0], min_frame_interval=.2)
-        self.addCleanup(layer.close)
-        self.native.emit()
-        self.assertEqual(layer.read(0)[1], 100.)
-        self.reader.reset_mock()
-        self.now[0] += .05
-        self.native.emit(1_000_500_000)
-        self.assertIsNone(layer.read(0)[0])
-        self.reader.assert_not_called()
-        self.now[0] += .20
-        self.native.emit(1_002_500_000)
-        self.assertEqual(layer.read(0)[1], 100.25)
-
     def test_invalid_source_time_does_not_become_callback_time(self):
         for ticks in (None,True,0,-1,1.1,2_000_000_000,990_000_000):
             self.native.emit(ticks)

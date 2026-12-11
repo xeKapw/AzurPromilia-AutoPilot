@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import deque
+from dataclasses import replace
 import math
 
 from src.map.patrol_recovery import FailureCode
@@ -556,4 +557,9 @@ class AABrain(Brain):
         self._set(CRUISE, t)
         self._progress = (self._held_total, dist)
         # 已由真实箭头确认跟随镜头，直接接原小步制导；不松W再被S拉回。
-        self._steer(t, st, cmd, dt, reset=True)
+        steer_st = (
+            replace(st, camera_yaw=heading, character_heading=heading)
+            if (evidence.get('source') in ('continuous_raw_arrow_settled', 'sift_displacement') and gap >= 8.0)
+            else st
+        )
+        self._steer(t, steer_st, cmd, dt, reset=True)

@@ -62,10 +62,14 @@ class FlightHudMonitor:
     """按各自周期采样速度与饱食度；任何异常都只记录不抛出。"""
 
     def __init__(self, ocr=None, *, satiety_interval: float = SATIETY_INTERVAL,
-                 speed_interval: float = SPEED_INTERVAL):
+                 speed_interval: float = SPEED_INTERVAL,
+                 satiety_debounce: int = 3):
         self._ocr = ocr
         self.satiety_interval = max(0.0, float(satiety_interval))
         self.speed_interval = min(SPEED_INTERVAL_MAX, max(0.0, float(speed_interval)))
+        self._satiety_debounce = max(1, int(satiety_debounce))
+        self._satiety_pending_level: str | None = None
+        self._satiety_pending_count: int = 0
         self._last_satiety = 0.0
         self._last_speed = 0.0
         self._satiety: SatietyState | None = None
@@ -105,11 +109,40 @@ class FlightHudMonitor:
             sample.errors.append("capture: 原帧采集时刻非法，不用于速度推算")
         if sat_due:
             try:
-                self._satiety = classify_satiety(frame, airborne=airborne)
+                raw_state = classify_satiety(frame, airborne=airborne)
                 self._last_satiety = now
-                sample.satiety = self._satiety
-                sample.satiety_stamp = now
-                sample.satiety_captured_at = capture
+                committed: SatietyState | None = None
+                if raw_state.level in ("yellow", "red"):
+                    if self._satiety is not None and self._satiety.level == raw_state.level:
+                        self._satiety_pending_level = None
+                        self._satiety_pending_count = 0
+                        committed = raw_state
+                    else:
+                        if self._satiety_pending_level == raw_state.level:
+                            self._satiety_pending_count += 1
+                        else:
+                            self._satiety_pending_level = raw_state.level
+                            self._satiety_pending_count = 1
+                        if self._satiety_pending_count >= self._satiety_debounce:
+                            self._satiety_pending_level = None
+                            self._satiety_pending_count = 0
+                            committed = raw_state
+                elif raw_state.level == "green":
+                    self._satiety_pending_level = None
+                    self._satiety_pending_count = 0
+                    committed = raw_state
+                else:
+                    # unknown（瞬时遮挡/非飞行状态）：重置降速计数，不覆盖已确认状态，避免瞬时抖动误报
+                    self._satiety_pending_level = None
+                    self._satiety_pending_count = 0
+                    if self._satiety is None:
+                        committed = raw_state
+
+                if committed is not None:
+                    self._satiety = committed
+                    sample.satiety = committed
+                    sample.satiety_stamp = now
+                    sample.satiety_captured_at = capture
             except Exception as exc:                      # 监测永不影响主链
                 sample.errors.append(f"satiety: {type(exc).__name__}: {exc}")
 

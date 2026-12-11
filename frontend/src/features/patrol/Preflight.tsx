@@ -247,13 +247,14 @@ export function ModeSection({
   return (
     <>
       <Section
-        title={<span className="whitespace-nowrap text-[13px] font-semibold text-foreground">转向控制</span>}
+        title={<span className="whitespace-nowrap text-xs font-medium text-foreground">转向控制</span>}
         className="mt-0"
         aside={
           steer && steer.options.length > 0 ? (
             <Segmented
+              compact
               aria-label="转向控制"
-              className={cn('w-56 shrink-0 h-8 rounded-lg p-0 [&>button]:px-2 [&>button]:whitespace-nowrap', disabled && 'opacity-60')}
+              className={cn('w-52 shrink-0 [&_button]:whitespace-nowrap', disabled && 'opacity-60')}
               value={String(steer.value ?? '')}
               options={patrolControlOptions(steer).map((option) => ({
                 ...option,
@@ -294,11 +295,13 @@ export function ModeSection({
         )}
       </Section>
       {experimentalUnlocked ? (
-        <Section title={<span className="whitespace-nowrap text-[13px] font-semibold text-foreground">导航选择（实验）</span>} className="mt-0">
+        <Section title={<span className="whitespace-nowrap text-xs font-medium text-foreground">导航选择（实验）</span>} className="mt-0">
           <fieldset disabled={disabled} className={cn('flex flex-col gap-2', disabled && 'opacity-60')}>
             {scheme && scheme.options.length > 0 ? (
               <Segmented
+                compact
                 aria-label="导航选择"
+                className="[&_button]:whitespace-nowrap"
                 value={String(scheme.value ?? '')}
                 options={patrolControlOptions(scheme, experimentalUnlocked, navigation).map((option) => ({
                   ...option, disabled: disabled || option.disabled,

@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import math
 import time
+from pathlib import Path
 from typing import Any
 
 import cv2
@@ -62,45 +63,104 @@ def _play_shiny_chime(task) -> None:
 
 
 class _FarmPlanFLocalizer:
-    """刷怪/刷闪高精度混合定位器：
-    主层采用巡航同款「方案 F」（FFT 相位相关 + 3 次 Huber 高斯-牛顿亚像素精修至 ~0.05–0.10m，
-    内置 SIFT 二级兜底 + 方案 E 多通道掩膜 FFT/CIELAB 三级兜底）；
-    当偶发极端遮挡/模糊时无缝降级到陆行双层（Scharr 梯度 + 灰度亚像素 + 航位推算）防断帧。
+    """速度/精度自适应定位封装（统一复用 AdaptiveModeLocalizer）：
+    - 慢速步行/静止/近距精校（<=8m/s）自动以方案 D（4 通道 Lab+梯度 + Huber 鲁棒加权）为主力，
+      压低特效与图标遮挡，消除单帧跳偏又跳回；
+    - 骑陆行坐骑高速奔跑（>8m/s）自动切换方案 F（FFT 相位相关 + 亚像素精修 + SIFT/E 兜底）；
+    - 偶发极端遮挡时降级陆行双层快层兜底，并用速度感知跳变共识门控拦截单帧毛刺。
     """
 
-    def __init__(self, ground_loc, phase_f_loc, *, units_per_meter: float = 3.2768):
+    def __init__(self, ground_loc, phase_f_loc, *, units_per_meter: float = 3.2768, adaptive_loc=None):
         self.ground = ground_loc
         self.phase_f = phase_f_loc
+        self.adaptive = adaptive_loc
         self.units = max(0.5, float(units_per_meter or 3.2768))
         self._last_t = 0.0
         self._miss_streak = 0
         self._last_wide_t = 0.0
-        self.last_backend = "phase_f"
+        self._pending_jump: tuple[float, float, float] | None = None
+        self._ground_pending_jump: tuple[float, float, float] | None = None
+        self.last_backend = "direct_d"
+
+    def _current_speed_m_s(self) -> float:
+        if self.ground is not None:
+            sp = getattr(self.ground, "_speed_u_s", None)
+            if isinstance(sp, (int, float)) and math.isfinite(sp) and sp > 0:
+                return float(sp) / self.units
+        return 0.0
+
+    def _clear_pending_jumps(self) -> None:
+        self._pending_jump = None
+        self._ground_pending_jump = None
+        if self.adaptive is not None and hasattr(self.adaptive, "_pending_jump"):
+            try:
+                self.adaptive._pending_jump = None
+            except Exception:
+                pass
+
+    def _accept_position(self, px: float, py: float, prior, captured_at: float, *, source: str = "primary") -> bool:
+        """速度感知跳变共识门控：主层与兜底层各自独立维护待确认跳变槽，避免双层互覆死锁。"""
+        if source == "primary" and self.adaptive is not None:
+            ok = self.adaptive.accept_jump(
+                px, py, prior, captured_at, speed_m_s=self._current_speed_m_s(),
+            )
+            if ok:
+                self._clear_pending_jumps()
+            return ok
+        if prior is None or self._last_t <= 0.0:
+            self._clear_pending_jumps()
+            return True
+        dist_m = math.hypot(px - float(prior[0]), py - float(prior[1])) / self.units
+        dt_fix = max(0.08, captured_at - self._last_t)
+        normal_lim = min(36.0, max(7.0, dt_fix * max(11.0, self._current_speed_m_s() * 1.6)))
+        if dist_m <= normal_lim:
+            self._clear_pending_jumps()
+            return True
+        pending = self._ground_pending_jump if source == "ground" else self._pending_jump
+        if pending is not None:
+            jx, jy, jt = pending
+            if (captured_at - jt) <= 3.5 and (math.hypot(px - jx, py - jy) / self.units) <= 6.0:
+                self._clear_pending_jumps()
+                return True
+        if source == "ground":
+            self._ground_pending_jump = (px, py, captured_at)
+        else:
+            self._pending_jump = (px, py, captured_at)
+        return False
 
     def locate(self, frame, captured_at: float, *, prior=None, force_sift: bool = False,
-               moving: bool = False, heading_hint: float | None = None):
-        dt = max(0.05, captured_at - self._last_t) if self._last_t > 0.0 else 0.5
+               moving: bool = False, heading_hint: float | None = None, precision: bool | None = None):
         need_wide = bool(force_sift or self._miss_streak >= 3)
-        if self.phase_f is not None:
+        primary = self.adaptive if self.adaptive is not None else self.phase_f
+        if primary is not None:
             try:
-                self.phase_f.set_motion_hint(heading_deg=heading_hint)
+                primary.set_motion_hint(heading_deg=heading_hint)
                 sr = 360.0 if need_wide else 150.0
-                fix_f = self.phase_f.locate(frame, captured_at, prior=prior, search_radius=sr)
-                # TP 落点若偏离 Boss 图标超过搜索半径，或连续失锁时，放宽至全图 SIFT 兜底（限频每 2.0s 一次）
+                spd = self._current_speed_m_s()
+                eff_prec = True if precision is None else bool(precision)
+                if self.adaptive is not None:
+                    fix_f = self.adaptive.locate(
+                        frame, captured_at, prior=prior, search_radius=sr,
+                        precision=eff_prec,
+                        speed_m_s=spd if moving else 0.0,
+                    )
+                else:
+                    fix_f = self.phase_f.locate(frame, captured_at, prior=prior, search_radius=sr)
+                # TP 落点若偏离 Boss 图标超过搜索半径，或连续失锁时，放宽至全图重抓（限频每 2.0s 一次）
                 if not getattr(fix_f, "accepted", False) and need_wide and (captured_at - self._last_wide_t) >= 2.0:
                     self._last_wide_t = captured_at
-                    fix_f = self.phase_f.locate(frame, captured_at, prior=None, search_radius=None)
+                    if self.adaptive is not None:
+                        fix_f = self.adaptive.locate(
+                            frame, captured_at, prior=None, search_radius=None, precision=True,
+                        )
+                    else:
+                        fix_f = self.phase_f.locate(frame, captured_at, prior=None, search_radius=None)
                 if getattr(fix_f, "accepted", False) and fix_f.position is not None:
                     px, py = float(fix_f.position[0]), float(fix_f.position[1])
-                    jump_ok = True
-                    if (not need_wide) and prior is not None:
-                        max_jump = max(45.0 * self.units, dt * 32.0 * self.units)
-                        if math.hypot(px - float(prior[0]), py - float(prior[1])) > max_jump:
-                            jump_ok = False
-                    if jump_ok:
+                    if self._accept_position(px, py, prior, captured_at, source="primary"):
                         self._last_t = captured_at
                         self._miss_streak = 0
-                        self.last_backend = str(getattr(fix_f, "reason", "") or "phase_f")
+                        self.last_backend = str(getattr(fix_f, "reason", "") or getattr(fix_f, "backend", "") or "direct_d")
                         # 同步高精度结果到陆行快层，保证降级兜底时零跳变
                         if self.ground is not None:
                             try:
@@ -116,26 +176,29 @@ class _FarmPlanFLocalizer:
             fix_g = self.ground.locate(
                 frame,
                 captured_at,
-                prior=None if (need_wide and self._miss_streak >= 4) else prior,
+                prior=None if (need_wide and self._miss_streak >= 8) else prior,
                 force_sift=need_wide,
                 moving=moving,
                 heading_hint=heading_hint,
             )
             if getattr(fix_g, "accepted", False) and fix_g.position is not None:
-                self._last_t = captured_at
-                self._miss_streak = 0
-                self.last_backend = str(getattr(fix_g, "backend", "") or "ground_fb")
-                return fix_g
+                px_g, py_g = float(fix_g.position[0]), float(fix_g.position[1])
+                if self._accept_position(px_g, py_g, prior, captured_at, source="ground"):
+                    self._last_t = captured_at
+                    self._miss_streak = 0
+                    self.last_backend = str(getattr(fix_g, "backend", "") or "ground_fb")
+                    return fix_g
         self._miss_streak += 1
         return None
 
 
 def _build_localizer_for_farm(task, route_id: str, map_id: str):
-    """构建刷怪/刷闪高精度定位器：方案 F（相位相关+高斯牛顿+SIFT+方案E）+ 陆行双层快层协同。"""
+    """构建陆行统一定位器：默认全程使用方案 D（DirectGaussNewton）精定位，失锁时由方案 F 重抓并经方案 D 精修，极端遮挡兜底陆行快层。"""
     try:
         from pathlib import Path
         from src.autopilot.experimental_localizers import PhaseCorrelateLocalizer
         from src.autopilot.ground_localizer import GroundHybridLocalizer
+        from src.autopilot.precision_arrival import PrecisionLocalizer
 
         units = float(getattr(task, "_patrol_units", 3.2768))
         reg = getattr(task, "_registry", None)
@@ -161,7 +224,19 @@ def _build_localizer_for_farm(task, route_id: str, map_id: str):
             phase_f_loc = PhaseCorrelateLocalizer(ground_loc.corridor, icon_mask_enabled=False)
         except Exception:
             phase_f_loc = None
-        return _FarmPlanFLocalizer(ground_loc, phase_f_loc, units_per_meter=units)
+        adaptive_loc = None
+        try:
+            adaptive_loc = PrecisionLocalizer(
+                ground_loc.corridor,
+                fallback_localizer=phase_f_loc,
+                units_per_meter=units,
+                icon_mask_enabled=False,
+            )
+        except Exception:
+            adaptive_loc = None
+        return _FarmPlanFLocalizer(
+            ground_loc, phase_f_loc, units_per_meter=units, adaptive_loc=adaptive_loc,
+        )
     except Exception as exc:
         try:
             task.log_info(f"【刷怪定位器初始化异常】{type(exc).__name__}: {exc}")
@@ -170,25 +245,48 @@ def _build_localizer_for_farm(task, route_id: str, map_id: str):
         return None
 
 
-def _build_shiny_detector(task):
-    """加载最新特殊奇波 4 类 CNN 检测器。"""
-    try:
-        from pathlib import Path
-        from src.perception.icon_cnn4 import IconCnn4Classifier
-        from src.perception.special_icon_cnn import SpecialIconCnnDetector
+SHINY_BUOY_LEVELS: dict[str, dict[str, Any]] = {
+    "low": {
+        "label": "标准（低）",
+        "min_confidence": 0.90,
+        "min_margin": 0.54,
+        "min_template_score": 0.83,
+        "min_frames": 4,
+        "min_span_s": 1.00,
+    },
+    "medium": {
+        "label": "严苛（中）",
+        "min_confidence": 0.94,
+        "min_margin": 0.66,
+        "min_template_score": 0.88,
+        "min_frames": 5,
+        "min_span_s": 1.25,
+    },
+    "high": {
+        "label": "极严（高）",
+        "min_confidence": 0.97,
+        "min_margin": 0.76,
+        "min_template_score": 0.92,
+        "min_frames": 6,
+        "min_span_s": 1.60,
+    },
+}
 
-        npz = Path(__file__).resolve().parents[2] / "assets" / "map" / "special_kibo_cnn.npz"
-        if not npz.is_file():
-            return None
-        return SpecialIconCnnDetector(IconCnn4Classifier.load(str(npz)))
-    except Exception:
-        return None
+
+def _resolve_buoy_level(raw: Any) -> str:
+    val = str(raw or "medium").strip().lower()
+    if val == "strict":
+        return "medium"
+    if val == "ultra":
+        return "high"
+    return val if val in SHINY_BUOY_LEVELS else "medium"
 
 
-def _probe_shiny(frame, cnn_det, *, close_buoy_enabled: bool = True) -> tuple[str | None, str]:
-    """双源刷闪检测：小地图 CNN + 近距离无距离字 3D 特殊奇波浮标（含 3D 浮标 CNN 互斥与识别框叠加）。"""
+def _probe_shiny(frame, *, buoy_level: str = "medium") -> tuple[bool, float, str]:
+    """纯 3D 浮标刷闪检测：与巡航共用最新 3D 浮标 CNN + 互斥复核策略，不看小地图图标。"""
     if frame is None or getattr(frame, "ndim", 0) != 3:
-        return None, ""
+        return False, 0.0, ""
+    cfg = SHINY_BUOY_LEVELS.get(_resolve_buoy_level(buoy_level), SHINY_BUOY_LEVELS["medium"])
     ov = None
     ov_on = False
     try:
@@ -198,73 +296,71 @@ def _probe_shiny(frame, cnn_det, *, close_buoy_enabled: bool = True) -> tuple[st
     except Exception:
         ov = None
         ov_on = False
-    res_lvl: str | None = None
-    res_detail = ""
-    mm_boxes = []
-    if cnn_det is not None:
-        try:
-            found = cnn_det.detect(frame, world_visible=True)
-            if found:
-                top_conf = max(float(getattr(o, "confidence", 0.0)) for o in found)
-                if ov_on:
-                    for o in found:
-                        cx, cy = float(getattr(o, "minimap_xy", (0, 0))[0]), float(getattr(o, "minimap_xy", (0, 0))[1])
-                        if cx > 0 and cy > 0:
-                            mm_boxes.append(OverlayBox(cx - 14.0, cy - 14.0, 28.0, 28.0, f"特殊奇波 {float(getattr(o, 'confidence', 0.0)):.2f}", COLOR_RED))
-                res_lvl, res_detail = "confirmed", f"小地图 CNN 命中特殊奇波（置信度 {top_conf:.2f}）"
-            else:
-                diag = getattr(cnn_det, "last_diagnostics", None) or {}
-                susp = diag.get("suspected_specials") or []
-                if susp:
-                    if ov_on:
-                        for s in susp:
-                            xy = s.get("minimap_xy") if isinstance(s, dict) else getattr(s, "minimap_xy", None)
-                            if xy and xy[0] > 0 and xy[1] > 0:
-                                mm_boxes.append(OverlayBox(float(xy[0]) - 14.0, float(xy[1]) - 14.0, 28.0, 28.0, "疑似特殊奇波", COLOR_YELLOW))
-                    res_lvl, res_detail = "suspected", f"小地图 CNN 疑似特殊奇波（候选 {len(susp)} 处）"
-        except Exception:
-            pass
-    if ov_on and ov is not None:
-        try:
-            ov.update_layer("farm_minimap", mm_boxes)
-        except Exception:
-            pass
-    if res_lvl is not None:
-        return res_lvl, res_detail
     buoy_boxes = []
-    if close_buoy_enabled:
-        try:
-            from src.image.minimap_special_icon import detect_world_marker, world_buoy_matches_kind
-            hits = detect_world_marker(frame, world_visible=True)
-            for hit in hits:
-                center = hit[0]
-                score = float(hit[1]) if len(hit) > 1 else 0.0
-                if not world_buoy_matches_kind(frame, center, "special"):
-                    continue
-                if ov_on and score >= 0.70:
-                    cx, cy = float(center[0]), float(center[1])
-                    buoy_boxes.append(OverlayBox(cx - 24.0, cy - 24.0, 48.0, 48.0, f"3D特殊浮标 {score:.2f}", COLOR_RED if score >= 0.78 else COLOR_YELLOW))
-                if score >= 0.78 and res_lvl != "confirmed":
-                    res_lvl, res_detail = "confirmed", f"近距 3D 特殊奇波浮标高分命中（score={score:.2f}）"
-                elif score >= 0.70 and res_lvl is None:
-                    res_lvl, res_detail = "suspected", f"近距 3D 特殊奇波浮标疑似命中（score={score:.2f}）"
-        except Exception:
-            pass
+    matched = False
+    best_score = 0.0
+    detail = ""
+    try:
+        from src.image.minimap_special_icon import detect_world_marker, world_buoy_matches_kind
+        hits = detect_world_marker(
+            frame,
+            world_visible=True,
+            min_confidence=float(cfg["min_confidence"]),
+            min_margin=float(cfg["min_margin"]),
+            min_template_score=float(cfg["min_template_score"]),
+        )
+        for hit in hits:
+            center = hit[0]
+            score = float(hit[1]) if len(hit) > 1 else 0.0
+            if not world_buoy_matches_kind(frame, center, "special", min_confidence=float(cfg["min_confidence"])):
+                continue
+            if ov_on:
+                cx, cy = float(center[0]), float(center[1])
+                buoy_boxes.append(
+                    OverlayBox(
+                        cx - 24.0,
+                        cy - 24.0,
+                        48.0,
+                        48.0,
+                        f"3D特殊浮标 {score:.2f}",
+                        COLOR_RED if score >= float(SHINY_BUOY_LEVELS["high"]["min_confidence"]) else COLOR_YELLOW,
+                    )
+                )
+            if score > best_score:
+                best_score = score
+                matched = True
+                detail = f"3D 特殊奇波浮标命中（档位={cfg['label']}，score={score:.2f}）"
+    except Exception:
+        pass
     if ov_on and ov is not None:
         try:
             ov.update_layer("world_buoy", buoy_boxes)
         except Exception:
             pass
-    return res_lvl, res_detail
+    return matched, best_score, detail
 
 
 def _ensure_dismounted(task, flight, frame) -> None:
-    """持续下坐骑保护：若检测到处于飞行状态（右侧 Space/Ctrl 出现），自动补按召唤/下坐骑键。"""
+    """持续下坐骑保护：若检测到处于飞行状态（右侧 Space/Ctrl 出现），自动补按召唤/下坐骑键。
+
+    注意：掉坑起飞脱困期间（_farm_pit_escape_active）及其落地宽限期内必须彻底规避，
+    避免把主动起飞脱困误当成意外起飞而提前按 T 拍落。
+    """
     try:
+        if getattr(task, "_farm_pit_escape_active", False):
+            return
+        now_t = time.perf_counter()
+        if now_t < float(getattr(task, "_farm_pit_escape_grace_until", 0.0) or 0.0):
+            return
+        if now_t - float(getattr(task, "_farm_last_auto_dismount_at", 0.0) or 0.0) < 1.2:
+            return
         from src.image.flight_pixel_detector import detect_flight_pixels
         if frame is not None and detect_flight_pixels(frame).status == "airborne":
+            task._farm_last_auto_dismount_at = now_t
             flight.release_all()
             dismount_k = str(getattr(flight, "dismount_key", "") or "t")
+            if hasattr(task, "log_info"):
+                task.log_info(f"[持续下坐骑保护] 检测到飞行状态，仅按 {dismount_k.upper()} 退出骑乘（绝不按 Ctrl）")
             flight.hold(dismount_k, 0.06)
             time.sleep(0.35)
     except Exception:
@@ -337,24 +433,32 @@ def _dispatch_mmb(task, *, screen_guard=None) -> bool:
         return False
 
 
-def _filter_farm_hp_bars(hp_bars, lock_stars):
+def _filter_farm_hp_bars(hp_bars, lock_stars, *, in_combat_already: bool = False):
     """刷闪/刷怪血条过滤：
-    1. 未检测到米字星锁定时，低于 10% 血量的血条判定为环境误识别（非怪），直接剔除，防止打空气；
+    1. 未进战且未检测到米字星锁定时，低于 10% 血量的血条判定为环境误识别（非怪），直接剔除，防止打空气；
+       已处于战斗输出中时保留所有残血条（<10%），避免打到丝血因特效遮挡米字星而提前停手；
     2. 存在米字星锁定时，优先匹配位于米字星上方（血条在上、米字星在下）的血条并按水平对齐排序。
     """
     if not hp_bars:
         return []
     if not lock_stars:
+        if in_combat_already:
+            return list(hp_bars)
         return [b for b in hp_bars if float(getattr(b, "hp_ratio", 0.0)) >= 0.10]
     star = lock_stars[0]
     above = [b for b in hp_bars if float(b.cy) <= float(star.cy) + 12.0]
     if above:
-        above.sort(key=lambda b: (abs(float(b.cy) - float(star.cx)), -int(b.total_width)))
+        above.sort(key=lambda b: (abs(float(b.cx) - float(star.cx)), -int(b.total_width)))
         return above
+    if in_combat_already:
+        return list(hp_bars)
     return [b for b in hp_bars if float(getattr(b, "hp_ratio", 0.0)) >= 0.10]
 
 
-def _detect_combat_target(frame, *, target_name: str = "", ocr=None) -> dict[str, Any] | None:
+_COMBAT_CROP_STORAGE_ROOT: str | None = None
+
+
+def _detect_combat_target(frame, *, target_name: str = "", ocr=None, in_combat_already: bool = False) -> dict[str, Any] | None:
     """基于「鼠标中键锁定米字星 + 进战红血条 + 高精奇波环」的零 OCR 索敌（已剔除高误检的敌对红名检测）。"""
     if frame is None or getattr(frame, "ndim", 0) != 3:
         return None
@@ -367,12 +471,32 @@ def _detect_combat_target(frame, *, target_name: str = "", ocr=None) -> dict[str
 
     fw = float(frame.shape[1])
     lock_stars = detect_lockon_star(frame)
-    hp_bars = _filter_farm_hp_bars(detect_enemy_hp_bars(frame), lock_stars)
-    plates = detect_kibo_nameplates(frame)
+    raw_hp_bars = detect_enemy_hp_bars(frame)
+    hp_bars = _filter_farm_hp_bars(raw_hp_bars, lock_stars, in_combat_already=in_combat_already)
+    ov = None
+    ov_on = False
     try:
         from src.perception.debug_overlay import COLOR_CYAN, COLOR_RED, COLOR_YELLOW, OverlayBox, get_debug_overlay
         ov = get_debug_overlay()
-        if ov.is_enabled():
+        ov_on = ov.is_enabled()
+    except Exception:
+        ov = None
+        ov_on = False
+    plates = detect_kibo_nameplates(frame) if (_COMBAT_CROP_STORAGE_ROOT or ov_on) else []
+    if _COMBAT_CROP_STORAGE_ROOT:
+        try:
+            from src.perception.combat_target_cnn import collect_combat_target_crops
+            collect_combat_target_crops(
+                frame,
+                storage_root=_COMBAT_CROP_STORAGE_ROOT,
+                hp_bars=raw_hp_bars,
+                lock_stars=lock_stars,
+                kibo_rings=plates,
+            )
+        except Exception:
+            pass
+    if ov_on and ov is not None:
+        try:
             cboxes = []
             for s in lock_stars[:2]:
                 bx, by, bw, bh = s.bbox
@@ -384,8 +508,8 @@ def _detect_combat_target(frame, *, target_name: str = "", ocr=None) -> dict[str
                 bx, by, bw, bh = p.bbox
                 cboxes.append(OverlayBox(float(bx), float(by), float(bw), float(bh), f"奇波环 {p.score:.2f}", COLOR_CYAN))
             ov.update_layer("farm_combat", cboxes)
-    except Exception:
-        pass
+        except Exception:
+            pass
     hp_w = int(hp_bars[0].total_width) if hp_bars else 0
     # 游戏中同时只能锁定一个目标：若检测到 >=2 个“锁定米字星”，其中必有残血红点/战斗受击光斑，直接判为已进战开打（不再切人引怪）
     # 仅在真正见到红血条时才算进战并有血条宽度；禁止多星框伪造 hp_total_width=100 跳过 2 号位远程拉怪
@@ -449,7 +573,21 @@ def _build_station_plan(planned, route_entries: list[dict[str, Any]], fp: dict[s
         r_m = float(getattr(wp_obj, "farm_fence_radius_m", 0.0) or entry.get("farm_fence_radius_m", 0.0) or 0.0)
         stay_s = float(getattr(wp_obj, "farm_seconds", 0.0) or entry.get("farm_seconds", 0.0) or 0.0)
         idle_s = float(getattr(wp_obj, "farm_idle_leave_s", 0.0) or entry.get("farm_idle_leave_s", 0.0) or 0.0)
-        is_zone = r_m > 0.0 or stay_s > 0.0
+        soft_fence = list(getattr(wp_obj, "soft_fence", ()) or entry.get("soft_fence") or [])
+        patrol_loop = list(getattr(wp_obj, "patrol_loop", ()) or entry.get("patrol_loop") or [])
+        default_rep = int(fp.get("patrol_loop_repeats", 1) if fp.get("patrol_loop_repeats") is not None else 1)
+        raw_rep = getattr(wp_obj, "patrol_loop_repeats", None)
+        if raw_rep is None:
+            raw_rep = entry.get("patrol_loop_repeats", default_rep)
+        patrol_loop_repeats = max(0, min(10, int(raw_rep if raw_rep is not None else default_rep)))
+        wp_rt = getattr(wp_obj, "realtime_astar", None)
+        if wp_rt is None:
+            wp_rt = entry.get("realtime_astar", None)
+        if wp_rt is None:
+            realtime_astar = bool(fp.get("realtime_astar", True))
+        else:
+            realtime_astar = bool(wp_rt)
+        is_zone = r_m > 0.0 or stay_s > 0.0 or len(soft_fence) >= 3
         if is_zone:
             has_explicit_zone = True
         stations.append({
@@ -461,6 +599,10 @@ def _build_station_plan(planned, route_entries: list[dict[str, Any]], fp: dict[s
             "radius_m": r_m if r_m > 0 else default_r,
             "stay_s": stay_s if stay_s > 0 else 45.0,
             "idle_leave_s": idle_s if idle_s > 0 else 8.0,
+            "soft_fence": soft_fence,
+            "patrol_loop": patrol_loop,
+            "patrol_loop_repeats": patrol_loop_repeats,
+            "realtime_astar": realtime_astar,
         })
     if not stations and route_entries:
         e0 = route_entries[0]
@@ -495,15 +637,44 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
     red_dodge_tracker = RedRingDodgeTracker()
 
     fp = dict(getattr(planned, "farm_profile", None) or {})
-    purpose = str(fp.get("purpose", "shiny")).lower()
-    loop_mode = str(fp.get("loop_mode", "infinite")).lower()
+    force_realtime_astar = False
+    try:
+        from src.map.shiny_global_prefs import apply_global_prefs_to_farm_profile
+        fp, force_realtime_astar = apply_global_prefs_to_farm_profile(
+            getattr(task, "storage_root", Path(__file__).resolve().parents[2]),
+            fp,
+        )
+    except Exception as _gp_exc:
+        task.log_info(f"[刷闪全局配置] 读取失败，回退线路内配置: {_gp_exc}")
+    v89_mode = str(fp.get("v89_mode") or "").strip().lower()  # '' | 'no_mesh_recorded' | 'mesh_astar'
+    v89_anchors = [a for a in (fp.get("v89_anchors") or []) if isinstance(a, dict)]
+    v89_fired_anchors: set[str] = set()
+    v89_hardened = None
+    v89_guard = None
+    v89_dead_man_braking = False
+    if v89_mode in ("no_mesh_recorded", "mesh_astar"):
+        try:
+            from src.autopilot.transit_guard import TransitGuard, TransitGuardConfig
+            v89_guard = TransitGuard(
+                TransitGuardConfig(units_per_meter=float(getattr(task, "_patrol_units", 3.900952))),
+            )
+            task.log_info(f"[v89刷闪] 已启用模式={v89_mode}（复用方案F高精度定位 + 失锁停步保护 + 防拉怪偏航护栏，锚点数={len(v89_anchors)}）")
+        except Exception as _v89_exc:
+            task.log_info(f"[v89刷闪] 护栏模块加载失败，回退常规模式: {_v89_exc}")
+            v89_mode = ""
+    purpose = "shiny"
+    loop_mode = "once"
     loop_value = max(1, int(fp.get("loop_value", 10)))
     actions = _normalize_rotation(fp.get("actions"))
-    target_name = str(fp.get("target_name", "") or "").strip()
+    target_name = ""
+    scan_switch_enabled = bool(fp.get("scan_switch_enabled", True))
     refresh_interval_s = float(fp.get("refresh_interval_s", 15.0))
-    refresh_keys = list(fp.get("refresh_keys") or ["1", "2", "3"])
-    suspected_action = str(fp.get("suspected_action", "pause")).lower()
-    auto_ult_switch = bool(fp.get("auto_ult_switch", False))
+    refresh_keys = ["1", "2", "3"]
+    suspected_action = "pause"
+    use_q = bool(fp.get("use_q", True))
+    use_e = bool(fp.get("use_e", True))
+    use_r = bool(fp.get("use_r", True))
+    auto_ult_switch = bool(fp.get("auto_ult_switch", False)) and use_r
     low_hp_switch = bool(fp.get("low_hp_switch", False))
     auto_f_break = bool(fp.get("auto_f_break", True))
     raw_rpc = str(fp.get("ranged_pull_char", 0) or "0").strip()
@@ -550,13 +721,40 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
     units = float(getattr(task, "_patrol_units", 3.2768))
     rid = str(getattr(planned, "route_id", "") or getattr(task, "_patrol_active_route_id", ""))
     mid = str(getattr(task, "_patrol_map_id", "sprout_valley"))
+    map_id = mid
     from src.autopilot.shared_steering import load_effective_ppd
     raw_ppd = float(task.config.get("镜头转向灵敏度(像素/度)", 15.0) or 15.0)
     px_per_deg = load_effective_ppd(task, raw_ppd)
     world_guard = getattr(task, "_patrol_world_guard", None)
 
     localizer = _build_localizer_for_farm(task, rid, mid)
-    cnn_det = _build_shiny_detector(task) if purpose == "shiny" else None
+    stop_on_shiny = bool(task.config.get("刷闪遇闪停机起飞", True))
+    buoy_level = _resolve_buoy_level(task.config.get("刷闪浮标识别档位", "medium"))
+    buoy_level_cfg = SHINY_BUOY_LEVELS[buoy_level]
+    if purpose == "shiny" and stop_on_shiny:
+        try:
+            from src.image.minimap_special_icon import _get_world_buoy_cnn
+            has_buoy_cnn = _get_world_buoy_cnn() is not None
+        except Exception:
+            has_buoy_cnn = False
+        task.log_info(
+            f"[刷闪] 已启用 3D 浮标遇闪停机保护（识别档位：{buoy_level_cfg['label']}，"
+            f"仅检测 3D 浮标不看小地图，模型={'world_buoy_cnn' if has_buoy_cnn else '模板回退'}）"
+        )
+    elif purpose == "shiny" and not stop_on_shiny:
+        task.log_info("[刷闪] 已关闭「遇特殊奇波停机起飞」开关，本轮仅执行巡逻与战斗，不触发遇闪停机起飞")
+    task.log_info(
+        f"[刷闪全局配置] 排轴={'智能滚键盘' if smart_mash else '普通排轴'}（{rotation_name}）"
+        f" | 强制实时A*={'开启（所有节点强制走A*）' if force_realtime_astar else '关闭（按单节点勾选）'}"
+    )
+    nav_graph = None
+    if bool(fp.get("use_astar", False)) or force_realtime_astar:
+        from src.map.nav_astar import get_nav_astar
+        nav_graph = get_nav_astar(Path(__file__).resolve().parents[2], mid)
+        if nav_graph is not None:
+            task.log_info(f"[刷闪+导航] 已加载 2m 地面导航网格 ({mid}, {nav_graph.gw}x{nav_graph.gw})，启用 A* 绕障与隔墙防拉怪")
+        else:
+            task.log_info(f"[刷闪+导航] 当前地图 ({mid}) 无可用地面导航网格，自动退回普通寻路")
     stations = _build_station_plan(planned, route_entries, fp)
     zone_count = sum(1 for s in stations if s["is_zone"])
 
@@ -570,7 +768,19 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
     fights = 0
     active_char = "1"
     last_skill_cast: dict[tuple[str, str], float] = {}
-    ZONE_RESPAWN_CD_S = 600.0  # 击杀该围栏第一只奇波起算 10 分钟刷新冷却
+    def _zone_respawn_cd_s() -> float:
+        """读取用户在刷闪页右下角设置的「每轮奇波刷新冷却（分钟）」，未配置时默认 10 分钟。"""
+        try:
+            cfg_obj = getattr(task, "config", None)
+            if cfg_obj is not None and hasattr(cfg_obj, "get"):
+                for key in ("刷怪刷新冷却(分钟)", "刷闪刷新冷却(分钟)"):
+                    val = cfg_obj.get(key)
+                    if val is not None:
+                        return max(0.0, float(val) * 60.0)
+        except Exception:
+            pass
+        return 600.0
+
     zone_cd_map: dict[str, dict[str, Any]] = getattr(task, "_farm_zone_cd_map", None)
     if not isinstance(zone_cd_map, dict):
         zone_cd_map = {}
@@ -615,9 +825,14 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
             pass
 
     def _record_zone_kill(st: dict[str, Any]) -> None:
-        """击杀一只奇波时记录该围栏冷却：首次击杀立刻启动 10 分钟倒计时，后续击杀仅累加击杀数。"""
+        """击杀一只奇波时记录该围栏冷却：首次击杀按用户配置的刷新冷却启动倒计时，后续击杀仅累加击杀数。"""
         now_w = time.time()
         zk = _zone_key(st)
+        cd_s = _zone_respawn_cd_s()
+        if cd_s <= 0.0:
+            zone_cd_map.pop(zk, None)
+            _publish_zone_cds()
+            return
         cur_cd = zone_cd_map.get(zk)
         if cur_cd is None or float(cur_cd.get("ready_at", 0.0)) <= now_w:
             zone_cd_map[zk] = {
@@ -626,10 +841,13 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                 "x": float(st["x"]),
                 "y": float(st["y"]),
                 "radius_m": float(st["radius_m"]),
-                "ready_at": now_w + ZONE_RESPAWN_CD_S,
+                "ready_at": now_w + cd_s,
                 "kills": 1,
             }
-            task.log_info(f"【围栏冷却】据点「{st['name']}」首杀奇波，已启动 10:00 刷新倒计时")
+            cd_total_s = int(round(cd_s))
+            task.log_info(
+                f"【围栏冷却】据点「{st['name']}」首杀奇波，已启动 {cd_total_s // 60:02d}:{cd_total_s % 60:02d} 刷新倒计时"
+            )
         else:
             cur_cd["kills"] = int(cur_cd.get("kills", 0)) + 1
         _publish_zone_cds()
@@ -652,8 +870,8 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
     cur_heading = float(getattr(task, "_patrol_arrival_heading", 0.0) or 0.0)
 
     task.log_info(
-        f"刷怪工作站启动：{'刷闪' if purpose == 'shiny' else '纯刷怪'}，"
-        f"据点 {zone_count} 个，打轴「{rotation_name}」（{len(actions)} 步），"
+        f"刷闪工作站启动："
+        f"据点 {zone_count} 个，排轴「{rotation_name}」（{len(actions)} 步），"
         f"循环={'单程交棒' if loop_mode == 'once' else ('无限' if loop_mode == 'infinite' else f'{loop_value} ' + ('轮' if loop_mode == 'rounds' else '分钟'))}",
         notify=True,
     )
@@ -710,9 +928,9 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                 pass
 
     def _maybe_switch_refresh_35m() -> None:
-        """赶路/绕圈时每移动满 35m 自动切一次角色，刷新游戏 35m 探测范围。"""
+        """赶路/绕圈时每移动满 35m 自动按 1→2→3 切一次角色，刷新游戏 35m 特殊奇波探测范围。"""
         nonlocal last_refresh_pos, refresh_pos, active_char
-        if purpose != "shiny" or not refresh_keys:
+        if not scan_switch_enabled:
             return
         moved_m = math.hypot(cur_pos[0] - last_refresh_pos[0], cur_pos[1] - last_refresh_pos[1]) / units
         if moved_m >= 35.0:
@@ -796,7 +1014,8 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
 
     def _maybe_save_combat_crop(frame, det_label: str, bbox: tuple[int, int, int, int]) -> None:
         nonlocal last_crop_save, saved_crops
-        if saved_crops >= 120 or not bool(getattr(task, "config", {}).get("识别框叠加显示", False)):
+        cfg_c = getattr(task, "config", None) or {}
+        if saved_crops >= 120 or not (bool(cfg_c.get("识别框叠加显示", False)) and bool(cfg_c.get("诊断模式", False) or cfg_c.get("超级诊断模式", False))):
             return
         now_c = time.perf_counter()
         if now_c - last_crop_save < 1.5:
@@ -822,7 +1041,7 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
             pass
 
     def _update_pose(frame):
-        nonlocal cur_pos, cur_heading, last_pose_publish, first_fix_done, last_fix_ok_t
+        nonlocal cur_pos, cur_heading, last_pose_publish, first_fix_done, last_fix_ok_t, v89_dead_man_braking
         now = time.perf_counter()
         got_arrow_hdg = False
         # 停步刚转镜头后角色身体尚未起步，小地图箭头仍停在旧朝向，0.55s 内禁止用旧箭头覆盖已转好的镜头角
@@ -843,7 +1062,12 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                     )
                     setattr(_update_pose, "_pending_arrow_hdg", next_pend)
                     if accepted_h:
-                        cur_heading = next_h
+                        if has_hist:
+                            diff_h = ((next_h - cur_heading + 180.0) % 360.0) - 180.0
+                            alpha_h = 0.65 if in_turn_win else 0.35
+                            cur_heading = (cur_heading + diff_h * alpha_h) % 360.0
+                        else:
+                            cur_heading = next_h
                         setattr(_update_pose, "_has_arrow_hist", True)
                         got_arrow_hdg = True
             except Exception:
@@ -851,18 +1075,30 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
         if localizer is not None:
             try:
                 prev_px, prev_py = cur_pos[0], cur_pos[1]
-                stale_fix = (not first_fix_done) or ((now - last_fix_ok_t) >= 1.5)
+                dt_since_fix = now - last_fix_ok_t
+                stale_fix = (not first_fix_done) or (dt_since_fix >= 1.5)
+                # 步行时沿当前朝向做轻量速度前推作为方案 D 搜索起点（不改 cur_pos），
+                # 避免单帧间隔稍长时高斯-牛顿先验偏移 >15px 掉入 300ms+ SIFT 回退循环。
+                if first_fix_done and is_walking and 0.03 <= dt_since_fix <= 0.80:
+                    rad_p = math.radians(cur_heading)
+                    lead_u = min(4.0, dt_since_fix * 4.2) * units
+                    prior_xy = (prev_px + math.cos(rad_p) * lead_u, prev_py + math.sin(rad_p) * lead_u)
+                else:
+                    prior_xy = (prev_px, prev_py)
+                t_loc0 = time.perf_counter()
                 fix = localizer.locate(
                     frame,
                     now,
-                    prior=tuple(cur_pos),
+                    prior=prior_xy,
                     force_sift=stale_fix,
                     moving=is_walking,
                     heading_hint=cur_heading,
                 )
-                if getattr(fix, "accepted", False) and fix.position is not None:
+                setattr(_update_pose, "_last_loc_ms", (time.perf_counter() - t_loc0) * 1000.0)
+                if fix is not None and getattr(fix, "accepted", False) and fix.position is not None:
                     cur_pos = [float(fix.position[0]), float(fix.position[1])]
                     last_fix_ok_t = now
+                    v89_dead_man_braking = False
                     if first_fix_done and not got_arrow_hdg and is_walking:
                         mdx, mdy = cur_pos[0] - prev_px, cur_pos[1] - prev_py
                         if math.hypot(mdx, mdy) >= 2.0 * units:
@@ -870,9 +1106,13 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                     first_fix_done = True
                     if not got_arrow_hdg and getattr(fix, "heading", None) is not None and math.isfinite(float(fix.heading)):
                         cur_heading = float(fix.heading) % 360.0
-            except Exception:
-                pass
-        if now - last_pose_publish >= 0.35:
+                elif v89_mode in ("no_mesh_recorded", "mesh_astar") and first_fix_done and (now - last_fix_ok_t) >= 1.8:
+                    v89_dead_man_braking = True
+            except Exception as _loc_exc:
+                if now - getattr(_update_pose, "_last_err_log", 0.0) >= 5.0:
+                    setattr(_update_pose, "_last_err_log", now)
+                    task.log_info(f"[刷怪定位异常] {type(_loc_exc).__name__}: {_loc_exc}")
+        if now - last_pose_publish >= 0.15:
             last_pose_publish = now
             try:
                 from src.map.geometry import Point
@@ -893,19 +1133,219 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
             except Exception:
                 pass
 
-    def _takeoff_and_ascend(ascend_s: float) -> None:
-        """复用巡航同款起飞逻辑（连续跳跃进入飞行态），不再在地面按 T 召唤陆行坐骑。"""
+    def _sync_takeoff_mode() -> str:
+        from src.interaction.flight import TAKEOFF_DOUBLE_PRESS, TAKEOFF_HOLD
+        cfg_mode = str(task.config.get("起飞方式", "连续跳跃") or "连续跳跃")
+        flight.takeoff_mode = TAKEOFF_HOLD if cfg_mode in ("长按跳跃", "长按空格") else TAKEOFF_DOUBLE_PRESS
+        return cfg_mode
+
+    def _is_airborne_now() -> tuple[bool, str]:
         try:
-            if hasattr(flight, "takeoff"):
-                flight.takeoff(screen_guard=world_guard)
-            flight.hold(flight.ascend_key, ascend_s, screen_guard=world_guard)
+            from src.image.flight_pixel_detector import detect_flight_pixels
+            f_air = _grab_world()
+            if f_air is None:
+                return False, "no_frame"
+            res = detect_flight_pixels(f_air)
+            return res.status == "airborne", str(res.status)
+        except Exception as exc:
+            return False, f"err:{type(exc).__name__}"
+
+    def _takeoff_and_ascend(ascend_s: float) -> tuple[bool, str]:
+        """复用巡航同款起飞逻辑并同步用户配置的「起飞方式」（连续跳跃 / 长按跳跃），带脱战重试与离地实测校验。"""
+        cfg_mode = _sync_takeoff_mode()
+        airborne, status = _is_airborne_now()
+        if airborne:
+            task.log_info(f"【遇闪起飞】当前已处于飞行状态（起飞方式={cfg_mode}），直接拉升 {ascend_s:.1f}s")
+        else:
+            for attempt in range(1, 4):
+                try:
+                    if hasattr(flight, "takeoff"):
+                        flight.takeoff(screen_guard=world_guard)
+                    else:
+                        flight.hold(flight.ascend_key, 0.75, screen_guard=world_guard)
+                except Exception as exc:
+                    task.log_info(f"【遇闪起飞】第 {attempt}/3 次调用起飞异常（起飞方式={cfg_mode}）：{type(exc).__name__}: {exc}")
+                time.sleep(0.45)
+                airborne, status = _is_airborne_now()
+                task.log_info(f"【遇闪起飞】第 {attempt}/3 次校验（起飞方式={cfg_mode}）：status={status}")
+                if airborne:
+                    break
+                if attempt < 3:
+                    # 战斗后摇或受击硬直期间可能吞掉起飞键：短暂后撤拉开后再试
+                    try:
+                        _tap_key("s", 0.65)
+                        time.sleep(0.25)
+                    except Exception:
+                        time.sleep(0.35)
+        if airborne and ascend_s > 0:
+            try:
+                flight.hold(flight.ascend_key, ascend_s, screen_guard=world_guard)
+            except Exception as exc:
+                task.log_info(f"【遇闪起飞】升空拉高异常：{type(exc).__name__}: {exc}")
+        return airborne, cfg_mode
+
+    def _pit_takeoff_escape(
+        target_xy: tuple[float, float] | None = None,
+        *,
+        attempt_num: int = 1,
+        max_attempts: int = 2,
+    ) -> str:
+        """掉坑起飞脱困外层保护：全程挂起陆行防起飞自动按 T 保护，落地后留 1.5s 宽限期再恢复。"""
+        task._farm_pit_escape_active = True
+        try:
+            return _pit_takeoff_escape_impl(target_xy, attempt_num=attempt_num, max_attempts=max_attempts)
+        finally:
+            task._farm_pit_escape_active = False
+            task._farm_pit_escape_grace_until = time.perf_counter() + 1.5
+
+    def _pit_takeoff_escape_impl(
+        target_xy: tuple[float, float] | None = None,
+        *,
+        attempt_num: int = 1,
+        max_attempts: int = 2,
+    ) -> str:
+        """掉坑/大高低差起飞脱困：
+        1. 先按后退键 S 2.5s 拉开与崖壁/坑壁的距离（避免贴墙攀爬状态无法起飞）；
+        2. 再按前进键 W 0.5s 摆正朝向；
+        3. 使用巡航同款起飞方式（空格、空格、长按 0.5s 空格）起飞；
+        4. 边往前飞（W）边持续上升（Space）4.0s，随后立刻按 T 下落落地；
+        全程保持最高优先级异色奇波检测，遇闪立即中断并传回起点结束全部任务。
+        """
+        nonlocal cur_heading
+        from src.interaction.flight import TAKEOFF_DOUBLE_PRESS, DEFAULT_DISMOUNT_KEY
+
+        _stop_walking()
+        try:
+            flight.release_all()
         except Exception:
             pass
+        start_xy = (float(cur_pos[0]), float(cur_pos[1]))
+        _set_farm_state(f"掉坑起飞脱困 ({attempt_num}/{max_attempts})")
+        task.log_info(
+            f"[掉坑起飞脱困] 第 {attempt_num}/{max_attempts} 次：后退 S 2.5s -> 前进 W 0.5s -> 巡航同款起飞(空格×2+长按0.5s) -> 边飞边升 4.0s -> 按 T 下落"
+        )
+
+        def _hold_checked(keys: tuple[str, ...], duration_s: float) -> str:
+            t_end = time.perf_counter() + max(0.0, float(duration_s))
+            held_now: list[str] = []
+            try:
+                for k in keys:
+                    task.send_key_down(k, activate=False)
+                    held_now.append(k)
+                while time.perf_counter() < t_end:
+                    if not _alive():
+                        return "stopped"
+                    f_chk = _grab_world()
+                    if f_chk is not None:
+                        _update_pose(f_chk)
+                        if _check_shiny_stop(f_chk):
+                            return "shiny_stop"
+                    time.sleep(min(0.18, max(0.03, t_end - time.perf_counter())))
+                return "ok"
+            finally:
+                for k in reversed(held_now):
+                    try:
+                        task.send_key_up(k)
+                    except Exception:
+                        pass
+
+        # 1. 后退 S 2.5s 留出起飞余量空间
+        st_s = _hold_checked(("s",), 2.5)
+        if st_s != "ok":
+            return st_s
+        time.sleep(0.08)
+
+        # 若有目标点，起飞前把朝向对齐目标方向
+        if target_xy is not None and _alive():
+            f_turn = _grab_world()
+            if f_turn is not None:
+                _update_pose(f_turn)
+                if _check_shiny_stop(f_turn):
+                    return "shiny_stop"
+            brg_esc = math.degrees(math.atan2(target_xy[1] - cur_pos[1], target_xy[0] - cur_pos[0])) % 360.0
+            for _ in range(5):
+                if not _alive():
+                    return "stopped"
+                cur_heading = _turn_toward_bearing(task, cur_heading, brg_esc, px_per_deg=px_per_deg, deadband_deg=5.0)
+                if abs(((brg_esc - cur_heading + 180.0) % 360.0) - 180.0) <= 22.0:
+                    break
+                time.sleep(0.025)
+
+        # 2. 前进 W 0.5s 摆正姿态且不贴死墙面
+        st_w = _hold_checked(("w",), 0.5)
+        if st_w != "ok":
+            return st_w
+        time.sleep(0.06)
+
+        # 3. 巡航同款起飞：空格、空格、长按 0.5s 空格
+        prev_mode = getattr(flight, "takeoff_mode", TAKEOFF_DOUBLE_PRESS)
+        try:
+            flight.takeoff_mode = TAKEOFF_DOUBLE_PRESS
+            if hasattr(flight, "takeoff"):
+                flight.takeoff(screen_guard=world_guard)
+            else:
+                _tap_key("space", 0.05)
+                time.sleep(0.12)
+                _tap_key("space", 0.05)
+                time.sleep(0.12)
+                _tap_key("space", 0.50)
+        except Exception as exc:
+            task.log_info(f"[掉坑起飞脱困] 起飞调用异常：{type(exc).__name__}: {exc}")
+        finally:
+            try:
+                flight.takeoff_mode = prev_mode
+            except Exception:
+                pass
+
+        if not _alive():
+            return "stopped"
+        f_after_to = _grab_world()
+        if f_after_to is not None:
+            _update_pose(f_after_to)
+            if _check_shiny_stop(f_after_to):
+                return "shiny_stop"
+
+        # 4. 边往前飞（W）边持续上升（Space）4.0s，随后立刻按 T 下落
+        ascend_k = str(getattr(flight, "ascend_key", "space") or "space")
+        st_fly = _hold_checked(("w", ascend_k), 4.0)
+        if st_fly == "shiny_stop":
+            return "shiny_stop"
+        if st_fly == "stopped":
+            return "stopped"
+
+        dismount_k = str(getattr(flight, "dismount_key", DEFAULT_DISMOUNT_KEY) or "t")
+        _tap_key(dismount_k, 0.08)
+        t_land_end = time.perf_counter() + 0.55
+        while time.perf_counter() < t_land_end:
+            if not _alive():
+                return "stopped"
+            f_land = _grab_world()
+            if f_land is not None:
+                _update_pose(f_land)
+                if _check_shiny_stop(f_land):
+                    return "shiny_stop"
+            time.sleep(0.12)
+
+        moved_m = math.hypot(cur_pos[0] - start_xy[0], cur_pos[1] - start_xy[1]) / units
+        task.log_info(
+            f"[掉坑起飞脱困] 第 {attempt_num}/{max_attempts} 次完成（已按 {dismount_k.upper()} 下落，净位移 {moved_m:.1f}m）"
+        )
+        return "escaped" if moved_m >= 2.2 else "failed"
 
     def _safe_disengage_for_shiny() -> None:
-        """战斗中遇闪保护：先停手 + 解锁中键 + 若仍在进战则后撤拉脱，再尝试起飞升空。"""
+        """战斗中遇闪保护：先停手松全部键 + 解锁中键 + 若仍在进战则后撤拉脱，再尝试起飞升空。"""
         _stop_walking()
-        flight.release_all()
+        try:
+            flight.release_all()
+        except Exception:
+            pass
+        try:
+            ex = getattr(task, "executor", None)
+            if ex is not None and hasattr(ex, "mouse_up"):
+                ex.mouse_up(key="left")
+        except Exception:
+            pass
+        time.sleep(0.15)
         try:
             f_sh = _grab_world()
             if f_sh is not None:
@@ -913,56 +1353,240 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                 stars_sh = detect_lockon_star(f_sh)
                 if stars_sh:
                     _dispatch_mmb(task, screen_guard=world_guard)
-                    time.sleep(0.14)
+                    task.log_info("【遇闪保护】已停手并按中键解除目标锁定")
+                    time.sleep(0.18)
                     stars_sh = []
                 if _filter_farm_hp_bars(detect_enemy_hp_bars(f_sh), stars_sh):
-                    task.log_info("【遇闪保护】当前处于战斗状态，已停手解锁并后撤尝试脱战…")
-                    _tap_key("s", 1.15)
-                    time.sleep(0.15)
-        except Exception:
-            pass
+                    task.log_info("【遇闪保护】检测到仍处于战斗状态，后撤拉开尝试脱战…")
+                    _tap_key("s", 1.25)
+                    time.sleep(0.22)
+        except Exception as exc:
+            task.log_info(f"【遇闪保护】停手脱战检测异常：{type(exc).__name__}: {exc}")
 
-    def _handle_shiny_hit(level: str, detail: str) -> str | None:
-        # 严格要求达到「已确认（confirmed）」级别才停手解锁、起飞并停止任务；疑似级别不打断战斗与巡逻
+    def _teleport_back_to_route_start() -> tuple[bool, str]:
+        """遇闪后立即打开大地图并传送回当前刷闪线路的 TP 起点。"""
+        tp_entry = route_entries[0] if route_entries else None
+        if not isinstance(tp_entry, dict):
+            return False, ""
+        tp_name = str(tp_entry.get("name") or "线路起点")
+        dep = tp_entry.get("departure_ref") if isinstance(tp_entry.get("departure_ref"), dict) else {}
+        tp_x = float(dep.get("x", tp_entry.get("x", 0.0)))
+        tp_y = float(dep.get("y", tp_entry.get("y", 0.0)))
+        tp_kind = str(dep.get("kind") or "teleport")
+        tp_target = {"x": tp_x, "y": tp_y, "name": tp_name, "kind": tp_kind}
+        if not hasattr(task, "_patrol_teleport"):
+            task.log_info(f"【遇闪回城】当前执行环境不支持自动传送，请手动传送回「{tp_name}」")
+            return False, tp_name
+        try:
+            from src.map.geometry import Point
+
+            task.log_info(f"【遇闪回城】正在打开大地图传送回线路起点「{tp_name}」({tp_x:.1f}, {tp_y:.1f})…")
+            task._patrol_teleport(tp_target, Point(cur_pos[0], cur_pos[1]), 20.0, skip_arrival_calibration=True)
+            task.log_info(f"【遇闪回城】已传送回线路起点「{tp_name}」")
+            return True, tp_name
+        except Exception as exc:
+            task.log_info(f"【遇闪回城】传送回「{tp_name}」失败：{type(exc).__name__}: {exc}")
+            return False, tp_name
+
+    def _handle_shiny_hit(level: str, detail: str, frame=None) -> str | None:
+        # 严格要求达到「已确认（confirmed）」级别才停手截图、报警并传回起点停机
         if level != "confirmed":
             return None
-        _safe_disengage_for_shiny()
-        _set_farm_state("遇闪命中 · 已保护停机")
-        task.log_info(f"【刷闪命中】{detail}！已停手解锁并起飞保护视角，停止任务", notify=True)
+        hit_frame = frame if frame is not None else _grab_world()
+        hit_pos = (float(cur_pos[0]), float(cur_pos[1]))
+        _stop_walking()
+        try:
+            flight.release_all()
+        except Exception:
+            pass
+        try:
+            ex = getattr(task, "executor", None)
+            if ex is not None and hasattr(ex, "mouse_up"):
+                ex.mouse_up(key="left")
+        except Exception:
+            pass
+        _set_farm_state("遇闪命中 · 正在传回起点停机")
         _play_shiny_chime(task)
-        _takeoff_and_ascend(1.8)
-        report["shiny_hit"] = {"level": "confirmed", "detail": detail, "position": list(cur_pos)}
+        tp_ok, tp_name = _teleport_back_to_route_start()
+        setattr(task, "_shiny_stop_all", True)
+        route_name = str(getattr(planned, "name", "") or fp.get("route_name") or rid or "刷闪线路")
+        elapsed_now = max(0.0, time.perf_counter() - started)
+        saved_rec = None
+        try:
+            from src.map.shiny_history import record_shiny_encounter
+            saved_rec = record_shiny_encounter(
+                task.storage_root,
+                frame=hit_frame,
+                map_id=mid,
+                route_id=rid,
+                route_name=route_name,
+                position=hit_pos,
+                detail=detail,
+                buoy_level=buoy_level,
+                elapsed_s=elapsed_now,
+                fights=fights,
+                stations_done=rounds_done * max(1, zone_count),
+                tp_name=tp_name,
+                tp_return_ok=tp_ok,
+            )
+        except Exception as exc:
+            task.log_info(f"【刷闪记录】保存遇闪截图/历史失败：{type(exc).__name__}: {exc}")
+
+        _set_farm_state("遇闪命中 · 已传回起点停机" if tp_ok else "遇闪命中 · 已截图停机")
+        if tp_ok:
+            task.log_info(
+                f"【刷闪命中】{detail}！已截图记录位置 ({hit_pos[0]:.1f}, {hit_pos[1]:.1f}) 并传送回「{tp_name}」，停止任务",
+                notify=True,
+            )
+        else:
+            task.log_info(
+                f"【刷闪命中】{detail}！已截图记录位置 ({hit_pos[0]:.1f}, {hit_pos[1]:.1f}) 并停止任务（回城传送未完成，请手动接管）",
+                notify=True,
+            )
+        report["shiny_hit"] = {
+            "level": "confirmed",
+            "detail": detail,
+            "position": list(hit_pos),
+            "tp_return_ok": tp_ok,
+            "tp_name": tp_name,
+            "history_id": saved_rec.get("id") if isinstance(saved_rec, dict) else None,
+        }
         return "stop"
 
-    shiny_streak: dict[str, Any] = {"count": 0, "first_t": 0.0, "last_t": 0.0, "last_sus_log_t": 0.0}
+    shiny_streak: dict[str, Any] = {"count": 0, "first_t": 0.0, "last_t": 0.0, "miss": 0}
+    shiny_triggered_flag = False
 
-    def _check_shiny_stop(frame) -> bool:
-        if purpose != "shiny":
+    def _consume_shiny_probe(matched: bool, detail: str, frame, *, now_s: float | None = None) -> bool:
+        nonlocal shiny_triggered_flag
+        if shiny_triggered_flag:
+            return True
+        if purpose != "shiny" or not stop_on_shiny:
             return False
-        now_s = time.perf_counter()
-        if now_s - shiny_streak["last_t"] > 2.5:
-            shiny_streak.update(count=0, first_t=0.0, last_t=0.0)
-        lvl, detail = _probe_shiny(frame, cnn_det, close_buoy_enabled=True)
-        if lvl != "confirmed":
-            if lvl == "suspected" and (now_s - shiny_streak["last_sus_log_t"]) >= 12.0:
-                shiny_streak["last_sus_log_t"] = now_s
-                task.log_info(f"[刷闪忽略疑似] 检测到未达确认级别的疑似信号（{detail}），继续正常战斗与巡逻")
-            # 连续 2 帧未确认即清零累计，防止零星偶发误报拼凑凑数
+        t_now = time.perf_counter() if now_s is None else float(now_s)
+        if t_now - shiny_streak["last_t"] > 2.5:
+            shiny_streak.update(count=0, first_t=0.0, last_t=0.0, miss=0)
+        if not matched:
             shiny_streak["miss"] = int(shiny_streak.get("miss", 0)) + 1
             if shiny_streak["miss"] >= 2:
                 shiny_streak.update(count=0, first_t=0.0, last_t=0.0, miss=0)
             return False
         shiny_streak["miss"] = 0
-        # 严格多帧确认护栏：必须达到「confirmed」级别且在 2.5s 内累计 >= 3 帧、时间跨度 >= 0.80s 才触发停机起飞
+        min_frames = int(buoy_level_cfg["min_frames"])
+        min_span_s = float(buoy_level_cfg["min_span_s"])
         if shiny_streak["count"] == 0:
-            shiny_streak.update(count=1, first_t=now_s, last_t=now_s)
+            shiny_streak.update(count=1, first_t=t_now, last_t=t_now)
+            if min_frames <= 1:
+                shiny_streak.update(count=0, first_t=0.0, last_t=0.0, miss=0)
+                if _handle_shiny_hit("confirmed", detail, frame=frame) == "stop":
+                    shiny_triggered_flag = True
+                    return True
             return False
         shiny_streak["count"] += 1
-        shiny_streak["last_t"] = now_s
-        if shiny_streak["count"] >= 3 and (now_s - shiny_streak["first_t"]) >= 0.80:
+        shiny_streak["last_t"] = t_now
+        if shiny_streak["count"] >= min_frames and (t_now - shiny_streak["first_t"]) >= min_span_s:
             shiny_streak.update(count=0, first_t=0.0, last_t=0.0, miss=0)
-            return _handle_shiny_hit("confirmed", detail) == "stop"
+            if _handle_shiny_hit("confirmed", detail, frame=frame) == "stop":
+                shiny_triggered_flag = True
+                return True
         return False
+
+    def _check_shiny_stop(frame) -> bool:
+        if shiny_triggered_flag:
+            return True
+        if purpose != "shiny" or not stop_on_shiny:
+            return False
+        matched, _score, detail = _probe_shiny(frame, buoy_level=buoy_level)
+        return _consume_shiny_probe(matched, detail, frame)
+
+    class _FarmAsyncPerception:
+        """巡逻/赶路期单槽覆盖式后台识别线程（复用巡航 LatestWorker 架构）：
+        - 仅在巡逻/赶路期异步执行 3D 浮标检测与未进战常规索敌，主线程零阻塞；
+        - 进战、切点、脱困或停止时通过 invalidate() 递增 generation 立刻作废旧帧索敌结果（遇闪确认不作废）；
+        - 战斗期与中键即时复检保持主线程同步执行，确保毫秒级战斗响应。
+        """
+
+        def __init__(self) -> None:
+            from src.autopilot.pipeline import LatestWorker
+            self._worker = LatestWorker("farm-perception")
+            self._generation = 0
+            self.last_bg_ms = 0.0
+
+        def invalidate(self) -> None:
+            self._generation += 1
+            try:
+                self._worker.take()
+            except Exception:
+                pass
+
+        def submit(
+            self,
+            frame,
+            *,
+            want_shiny: bool = False,
+            want_combat: bool = False,
+            combat_light_lockon_only: bool = False,
+            combat_target_name: str = "",
+        ) -> bool:
+            if frame is None or (not want_shiny and not want_combat):
+                return False
+            if not self._worker.idle:
+                return False
+            gen = self._generation
+            ts = time.perf_counter()
+
+            def _job():
+                t0 = time.perf_counter()
+                shiny_res = None
+                combat_res = None
+                if want_shiny:
+                    m, _sc, det_s = _probe_shiny(frame, buoy_level=buoy_level)
+                    shiny_res = (bool(m), str(det_s), frame, ts)
+                if want_combat:
+                    if combat_light_lockon_only:
+                        from src.perception.combat_target import detect_lockon_star
+                        if detect_lockon_star(frame):
+                            combat_res = {"locked": True, "found": True}
+                    else:
+                        combat_res = _detect_combat_target(frame, target_name=combat_target_name, ocr=None)
+                return {
+                    "gen": gen,
+                    "ts": ts,
+                    "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                    "shiny": shiny_res,
+                    "combat": combat_res,
+                    "has_combat": want_combat,
+                }
+
+            return self._worker.submit(_job)
+
+        def poll(self, *, max_age_s: float = 0.65) -> tuple[bool, bool, dict[str, Any] | None]:
+            """非阻塞取回最新后台结果：返回 (shiny_stop, has_combat_update, combat_det)。"""
+            try:
+                res = self._worker.take()
+            except Exception:
+                return False, False, None
+            if not isinstance(res, dict):
+                return False, False, None
+            self.last_bg_ms = float(res.get("elapsed_ms", 0.0) or 0.0)
+            shiny_stop = False
+            sh = res.get("shiny")
+            if sh is not None:
+                m, det_s, f_ref, ts_s = sh
+                shiny_stop = _consume_shiny_probe(m, det_s, f_ref, now_s=ts_s)
+            if shiny_stop:
+                return True, False, None
+            if res.get("has_combat") and int(res.get("gen", -1)) == self._generation:
+                if (time.perf_counter() - float(res.get("ts", 0.0))) <= max_age_s:
+                    return False, True, res.get("combat")
+            return False, False, None
+
+        def stop(self, timeout: float = 2.0) -> None:
+            try:
+                self._worker.stop(timeout=timeout)
+            except Exception:
+                pass
+
+    async_perc = _FarmAsyncPerception()
 
     def _is_target_still_alive_fast(frame) -> bool:
         """极速战斗存活复检（<0.6ms，只查米字星与红血条，不跑 CNN/蓝环，避免打轴卡顿发呆）。"""
@@ -970,7 +1594,7 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
             return False
         from src.perception.combat_target import detect_enemy_hp_bars, detect_lockon_star
         stars_f = detect_lockon_star(frame)
-        return bool(_filter_farm_hp_bars(detect_enemy_hp_bars(frame), stars_f))
+        return bool(_filter_farm_hp_bars(detect_enemy_hp_bars(frame), stars_f, in_combat_already=True))
 
     def _run_rotation_cycle(*, on_far=None, min_hp_width: int = 92, is_out_of_fence=None) -> bool:
         """执行一轮打轴；每 3 步极速复检（<0.8ms）：
@@ -1000,15 +1624,16 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
             return True
 
         def _try_trigger_f_break(f_init) -> bool:
-            """最高优先级执行「[F] 失衡击破」：暂停当前打轴，连点并确认提示消失，留足演出衔接时间避免被技能前摇吞键。"""
+            """最高优先级执行「[F] 星鸣合击」：暂停当前打轴，连点并确认提示消失，留足演出衔接时间避免被技能前摇吞键。"""
             nonlocal last_f_break_at, actions_executed
             now_fb = time.perf_counter()
             if not auto_f_break or (now_fb - last_f_break_at) < 0.6 or f_init is None:
                 return False
-            fb_ok, _, _ = detect_f_break_prompt(f_init)
+            fb_ok, fb_sc, fb_box = detect_f_break_prompt(f_init)
             if not fb_ok:
                 return False
-            task.log_info("【失衡击破】检测到 F 击破按钮，暂停打轴优先触发 F")
+            fb_y = fb_box[1] if fb_box else -1
+            task.log_info(f"【星鸣合击】检测到 [F] 星鸣合击（score={fb_sc:.2f}，y={fb_y}），暂停打轴优先触发 F")
             _stop_walking()
             triggered = False
             for _ in range(4):
@@ -1075,22 +1700,48 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
             last_hp_seen_at = time.perf_counter()
             switch_grace_until = 0.0
             last_combat_strafe_t = 0.0
+            # 若此前 35m 切人扫描停在了非输出角色上，进战时立刻切回选定的站场输出角色
+            if smart_mash_chars and active_char not in smart_mash_chars:
+                target_c = smart_mash_main_char if smart_mash_main_char in smart_mash_chars else smart_mash_chars[0]
+                _tap_key(target_c, 0.06)
+                active_char = target_c
+                smart_char_entered_at = time.perf_counter()
+                smart_mash_combo_idx = 0
+                smart_mash_combo_unlock_at = 0.0
+                skill_ready_since.clear()
+                switch_grace_until = time.perf_counter() + 0.8
             for step_sm in range(18):
                 if not _alive():
                     return False
                 now_sm = time.perf_counter()
                 f_sm = _grab_world()
                 if f_sm is not None:
+                    # 战斗中每 2 步抽检一次 3D 特殊奇波浮标，遇闪立刻中止输出并保护停机
+                    if step_sm % 2 == 0 and _check_shiny_stop(f_sm):
+                        return False
                     # 每 5 步做一次定位与围栏复核，保证主C平A与技能节奏紧凑连贯
                     if step_sm % 5 == 0:
                         _update_pose(f_sm)
                         if callable(is_out_of_fence) and is_out_of_fence():
                             return False
                     stars_sm = detect_lockon_star(f_sm)
-                    hps_sm = _filter_farm_hp_bars(detect_enemy_hp_bars(f_sm), stars_sm)
+                    raw_hps_sm = detect_enemy_hp_bars(f_sm)
+                    hps_sm = _filter_farm_hp_bars(raw_hps_sm, stars_sm, in_combat_already=True)
+                    if _COMBAT_CROP_STORAGE_ROOT and (raw_hps_sm or stars_sm):
+                        try:
+                            from src.perception.combat_target_cnn import collect_combat_target_crops
+                            collect_combat_target_crops(
+                                f_sm,
+                                storage_root=_COMBAT_CROP_STORAGE_ROOT,
+                                hp_bars=raw_hps_sm,
+                                lock_stars=stars_sm,
+                            )
+                        except Exception:
+                            pass
                     party_sm = read_party_status(f_sm) if (auto_ult_switch or low_hp_switch or bool(getattr(task, "config", {}).get("识别框叠加显示", False))) else []
                     rd_sm = read_skill_readiness(f_sm)
-                    publish_combat_ui_overlay(f_sm, party=party_sm or None, skill_rd=rd_sm, include_targets=True)
+                    c_obs_sm = combo_tracker.observe(f_sm, now_sm)
+                    publish_combat_ui_overlay(f_sm, party=party_sm or None, skill_rd=rd_sm, combo_obs=c_obs_sm, include_targets=True)
                     # 0) 最高优先级检测「[F] 失衡击破」：亮起立刻暂停打轴，连点确认触发后再继续
                     if _try_trigger_f_break(f_sm):
                         last_hp_seen_at = time.perf_counter()
@@ -1100,8 +1751,12 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                         last_hp_seen_at = now_sm
                         if (not in_switch_grace) and callable(on_far) and int(hps_sm[0].total_width) < min_hp_width:
                             on_far(bool(stars_sm))
-                    elif (not in_switch_grace) and (now_sm - last_hp_seen_at) >= COMBAT_HP_GRACE_S:
-                        return False
+                    elif not in_switch_grace:
+                        # COMBO 还在但看不到血条超过 1.2s：立刻退回外层重锁/转视角找怪，绝不对空气瞎打也不误判脱战
+                        # COMBO 已消失且无血条超过 1.6s：确认仇恨清空脱战
+                        miss_lim = 1.2 if c_obs_sm.combo_active else 1.6
+                        if (now_sm - last_hp_seen_at) >= miss_lim:
+                            return False
                     if not in_switch_grace:
                         _maybe_red_ring_dodge(f_sm, now_sm, stars_sm)
                         last_combat_strafe_t = _combat_strafe_reface(f_sm, stars_sm, hps_sm, now_s=now_sm, last_strafe_t=last_combat_strafe_t)
@@ -1139,9 +1794,15 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                                 switch_grace_until = time.perf_counter() + 1.0
                                 time.sleep(0.16)
                                 continue
-                    elif auto_ult_switch and party_sm:
+                    elif auto_ult_switch and use_r and len(smart_mash_chars) > 1 and party_sm:
                         cur_n = int(active_char) if active_char in ("1", "2", "3") else 1
-                        ready_ult = [p for p in party_sm if p.slot != cur_n and p.r_ready and (now_sm - last_auto_ult_at.get(p.slot, -99.0)) >= 8.0]
+                        ready_ult = [
+                            p for p in party_sm
+                            if p.slot != cur_n
+                            and str(p.slot) in smart_mash_chars
+                            and p.r_ready
+                            and (now_sm - last_auto_ult_at.get(p.slot, -99.0)) >= 8.0
+                        ]
                         if ready_ult:
                             u_p = ready_ult[0]
                             last_auto_ult_at[u_p.slot] = now_sm
@@ -1168,10 +1829,18 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                             skill_ready_since.clear()
                             actions_executed += 1
                             continue
-                    # 3) Q/E/R 稳定 1.0 秒就绪防抖（几帧闪烁不误放），按下后不查进CD，全程保持穿插平A（140ms 间隔不变）
-                    #    R/E 后摇只用来控制：释放后先持续普通平A，满 R/E 后摇时间后切换进入单角色「平A+重击」短轴计数循环
-                    if rd_sm.hud_visible:
-                        for sk_k, sk_val in (("r", rd_sm.r_ready), ("e", rd_sm.e_ready), ("q", rd_sm.q_ready)):
+                    # 3) Q/E/R 稳定 1.0 秒就绪防抖（仅检测用户已勾选启用的技能），按下后全程保持穿插平A
+                    enabled_sm_skills = tuple(
+                        (sk_k, sk_val)
+                        for sk_k, sk_on, sk_val in (
+                            ("r", use_r, rd_sm.r_ready),
+                            ("e", use_e, rd_sm.e_ready),
+                            ("q", use_q, rd_sm.q_ready),
+                        )
+                        if sk_on
+                    )
+                    if rd_sm.hud_visible and enabled_sm_skills:
+                        for sk_k, sk_val in enabled_sm_skills:
                             if sk_val is True:
                                 skill_ready_since.setdefault((active_char, sk_k), now_sm)
                             elif sk_val is False:
@@ -1179,8 +1848,8 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                     else:
                         skill_ready_since.clear()
                     cast_key = None
-                    if rd_sm.hud_visible:
-                        for sk_k in ("r", "e", "q"):
+                    if rd_sm.hud_visible and enabled_sm_skills:
+                        for sk_k, _ in enabled_sm_skills:
                             # 后摇期间互锁“另一技能”（E后摇内禁按R、R后摇内禁按E），但允许同技能若仍稳定就绪满1s自动补按防吞键；Q不受限
                             if sk_k in ("r", "e") and now_sm < smart_mash_combo_unlock_at and sk_k != last_er_key:
                                 continue
@@ -1253,6 +1922,9 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
             return _is_target_still_alive_fast(f_end_sm) if f_end_sm is not None else False
 
         last_hp_seen_at = time.perf_counter()
+        last_hp_ratio: float | None = None
+        no_hit_since = last_hp_seen_at
+        miss_checks = 0
         last_hud_frame = None
         last_hud_t = 0.0
         switch_grace_until = 0.0
@@ -1275,13 +1947,27 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
             if step_i > 0 and step_i % 3 == 0:
                 f_mid = last_hud_frame if (last_hud_frame is not None and (now_t - last_hud_t) <= 0.12) else _grab_world()
                 if f_mid is not None:
+                    if _check_shiny_stop(f_mid):
+                        return False
                     _update_pose(f_mid)
                     if callable(is_out_of_fence) and is_out_of_fence():
                         return False
                     last_hud_frame = f_mid
                     last_hud_t = now_t
                     stars_m = detect_lockon_star(f_mid)
-                    hps_m = _filter_farm_hp_bars(detect_enemy_hp_bars(f_mid), stars_m)
+                    raw_hps_m = detect_enemy_hp_bars(f_mid)
+                    hps_m = _filter_farm_hp_bars(raw_hps_m, stars_m, in_combat_already=True)
+                    if _COMBAT_CROP_STORAGE_ROOT and (raw_hps_m or stars_m):
+                        try:
+                            from src.perception.combat_target_cnn import collect_combat_target_crops
+                            collect_combat_target_crops(
+                                f_mid,
+                                storage_root=_COMBAT_CROP_STORAGE_ROOT,
+                                hp_bars=raw_hps_m,
+                                lock_stars=stars_m,
+                            )
+                        except Exception:
+                            pass
                     c_obs = combo_tracker.observe(f_mid, now_t)
                     party_m = read_party_status(f_mid) if (auto_ult_switch or low_hp_switch or bool(getattr(task, "config", {}).get("识别框叠加显示", False))) else []
                     rd_m = read_skill_readiness(f_mid) if bool(getattr(task, "config", {}).get("识别框叠加显示", False)) else None
@@ -1289,8 +1975,10 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                     in_switch_grace = now_t < switch_grace_until
                     if hps_m:
                         last_hp_seen_at = now_t
-                    elif (not in_switch_grace) and (now_t - last_hp_seen_at) >= COMBAT_HP_GRACE_S:
-                        return False
+                    elif not in_switch_grace:
+                        miss_lim_m = 1.2 if c_obs.combo_active else 1.6
+                        if (now_t - last_hp_seen_at) >= miss_lim_m:
+                            return False
                     if not in_switch_grace:
                         _maybe_red_ring_dodge(f_mid, now_t, stars_m)
                         last_combat_strafe_t = _combat_strafe_reface(f_mid, stars_m, hps_m, now_s=now_t, last_strafe_t=last_combat_strafe_t)
@@ -1361,6 +2049,8 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                 miss_checks = 0
                 time.sleep(max(0.10, step_gap_s))
                 actions_executed += 1
+            elif (tok == "q" and not use_q) or (tok == "e" and not use_e) or (tok == "r" and not use_r):
+                continue
             elif tok == "lmb":
                 _dispatch_lmb(task, screen_guard=world_guard)
                 time.sleep(step_gap_s)
@@ -1444,7 +2134,261 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
         f_end = _grab_world()
         return _is_target_still_alive_fast(f_end) if f_end is not None else False
 
-    def _walk_to(tx: float, ty: float, arrive_m: float = 6.5, timeout_s: float = 28.0, *, allow_sprint: bool = True) -> str:
+    def _walk_to(tx: float, ty: float, arrive_m: float = 6.5, timeout_s: float = 28.0, *, allow_sprint: bool = True, use_astar: bool = True, stop_on_arrive: bool = True) -> str:
+        from src.map.shiny_nav_2d import extract_hard_fence_polygons, get_road_astar, segment_intersects_polygon
+        if v89_mode in ("no_mesh_recorded", "mesh_astar"):
+            # 赶路阶段先禁用 Shift，避免未按稳 W 时触发往后闪身
+            allow_sprint = False
+        if force_realtime_astar:
+            use_astar = True
+        elif v89_mode == "no_mesh_recorded":
+            use_astar = bool(use_astar)
+        hard_fences_raw = fp.get("hard_fences") if isinstance(fp.get("hard_fences"), list) else []
+        hard_polys = extract_hard_fence_polygons(hard_fences_raw)
+        want_realtime_2d = bool(use_astar)
+        if want_realtime_2d:
+            direct_m = math.hypot(tx - cur_pos[0], ty - cur_pos[1]) / units
+            blocked_direct = any(
+                segment_intersects_polygon((cur_pos[0], cur_pos[1]), (tx, ty), hp, margin_u=1.5 * units)
+                for hp in hard_polys
+            )
+            if direct_m > max(arrive_m + 2.0, 10.0) or blocked_direct:
+                road_astar_2d = get_road_astar(Path(__file__).resolve().parents[2], map_id, units_per_meter=units)
+                pts_2d = road_astar_2d.find_path(
+                    (cur_pos[0], cur_pos[1]), (tx, ty),
+                    hard_fences=hard_fences_raw, max_seg_m=14.0,
+                )
+                if len(pts_2d) >= 2:
+                    sub_pts_2d = pts_2d[1:]
+                    path_len_m = sum(
+                        math.hypot(b[0] - a[0], b[1] - a[1]) / units
+                        for a, b in zip(pts_2d[:-1], pts_2d[1:])
+                    )
+                    eff_timeout_s = min(180.0, max(timeout_s, path_len_m / 4.2 + 18.0))
+                    task.log_info(
+                        f"[无Mesh实时A*] 规划 {len(sub_pts_2d)} 段路径 (直线 {direct_m:.1f}m / 绕障 {path_len_m:.1f}m，硬围栏 {len(hard_polys)} 块)"
+                    )
+                    t_budget_end = time.perf_counter() + eff_timeout_s
+                    wp_i2 = 0
+                    replans_2d = 0
+                    pit_escape_2d = 0
+                    dyn_block_fences: list[dict[str, Any]] = []
+                    while _alive() and time.perf_counter() < t_budget_end and wp_i2 < len(sub_pts_2d):
+                        if math.hypot(tx - cur_pos[0], ty - cur_pos[1]) / units <= arrive_m:
+                            if stop_on_arrive:
+                                _stop_walking()
+                            return "arrived"
+                        px2, py2 = sub_pts_2d[wp_i2]
+                        is_last = (wp_i2 == len(sub_pts_2d) - 1)
+                        sub_arr = arrive_m if is_last else min(5.0, max(4.0, arrive_m * 0.8))
+                        rem_s = max(4.0, t_budget_end - time.perf_counter())
+                        res_sub = _walk_to_raw(
+                            px2, py2, arrive_m=sub_arr, timeout_s=min(rem_s, 14.0 if not is_last else rem_s),
+                            allow_sprint=allow_sprint, early_abort_on_stuck=True,
+                            stop_on_arrive=(stop_on_arrive if is_last else False),
+                        )
+                        if res_sub == "shiny_stop":
+                            return "shiny_stop"
+                        if not _alive() or res_sub == "stopped":
+                            return "stopped"
+                        if res_sub == "arrived":
+                            wp_i2 += 1
+                            continue
+                        # 阶段二：常规攀爬/侧移失败后，先尝试巡航同款起飞脱困（最多 2 次），再升级到 A* 绕障
+                        if res_sub == "stuck" and pit_escape_2d < 2:
+                            pit_escape_2d += 1
+                            esc_res = _pit_takeoff_escape((px2, py2), attempt_num=pit_escape_2d, max_attempts=2)
+                            if esc_res == "shiny_stop":
+                                return "shiny_stop"
+                            if esc_res == "stopped":
+                                return "stopped"
+                            t_budget_end = max(t_budget_end, time.perf_counter() + 18.0)
+                            continue
+                        # 阶段三：起飞脱困 2 次仍未通过，升级为高惩罚避坎 2D A* 绕障
+                        if replans_2d < 3 and time.perf_counter() < t_budget_end - 4.0:
+                            replans_2d += 1
+                            # 在当前受阻位置前方注入临时动态硬围栏，避免重规划再次命中同一崖壁/障碍
+                            dx_blk = float(px2) - float(cur_pos[0])
+                            dy_blk = float(py2) - float(cur_pos[1])
+                            d_blk = math.hypot(dx_blk, dy_blk)
+                            shift_u = min(4.2 * units, d_blk * 0.5) if d_blk > 1e-3 else 0.0
+                            bx_c = float(cur_pos[0]) + (dx_blk / d_blk * shift_u if d_blk > 1e-3 else 0.0)
+                            by_c = float(cur_pos[1]) + (dy_blk / d_blk * shift_u if d_blk > 1e-3 else 0.0)
+                            rad_u = 2.2 * units
+                            blk_poly = [
+                                [round(bx_c + rad_u * math.cos(2.0 * math.pi * k / 8.0), 2),
+                                 round(by_c + rad_u * math.sin(2.0 * math.pi * k / 8.0), 2)]
+                                for k in range(8)
+                            ]
+                            dyn_block_fences.append({"points": blk_poly, "name": f"dyn_stuck_{replans_2d}"})
+                            eff_fences = list(hard_fences_raw) + dyn_block_fences
+                            task.log_info(
+                                f"[脱困三段A*绕障] 起飞脱困仍受阻({res_sub})，已封锁受阻点前方 4.2m 处并切换高惩罚避坎 2D A* 绕行 (第 {replans_2d}/3 次)"
+                            )
+                            new_2d = road_astar_2d.find_path(
+                                (cur_pos[0], cur_pos[1]), (tx, ty),
+                                hard_fences=eff_fences, max_seg_m=12.0,
+                                avoid_ledge_weight=8.5,
+                            )
+                            if len(new_2d) >= 2:
+                                sub_pts_2d = new_2d[1:]
+                                wp_i2 = 0
+                                continue
+                        # 阶段四：A* 绕障仍失败 -> 返回 route_failed 触发统一传回起点重跑兜底
+                        return "route_failed"
+                    if math.hypot(tx - cur_pos[0], ty - cur_pos[1]) / units <= arrive_m:
+                        return "arrived"
+                    return "route_failed"
+        if use_astar and nav_graph is not None:
+            direct_m = math.hypot(tx - cur_pos[0], ty - cur_pos[1]) / units
+            if (
+                direct_m > max(arrive_m + 2.0, 10.0)
+                and nav_graph.in_bounds_map(cur_pos[0], cur_pos[1])
+                and nav_graph.in_bounds_map(tx, ty)
+            ):
+                pts = nav_graph.find_ground_path((cur_pos[0], cur_pos[1]), (tx, ty), max_seg_m=12.0)
+                if len(pts) >= 2:
+                    sub_pts = pts[1:]
+                    path_len_m = sum(
+                        math.hypot(b[0] - a[0], b[1] - a[1]) / units
+                        for a, b in zip(pts[:-1], pts[1:])
+                    )
+                    eff_timeout_s = min(180.0, max(timeout_s, path_len_m / 4.2 + 18.0))
+                    task.log_info(
+                        f"[刷闪+实时A*] 规划 {len(sub_pts)} 段地面路径 (直线 {direct_m:.1f}m / 绕行 {path_len_m:.1f}m，限时 {eff_timeout_s:.0f}s)"
+                    )
+                    t_budget_end = time.perf_counter() + eff_timeout_s
+                    wp_idx = 0
+                    replans = 0
+                    pit_escape_nav = 0
+                    max_replans = 4
+                    while _alive() and time.perf_counter() < t_budget_end and wp_idx < len(sub_pts):
+                        if math.hypot(tx - cur_pos[0], ty - cur_pos[1]) / units <= arrive_m:
+                            if stop_on_arrive:
+                                _stop_walking()
+                            return "arrived"
+                        px, py = sub_pts[wp_idx]
+                        is_last = (wp_idx == len(sub_pts) - 1)
+                        sub_arr = arrive_m if is_last else min(5.0, max(4.0, arrive_m * 0.8))
+                        rem_s = max(4.0, t_budget_end - time.perf_counter())
+                        seg_timeout = min(rem_s, 14.0 if not is_last else rem_s)
+                        res_sub = _walk_to_raw(
+                            px,
+                            py,
+                            arrive_m=sub_arr,
+                            timeout_s=seg_timeout,
+                            allow_sprint=allow_sprint,
+                            early_abort_on_stuck=True,
+                            stop_on_arrive=(stop_on_arrive if is_last else False),
+                        )
+                        if res_sub == "shiny_stop":
+                            return "shiny_stop"
+                        if not _alive() or res_sub == "stopped":
+                            return "stopped"
+                        if res_sub == "arrived":
+                            wp_idx += 1
+                            continue
+                        if math.hypot(tx - cur_pos[0], ty - cur_pos[1]) / units <= arrive_m:
+                            if stop_on_arrive:
+                                _stop_walking()
+                            return "arrived"
+                        if res_sub == "stuck" and pit_escape_nav < 2:
+                            pit_escape_nav += 1
+                            esc_res = _pit_takeoff_escape((px, py), attempt_num=pit_escape_nav, max_attempts=2)
+                            if esc_res == "shiny_stop":
+                                return "shiny_stop"
+                            if esc_res == "stopped":
+                                return "stopped"
+                            t_budget_end = max(t_budget_end, time.perf_counter() + 18.0)
+                            continue
+                        if replans < max_replans and time.perf_counter() < t_budget_end - 4.0:
+                            replans += 1
+                            try:
+                                st_ent = nav_graph.record_stuck_point(
+                                    cur_pos[0], cur_pos[1], ahead_xy=(px, py),
+                                )
+                                task.log_info(
+                                    f"[刷闪+实时A*] 已记录卡点记忆 ({st_ent.get('mx')},{st_ent.get('my')}) 权重={st_ent.get('weight')} 主路保护={st_ent.get('main_road')}"
+                                )
+                            except Exception:
+                                pass
+                            new_pts = nav_graph.find_ground_path((cur_pos[0], cur_pos[1]), (tx, ty), max_seg_m=12.0)
+                            if len(new_pts) >= 2:
+                                sub_pts = new_pts[1:]
+                                wp_idx = 0
+                                rem_dist = math.hypot(tx - cur_pos[0], ty - cur_pos[1]) / units
+                                task.log_info(
+                                    f"[刷闪+实时A*] 路点受阻({res_sub})，从当前位置 ({cur_pos[0]:.1f},{cur_pos[1]:.1f}) 实时重规划 {len(sub_pts)} 段 (剩余 {rem_dist:.1f}m，第 {replans}/{max_replans} 次)"
+                                )
+                                continue
+                        return "route_failed"
+                    if math.hypot(tx - cur_pos[0], ty - cur_pos[1]) / units <= arrive_m:
+                        return "arrived"
+                    return "route_failed"
+                task.log_info(f"[刷闪+实时A*] 未找到地面连通路径 ({direct_m:.1f}m)，尝试直线保底赶路")
+                timeout_s = min(120.0, max(timeout_s, direct_m / 4.5 + 15.0))
+        # 直走兜底分支：常规行走/攀爬 -> 最多 2 次掉坑起飞脱困 -> 强制 2D A* 绕障 -> route_failed
+        pit_escape_direct = 0
+        while _alive():
+            res_dir = _walk_to_raw(
+                tx, ty, arrive_m=arrive_m, timeout_s=timeout_s,
+                allow_sprint=allow_sprint, early_abort_on_stuck=True,
+                stop_on_arrive=stop_on_arrive,
+            )
+            if res_dir in ("arrived", "shiny_stop", "stopped"):
+                return res_dir
+            if res_dir == "stuck" and pit_escape_direct < 2:
+                pit_escape_direct += 1
+                esc_res = _pit_takeoff_escape((tx, ty), attempt_num=pit_escape_direct, max_attempts=2)
+                if esc_res == "shiny_stop":
+                    return "shiny_stop"
+                if esc_res == "stopped":
+                    return "stopped"
+                continue
+            # 2 次起飞脱困仍卡住 -> 升级为强制 2D A* 避坎绕障
+            try:
+                road_astar_fb = get_road_astar(Path(__file__).resolve().parents[2], map_id, units_per_meter=units)
+                dx_b = float(tx) - float(cur_pos[0])
+                dy_b = float(ty) - float(cur_pos[1])
+                d_b = math.hypot(dx_b, dy_b)
+                shift_b = min(4.0 * units, d_b * 0.5) if d_b > 1e-3 else 0.0
+                bxc = float(cur_pos[0]) + (dx_b / d_b * shift_b if d_b > 1e-3 else 0.0)
+                byc = float(cur_pos[1]) + (dy_b / d_b * shift_b if d_b > 1e-3 else 0.0)
+                rad_b = 2.2 * units
+                blk_p = [
+                    [round(bxc + rad_b * math.cos(2.0 * math.pi * k / 8.0), 2),
+                     round(byc + rad_b * math.sin(2.0 * math.pi * k / 8.0), 2)]
+                    for k in range(8)
+                ]
+                eff_f_fb = list(hard_fences_raw) + [{"points": blk_p, "name": "dyn_stuck_direct"}]
+                pts_fb = road_astar_fb.find_path(
+                    (cur_pos[0], cur_pos[1]), (tx, ty),
+                    hard_fences=eff_f_fb, max_seg_m=12.0, avoid_ledge_weight=8.5,
+                )
+                if len(pts_fb) >= 2:
+                    task.log_info(f"[脱困三段A*绕障] 直走与起飞脱困 2 次均受阻，切换高避坎 2D A* 绕行 ({len(pts_fb) - 1} 段)")
+                    for fi, (fx2, fy2) in enumerate(pts_fb[1:]):
+                        is_l = (fi == len(pts_fb) - 2)
+                        rf = _walk_to_raw(
+                            fx2, fy2,
+                            arrive_m=arrive_m if is_l else min(5.0, max(4.0, arrive_m * 0.8)),
+                            timeout_s=14.0 if not is_l else max(16.0, timeout_s),
+                            allow_sprint=allow_sprint, early_abort_on_stuck=True,
+                            stop_on_arrive=(stop_on_arrive if is_l else False),
+                        )
+                        if rf == "shiny_stop":
+                            return "shiny_stop"
+                        if rf == "stopped" or not _alive():
+                            return "stopped"
+                        if rf != "arrived":
+                            return "route_failed"
+                    return "arrived"
+            except Exception as exc:
+                task.log_info(f"[脱困三段A*绕障] 兜底 2D A* 规划异常：{type(exc).__name__}: {exc}")
+            return "route_failed"
+        return "stopped"
+
+    def _walk_to_raw(tx: float, ty: float, arrive_m: float = 6.5, timeout_s: float = 28.0, *, allow_sprint: bool = True, early_abort_on_stuck: bool = False, stop_on_arrive: bool = True) -> str:
         """飞控级铁线陆行：航段投影贴线 + 急转弯先对齐再起跑 + 严格先 W 后 Shift + 助跑/侧跳脱困。"""
         nonlocal cur_heading, last_nav_log, last_blind_log_t
         t_end = min(deadline, time.perf_counter() + timeout_s)
@@ -1454,10 +2398,16 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
         prog_pos = (cur_pos[0], cur_pos[1])
         prog_t = time.perf_counter()
         last_transit_dash = 0.0
-        walk_started_at = 0.0
+        last_ledge_jump = 0.0
+        last_steer_t = 0.0
+        arrived_ok = False
+        walk_started_at = time.perf_counter() if is_walking else 0.0
         unstuck_side = 0
         walk_lock_streak = 0
         last_walk_unlock_t = 0.0
+        last_walk_shiny_t = 0.0
+        last_walk_combat_t = 0.0
+        async_perc.invalidate()
         try:
             while _alive() and time.perf_counter() < t_end:
                 frame = _grab_world()
@@ -1469,15 +2419,30 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                 _ensure_dismounted(task, flight, frame)
                 _update_pose(frame)
                 _maybe_switch_refresh_35m()
-                if _check_shiny_stop(frame):
+                now_wchk = time.perf_counter()
+                sh_stop_w, has_cb_w, d_walk = async_perc.poll()
+                if sh_stop_w:
                     _stop_walking()
                     return "shiny_stop"
-                now_wchk = time.perf_counter()
-                d_walk = _detect_combat_target(frame, target_name=target_name, ocr=None)
-                if d_walk is not None and d_walk.get("locked"):
-                    walk_lock_streak += 1
-                else:
-                    walk_lock_streak = 0
+                want_sh_w = (purpose == "shiny" and stop_on_shiny and (now_wchk - last_walk_shiny_t) >= 0.25)
+                want_cb_w = (now_wchk - last_walk_combat_t) >= (0.35 if v89_guard is not None else 0.25)
+                if want_sh_w or want_cb_w:
+                    if async_perc.submit(
+                        frame,
+                        want_shiny=want_sh_w,
+                        want_combat=want_cb_w,
+                        combat_light_lockon_only=(v89_guard is None),
+                        combat_target_name=target_name,
+                    ):
+                        if want_sh_w:
+                            last_walk_shiny_t = now_wchk
+                        if want_cb_w:
+                            last_walk_combat_t = now_wchk
+                if has_cb_w:
+                    if d_walk is not None and d_walk.get("locked"):
+                        walk_lock_streak += 1
+                    else:
+                        walk_lock_streak = 0
                 if walk_lock_streak >= 2 and (now_wchk - last_walk_unlock_t) >= 0.90:
                     last_walk_unlock_t = now_wchk
                     walk_lock_streak = 0
@@ -1489,10 +2454,20 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                     continue
                 dist_m = math.hypot(tx - cur_pos[0], ty - cur_pos[1]) / units
                 if dist_m <= arrive_m:
-                    _stop_walking()
+                    arrived_ok = True
+                    if stop_on_arrive:
+                        _stop_walking()
                     return "arrived"
                 now_n = time.perf_counter()
-                if localizer is not None and (now_n - last_fix_ok_t) >= 1.8:
+                if v89_mode in ("no_mesh_recorded", "mesh_astar") and v89_dead_man_braking:
+                    _stop_walking()
+                    walk_started_at = 0.0
+                    if now_n - last_blind_log_t >= 2.0:
+                        last_blind_log_t = now_n
+                        task.log_info("[v89定位急停] 视觉失锁 >1.8s，停步等待方案F重新锁定")
+                    time.sleep(0.10)
+                    continue
+                elif localizer is not None and (now_n - last_fix_ok_t) >= 1.8:
                     _stop_walking()
                     walk_started_at = 0.0
                     if now_n - last_blind_log_t >= 3.0:
@@ -1500,7 +2475,41 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                         task.log_info("[定位保护] 视觉定位短暂失锁，停步原地重定位（禁止盲走）")
                     time.sleep(0.16)
                     continue
-                # 卡脚检测（1.5s 内净位移 < 1.4m）：先助跑带跳越障，再侧移带跳绕障
+                if v89_anchors and first_fix_done:
+                    for _anc in v89_anchors:
+                        _aid = str(_anc.get("id") or "")
+                        if not _aid or _aid in v89_fired_anchors:
+                            continue
+                        _ax, _ay = float(_anc.get("x", 0.0)), float(_anc.get("y", 0.0))
+                        _arad = max(1.5, float(_anc.get("trigger_radius_m", 2.8)))
+                        if math.hypot(cur_pos[0] - _ax, cur_pos[1] - _ay) / units <= _arad:
+                            v89_fired_anchors.add(_aid)
+                            _akind = str(_anc.get("kind") or "jump")
+                            _ahold = max(0.08, min(0.60, float(_anc.get("hold_s", 0.18))))
+                            if _akind == "jump":
+                                task.log_info(f"[v89无Mesh锚点] 触发空间跳跃 ({_ax:.0f},{_ay:.0f})")
+                                _tap_key("space", _ahold)
+                            elif _akind == "mount_toggle":
+                                _mkey = str(getattr(flight, "mount_key", "t") or "t")
+                                task.log_info(f"[v89无Mesh锚点] 触发坐骑切换 {_mkey.upper()} ({_ax:.0f},{_ay:.0f})")
+                                _tap_key(_mkey, _ahold)
+                if v89_guard is not None and first_fix_done:
+                    _tgt_b = math.degrees(math.atan2(ty - cur_pos[1], tx - cur_pos[0])) % 360.0
+                    _gd = v89_guard.step(
+                        now_n,
+                        position=(cur_pos[0], cur_pos[1]),
+                        heading_deg=cur_heading,
+                        target_heading_deg=_tgt_b,
+                        aggro_detected=bool(d_walk is not None and d_walk.get("found")),
+                        in_combat_zone=False,
+                    )
+                    if _gd.triggered and allow_sprint and (now_n - last_transit_dash) >= 1.2:
+                        last_transit_dash = now_n
+                        task.log_info(f"[v89赶路护栏] 检测到异常拉扯({_gd.cause})，疾跑脱战保持航向")
+                        _tap_key("shift", 0.14)
+                # 卡脚两段式自救（1.5s 内净位移 < 1.4m）：
+                # 一段：按住 W 贴墙 + 连续 2~3 次节奏空格（二段跳/贴墙攀爬翻越 1.5~2.5m 高低差台阶）并前冲 ~1.2s；
+                # 二段：连续 2 次攀爬/侧移仍受阻时返回 stuck，由外层 _walk_to 触发高避坎 2D A* 绕行缓坡/主路。
                 if math.hypot(cur_pos[0] - prog_pos[0], cur_pos[1] - prog_pos[1]) / units >= 1.4:
                     prog_pos = (cur_pos[0], cur_pos[1])
                     prog_t = now_n
@@ -1509,29 +2518,38 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                     prog_t = now_n
                     prog_pos = (cur_pos[0], cur_pos[1])
                     unstuck_side += 1
-                    if unstuck_side % 2 == 1:
-                        task.log_info("[刷怪脱困] 检测到卡脚阻挡，按 W 助跑 + 跳跃翻越障碍")
-                        _keep_walking(1.0)
+                    if early_abort_on_stuck and unstuck_side >= 3:
+                        _stop_walking()
+                        return "stuck"
+                    if unstuck_side == 1:
+                        task.log_info("[刷怪脱困-一段攀爬] 检测到卡脚阻挡，按住 W + 节奏二段跳/贴墙攀爬翻越台阶")
+                        _keep_walking(1.5)
                         if walk_started_at <= 0.0:
                             walk_started_at = now_n
-                        _tap_key("space", 0.16)
-                        time.sleep(0.28)
+                        for _climb_tap in range(3):
+                            if not _alive():
+                                break
+                            _tap_key("space", 0.14)
+                            time.sleep(0.22)
+                        time.sleep(0.35)
                     else:
                         strafe_key = "a" if ((unstuck_side // 2) % 2 == 1) else "d"
-                        task.log_info(f"[刷怪脱困] 连续阻挡，侧移 {strafe_key.upper()} + 跳跃绕障")
+                        task.log_info(f"[刷怪脱困-侧移攀爬] 连续阻挡，侧移 {strafe_key.upper()} + 二段跳攀爬绕障")
                         _stop_walking()
                         walk_started_at = 0.0
                         try:
                             task.send_key_down(strafe_key, activate=False)
                             time.sleep(0.06)
-                            _tap_key("space", 0.16)
-                            time.sleep(0.34)
+                            _tap_key("space", 0.14)
+                            time.sleep(0.20)
+                            _tap_key("space", 0.14)
+                            time.sleep(0.24)
                         finally:
                             try:
                                 task.send_key_up(strafe_key)
                             except Exception:
                                 pass
-                        _keep_walking(1.0)
+                        _keep_walking(1.2)
                         walk_started_at = time.perf_counter()
                     continue
 
@@ -1554,24 +2572,27 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                     last_nav_log = now_n
                     task.log_info(f"[刷怪寻路] pos=({cur_pos[0]:.1f},{cur_pos[1]:.1f}) hdg={cur_heading:.0f}° -> ({tx:.1f},{ty:.1f}) dist={dist_m:.1f}m bearing={bearing:.0f}°")
 
-                # 急转弯处理：偏差 >42° 时先松 W 快速连转对齐至 ≤18° 再起步，绝不歪着冲出十几米
-                if delta_w > 42.0:
+                # 急转弯处理：偏差 >65° 时才停步原地对齐至 ≤22° 再起步，中缓弯边走边平滑转弯
+                if delta_w > 65.0:
                     _stop_walking()
                     walk_started_at = 0.0
                     for _t_i in range(6):
-                        cur_heading = _turn_toward_bearing(task, cur_heading, bearing, px_per_deg=px_per_deg, deadband_deg=2.0)
+                        cur_heading = _turn_toward_bearing(task, cur_heading, bearing, px_per_deg=px_per_deg, deadband_deg=4.5)
                         setattr(_update_pose, "_turn_lock_until", time.perf_counter() + 0.35)
                         setattr(_update_pose, "_expected_turn_until", time.perf_counter() + 0.55)
                         setattr(_update_pose, "_pending_arrow_hdg", None)
                         time.sleep(0.025)
-                        if abs(((bearing - cur_heading + 180.0) % 360.0) - 180.0) <= 18.0:
+                        if abs(((bearing - cur_heading + 180.0) % 360.0) - 180.0) <= 22.0:
                             break
                     _keep_walking(1.2)
                     walk_started_at = time.perf_counter()
+                    last_steer_t = walk_started_at
                     time.sleep(0.05)
                     continue
 
-                cur_heading = _turn_toward_bearing(task, cur_heading, bearing, px_per_deg=px_per_deg, deadband_deg=1.8)
+                if delta_w > 6.5 and (now_n - last_steer_t) >= 0.12:
+                    cur_heading = _turn_toward_bearing(task, cur_heading, bearing, px_per_deg=px_per_deg, deadband_deg=6.5)
+                    last_steer_t = now_n
                 was_w = is_walking
                 _keep_walking(1.2)
                 if (not was_w) or walk_started_at <= 0.0:
@@ -1588,10 +2609,55 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                 ):
                     last_transit_dash = now_sprint
                     _tap_key("shift", 0.05)
+                # 地形高低落差主动跳跃：有 Mesh 时按高度差检测，无 Mesh 时按 2D 导航位图 climb_ledge(2) 主动二段跳攀爬
+                if (
+                    is_walking
+                    and delta_w <= 25.0
+                    and (now_sprint - walk_started_at) >= 0.25
+                    and (now_sprint - last_ledge_jump) >= 1.5
+                ):
+                    if nav_graph is not None and nav_graph.in_bounds_map(cur_pos[0], cur_pos[1]):
+                        rc_h = nav_graph.map_to_rc(cur_pos[0], cur_pos[1])
+                        h_here = float(nav_graph.ground_h[rc_h[0], rc_h[1]])
+                        if h_here > -1e8:
+                            rad_b = math.radians(bearing)
+                            need_hop = False
+                            for probe_m in (2.5, 4.2):
+                                px_p = cur_pos[0] + math.cos(rad_b) * units * probe_m
+                                py_p = cur_pos[1] + math.sin(rad_b) * units * probe_m
+                                if nav_graph.in_bounds_map(px_p, py_p):
+                                    rc_p = nav_graph.map_to_rc(px_p, py_p)
+                                    hp = float(nav_graph.ground_h[rc_p[0], rc_p[1]])
+                                    if hp > -1e8:
+                                        dh_p = hp - h_here
+                                        if (0.55 <= dh_p <= 2.0) or (-6.5 <= dh_p <= -1.8):
+                                            need_hop = True
+                                            break
+                            if need_hop:
+                                last_ledge_jump = now_sprint
+                                _tap_key("space", 0.14)
+                    elif nav_graph is None:
+                        from src.map.shiny_nav_2d import get_official_nav2d
+                        nav2d = get_official_nav2d(Path(__file__).resolve().parents[2], map_id)
+                        if nav2d is not None:
+                            rad_b = math.radians(bearing)
+                            hit_ledge = False
+                            for probe_m in (2.2, 3.8):
+                                px_p = cur_pos[0] + math.cos(rad_b) * units * probe_m
+                                py_p = cur_pos[1] + math.sin(rad_b) * units * probe_m
+                                if nav2d.state_at_map(px_p, py_p) == 2:
+                                    hit_ledge = True
+                                    break
+                            if hit_ledge:
+                                last_ledge_jump = now_sprint
+                                _tap_key("space", 0.14)
+                                time.sleep(0.18)
+                                _tap_key("space", 0.14)
                 time.sleep(0.05)
             return "timeout"
         finally:
-            _stop_walking()
+            if stop_on_arrive or not arrived_ok:
+                _stop_walking()
 
     def _farm_inside_zone(st: dict[str, Any], *, return_to_center: bool = True) -> str:
         """电子围栏内严格闭环状态机：
@@ -1602,43 +2668,162 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
         5. 整圈走完确认圈内再无怪（或达到驻留上限），回到本点中心后再前往下一点。
         """
         nonlocal last_refresh, refresh_pos, fights, cur_heading, last_blind_log_t
+        from src.map.shiny_nav_2d import (
+            ensure_soft_polygon,
+            extract_hard_fence_polygons,
+            generate_inset_patrol_loop,
+            nearest_point_on_polygon,
+            point_in_polygon,
+        )
         cx, cy = st["x"], st["y"]
         r_m = float(st["radius_m"])
-        # 环线半径取围栏半径的 60%（留足 40% 安全缓冲），按顺时针顺序排布 6 个环点（数学角 0°=东, 90°=北，顺时针递减）
-        ring_r_m = max(4.5, r_m * 0.50)
-        r_u = ring_r_m * units
-        ring_angles_cw = (0.0, 300.0, 240.0, 180.0, 120.0, 60.0)
-        ring_pts = [
-            (cx + r_u * math.cos(math.radians(a)), cy + r_u * math.sin(math.radians(a)))
-            for a in ring_angles_cw
+        hard_fences_raw = fp.get("hard_fences") if isinstance(fp.get("hard_fences"), list) else []
+        hard_polys = extract_hard_fence_polygons(hard_fences_raw)
+        soft_poly = ensure_soft_polygon(cx, cy, r_m, units, st.get("soft_fence"))
+        inset_ratio = float(fp.get("patrol_loop_inset", 0.40) or 0.40)
+        custom_loop = st.get("patrol_loop") or []
+        if isinstance(custom_loop, (list, tuple)) and len(custom_loop) >= 2:
+            ring_pts = [(float(p[0]), float(p[1])) for p in custom_loop if len(p) >= 2]
+        else:
+            auto_loop = generate_inset_patrol_loop(
+                soft_poly,
+                inset_ratio=inset_ratio,
+                hard_fences=hard_fences_raw,
+                units_per_meter=units,
+                root=Path(__file__).resolve().parents[2],
+                map_id=map_id,
+            )
+            ring_pts = [(float(p[0]), float(p[1])) for p in auto_loop if len(p) >= 2]
+        if not ring_pts:
+            ring_pts = [(cx, cy)]
+        _ring_dists_m = [
+            math.hypot(pt[0] - cx, pt[1] - cy) / units
+            for pt in ring_pts
+            if math.hypot(pt[0] - cx, pt[1] - cy) > 1e-3
         ]
+        if _ring_dists_m:
+            ring_r_m = max(3.5, min(r_m * 0.85, sum(_ring_dists_m) / len(_ring_dists_m)))
+        else:
+            ring_r_m = max(3.5, r_m * max(0.25, min(0.85, 1.0 - inset_ratio)))
+        r_u = ring_r_m * units
+        patrol_repeats = max(0, min(10, int(st.get("patrol_loop_repeats", fp.get("patrol_loop_repeats", 1)) or 0)))
+        target_clean_pts = len(ring_pts) * patrol_repeats
+
+        # 多边形巡逻环折线参数与安全回退点（避免锚点贴近软/硬围栏边缘导致反复越界死循环）
+        use_poly_ring = len(ring_pts) >= 3
+        ring_seg_lens: list[float] = []
+        ring_cum_s: list[float] = [0.0]
+        if use_poly_ring:
+            for _ri in range(len(ring_pts)):
+                _ra = ring_pts[_ri]
+                _rb = ring_pts[(_ri + 1) % len(ring_pts)]
+                _rl = max(1e-3, math.hypot(_rb[0] - _ra[0], _rb[1] - _ra[1]))
+                ring_seg_lens.append(_rl)
+                ring_cum_s.append(ring_cum_s[-1] + _rl)
+        ring_perim_u = ring_cum_s[-1] if use_poly_ring else 0.0
+
+        def _is_in_hard_fence(px: float, py: float) -> bool:
+            return any(point_in_polygon(px, py, hp) for hp in hard_polys)
+
+        def _pick_safe_return_xy() -> tuple[float, float]:
+            """优先返回巡逻环内距离当前位置最近的安全点，避免退回贴边锚点再次触发越界。"""
+            cands = [
+                pt for pt in ring_pts
+                if (not _is_in_hard_fence(pt[0], pt[1]))
+                and (len(soft_poly) < 3 or point_in_polygon(pt[0], pt[1], soft_poly))
+            ]
+            if cands:
+                return min(cands, key=lambda pt: math.hypot(pt[0] - cur_pos[0], pt[1] - cur_pos[1]))
+            if (not _is_in_hard_fence(cx, cy)) and (len(soft_poly) < 3 or point_in_polygon(cx, cy, soft_poly)):
+                return (cx, cy)
+            return ring_pts[0]
+
+        def _ring_point_at_s(s_u: float) -> tuple[float, float]:
+            if not use_poly_ring or ring_perim_u <= 1e-3:
+                return ring_pts[0]
+            s_mod = s_u % ring_perim_u
+            for _ri, _sl in enumerate(ring_seg_lens):
+                if s_mod <= _sl or _ri == len(ring_seg_lens) - 1:
+                    t = max(0.0, min(1.0, s_mod / max(1e-6, _sl)))
+                    _ra = ring_pts[_ri]
+                    _rb = ring_pts[(_ri + 1) % len(ring_pts)]
+                    return (_ra[0] + (_rb[0] - _ra[0]) * t, _ra[1] + (_rb[1] - _ra[1]) * t)
+                s_mod -= _sl
+            return ring_pts[0]
+
+        def _ring_project(px: float, py: float) -> tuple[float, float, int]:
+            """将 (px, py) 投影到闭合多边形巡逻环，返回 (沿环累计弧长 s_u, 垂距 dist_u, 所在边序号)。"""
+            best_d2 = float("inf")
+            best_s = 0.0
+            best_i = 0
+            for _ri, _sl in enumerate(ring_seg_lens):
+                _ax, _ay = ring_pts[_ri]
+                _bx, _by = ring_pts[(_ri + 1) % len(ring_pts)]
+                _dx, _dy = _bx - _ax, _by - _ay
+                _l2 = _dx * _dx + _dy * _dy
+                if _l2 <= 1e-9:
+                    _t = 0.0
+                else:
+                    _t = max(0.0, min(1.0, ((px - _ax) * _dx + (py - _ay) * _dy) / _l2))
+                _qx = _ax + _dx * _t
+                _qy = _ay + _dy * _t
+                _d2 = (px - _qx) ** 2 + (py - _qy) ** 2
+                if _d2 < best_d2:
+                    best_d2 = _d2
+                    best_s = ring_cum_s[_ri] + _sl * _t
+                    best_i = _ri
+            return best_s, math.sqrt(best_d2), best_i
+
+        def _forward_fence_clearance_m(max_probe_m: float = 6.0, soft_pad_m: float = 2.0) -> float:
+            """沿当前面朝方向 cur_heading 探测距离硬围栏或软围栏(+soft_pad_m)边界还有几米。"""
+            rad = math.radians(cur_heading)
+            ux, uy = math.cos(rad), math.sin(rad)
+            step_m = 1.0
+            d = step_m
+            while d <= max_probe_m + 1e-6:
+                qx = cur_pos[0] + ux * d * units
+                qy = cur_pos[1] + uy * d * units
+                if _is_in_hard_fence(qx, qy):
+                    return max(0.0, d - step_m)
+                if len(soft_poly) >= 3 and (not point_in_polygon(qx, qy, soft_poly)):
+                    _, _, de_u = nearest_point_on_polygon(qx, qy, soft_poly)
+                    if (de_u / units) > soft_pad_m:
+                        return max(0.0, d - step_m)
+                d += step_m
+            return max_probe_m
 
         def _pick_smooth_ring_index() -> int:
-            """求角色到环线最近点的方位角，取其顺时针方向的下一个环点作为并轨入口起点。"""
-            ang_deg = math.degrees(math.atan2(cur_pos[1] - cy, cur_pos[0] - cx)) % 360.0
-            # ring_angles_cw = (0, 300, 240, 180, 120, 60)，顺时针为角度递减，找严格在顺时针前方的最近环点
-            best_i = 0
-            best_cw = 361.0
-            for idx_a, a_deg in enumerate(ring_angles_cw):
-                cw_diff = (ang_deg - a_deg) % 360.0
-                if cw_diff < 12.0:
-                    cw_diff += 360.0
-                if cw_diff < best_cw:
-                    best_cw = cw_diff
-                    best_i = idx_a
-            return best_i
+            """选取距离当前位置最近的巡逻环线顶点作为并轨起点。"""
+            if len(ring_pts) <= 1:
+                return 0
+            best_i = min(
+                range(len(ring_pts)),
+                key=lambda i: math.hypot(ring_pts[i][0] - cur_pos[0], ring_pts[i][1] - cur_pos[1]),
+            )
+            return (best_i + 1) % len(ring_pts)
 
         ring_i = _pick_smooth_ring_index()
         merged_on_ring = False
-        clean_pts_done = 0  # 并轨进环后连续无遇敌走过的顺时针环点数，满 6 个 = 从起点完整顺时针绕回起点
+        clean_pts_done = 0  # 并轨进环后连续无遇敌走过的环点数，满 len(ring_pts)*patrol_repeats 即完成巡逻
         zone_start = time.perf_counter()
         zone_end = min(deadline, zone_start + max(45.0, float(st["stay_s"])))
         last_mmb_probe_t = 0.0
         CLOSE_HP_WIDTH_PX = 112  # 整体血槽总宽门槛（<112px 表示目标较远、整体血条偏小，切主C后先靠近再开打）
 
         def _outside_fence(margin: float = 1.0, *, extra_m: float = 1.5) -> bool:
+            px, py = cur_pos[0], cur_pos[1]
+            # 1) 硬围栏强制阻挡：一旦误入硬围栏障碍区，立刻视为越界触发绕障返回
+            for hp in hard_polys:
+                if point_in_polygon(px, py, hp):
+                    return True
+            # 2) 多边形软围栏边界（带 extra_m 缓冲容差，防贴边抖动）
+            if len(soft_poly) >= 3:
+                if point_in_polygon(px, py, soft_poly):
+                    return False
+                _, _, dist_edge_u = nearest_point_on_polygon(px, py, soft_poly)
+                return (dist_edge_u / units) > max(0.5, extra_m)
             limit_m = max(r_m * margin, r_m + extra_m)
-            return (math.hypot(cur_pos[0] - cx, cur_pos[1] - cy) / units) > limit_m
+            return (math.hypot(px - cx, py - cy) / units) > limit_m
 
         def _ensure_unlocked() -> None:
             """多帧确认解锁：防止单帧闪烁漏检导致带锁按 W 原地绕怪转圈。"""
@@ -1801,7 +2986,7 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                 if f_chk is None:
                     break
                 _update_pose(f_chk)
-                if _outside_fence():
+                if _outside_fence(extra_m=8.0 if seen_hp_local else 3.5):
                     _stop_walking()
                     return False, seen_hp_local, last_in_ellipse_local, False
                 now_a = time.perf_counter()
@@ -1825,6 +3010,28 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                     app_stalls += 1
                     app_prog_t = now_a
                     app_prog_pos = (cur_pos[0], cur_pos[1])
+                    if app_stalls >= 2:
+                        # 仅用 1m 2D 导航位图（已烘焙真实悬崖断层）复核前方 2.5m 内是否真撞不可走墙体
+                        try:
+                            from src.map.shiny_nav_2d import get_official_nav2d
+                            nav2d_chk = get_official_nav2d(Path(__file__).resolve().parents[2], map_id)
+                            if nav2d_chk is not None:
+                                rad_h = math.radians(cur_heading)
+                                probe_ok = True
+                                for dm in (1.0, 2.0, 3.0):
+                                    px_p = cur_pos[0] + math.cos(rad_h) * units * dm
+                                    py_p = cur_pos[1] + math.sin(rad_h) * units * dm
+                                    rr_p, cc_p = nav2d_chk.map_to_rc(px_p, py_p)
+                                    if (not nav2d_chk.in_bounds_rc(rr_p, cc_p)) or int(nav2d_chk.grid[rr_p, cc_p]) < 2:
+                                        probe_ok = False
+                                        break
+                                if not probe_ok:
+                                    _stop_walking()
+                                    _ensure_unlocked()
+                                    task.log_info(f"[防卡建筑] 追怪连续卡顿且前方 3m 内为不可走墙体/悬崖，立即解锁放弃")
+                                    return False, seen_hp_local, last_in_ellipse_local, False
+                        except Exception:
+                            pass
                     if app_stalls >= 3:
                         _stop_walking()
                         _ensure_unlocked()
@@ -1915,11 +3122,11 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
             _set_combat_anchor(combat_ax, combat_ay, 20.0)
             try:
                 while _alive() and time.perf_counter() < deadline and det_cur is not None:
-                    if _outside_fence(extra_m=3.5 if seen_hp_bar else 1.5):
+                    if _outside_fence(extra_m=8.0 if seen_hp_bar else 3.5):
                         if was_locked_any:
                             _dispatch_mmb(task, screen_guard=world_guard)
                             time.sleep(0.14)
-                        task.log_info(f"[围栏保护] 追怪超出电子围栏（R={r_m:.0f}m），中止索敌并解锁回中心")
+                        task.log_info(f"[围栏保护] 追怪超出电子围栏（R={r_m:.0f}m），中止索敌并解锁回巡逻环")
                         return "out_of_fence"
                     fights += 1
                     is_locked = bool(det_cur.get("locked", False))
@@ -1928,7 +3135,22 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                         was_locked_any = True
                     if in_combat:
                         seen_hp_bar = True
+                    # 刚锁定且未进战（无红血条）且未配置远程拉怪时：检查正前方朝向距软/硬围栏余量
+                    # 若往前不到 4m 就要撞硬围栏或冲出软围栏，大概率锁中了隔壁据点/圈外的怪，直接放弃并保留巡逻进度
+                    if is_locked and (not in_combat) and (not seen_hp_bar) and (not ranged_pull_char):
+                        fwd_clear_m = _forward_fence_clearance_m(max_probe_m=5.0, soft_pad_m=2.0)
+                        if fwd_clear_m < 4.0:
+                            _stop_walking()
+                            _ensure_unlocked()
+                            task.log_info(
+                                f"[防追圈外怪] 锁定朝向前方仅剩 {fwd_clear_m:.1f}m 即出围栏，跳过圈外目标继续本区巡逻"
+                            )
+                            return "edge_skip"
                     hp_w_pre = int(det_cur.get("hp_total_width", 0) or 0)
+                    # 不再在刚锁定时用旧 2m nav_graph 沿小地图朝向 cur_heading 做预拒拉怪：
+                    # 1) 刚锁定时小地图朝向尚未对准目标，易误扫身旁/身后障碍；
+                    # 2) 旧 2m apnav 存在树冠/多层高度噪点，会在平地误报 0.0m~4.5m 墙体导致“锁了却不平A拉怪”。
+                    # 真正被障碍挡住时，由后续远程拉怪 miss / 贴近阶段 app_stalls 实测判定脱困或放弃。
                     # 远程拉怪角色：只要配置了远程拉怪角色且目标尚未近身（未出红血条，或血条仍较远），强制切到远程位先用 A/D 居中再平 A 拉怪
                     if ranged_pull_char and (not tried_ranged_pull) and ((not in_combat) or (0 < hp_w_pre < CLOSE_HP_WIDTH_PX)):
                         tried_ranged_pull = True
@@ -1943,13 +3165,17 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                         time.sleep(0.22)
                         _set_farm_state(f"{st['name']} · {ranged_pull_char}号位远程拉怪")
                         dist_edge_m = math.hypot(cur_pos[0] - cx, cur_pos[1] - cy) / units
-                        near_fence_edge = dist_edge_m >= (r_m * 0.78)
+                        fwd_clear_rp = _forward_fence_clearance_m(max_probe_m=5.0, soft_pad_m=2.0)
+                        no_step_forward = fwd_clear_rp < 4.0
+                        near_fence_edge = (dist_edge_m >= (r_m * 0.78)) or no_step_forward
                         EDGE_FACE_HP_PX = 82
-                        if near_fence_edge:
+                        if no_step_forward:
+                            task.log_info(f"【原地试探拉怪】锁定朝向前方仅剩 {fwd_clear_rp:.1f}m 即出围栏，仅原地平A试探不迈步防追圈外怪")
+                        elif near_fence_edge:
                             task.log_info(f"【边缘试探拉怪】当前距中心 {dist_edge_m:.1f}m（≥78% 围栏半径），仅做 1 次试探拉怪防追圈外怪")
                         else:
                             task.log_info(f"【梯度远程拉怪】已切至 {ranged_pull_char}号位（A1标准步 → A2加长步 → A3标准步）")
-                        det_cur = _center_lockon_strafe(det_cur, max_steps=1, flow_forward=True) or det_cur
+                        det_cur = _center_lockon_strafe(det_cur, max_steps=1, flow_forward=not no_step_forward) or det_cur
                         rp_miss = 0
                         max_beats = 2 if near_fence_edge else 4
                         edge_tiny_hp = False
@@ -1962,9 +3188,9 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                             if f_rp is None:
                                 break
                             _update_pose(f_rp)
-                            if _outside_fence():
+                            if _outside_fence(extra_m=8.0 if seen_hp_bar else 3.5):
                                 _ensure_unlocked()
-                                task.log_info(f"[围栏保护] 远程拉怪时超出电子围栏（R={r_m:.0f}m），解锁回中心")
+                                task.log_info(f"[围栏保护] 远程拉怪时超出电子围栏（R={r_m:.0f}m），解锁回巡逻环")
                                 return "out_of_fence"
                             d_rp = _detect_combat_target(f_rp, target_name="", ocr=None)
                             if d_rp is not None and d_rp.get("in_combat"):
@@ -1999,20 +3225,24 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                             else:
                                 rp_miss = 0
                                 det_cur = d_rp
-                            if rp_beat < (max_beats - 1) and _alive() and not _outside_fence():
+                            if (not no_step_forward) and rp_beat < (max_beats - 1) and _alive() and not _outside_fence(extra_m=8.0 if seen_hp_bar else 3.5):
                                 step_segs = (0.48, 0.48, 0.48) if ((not near_fence_edge) and rp_beat == 1) else (0.44, 0.42)
                                 hit_during_step = False
                                 for seg_i, seg_s in enumerate(step_segs):
-                                    if not _alive() or _outside_fence():
+                                    if not _alive() or _outside_fence(extra_m=8.0 if seen_hp_bar else 3.5):
+                                        break
+                                    if _forward_fence_clearance_m(max_probe_m=3.5, soft_pad_m=2.0) < 2.2:
+                                        no_step_forward = True
+                                        near_fence_edge = True
                                         break
                                     _walk_forward(seg_s)
                                     if seg_i < len(step_segs) - 1:
                                         f_rpm = _grab_world()
                                         if f_rpm is not None:
                                             _update_pose(f_rpm)
-                                            if _outside_fence():
+                                            if _outside_fence(extra_m=8.0 if seen_hp_bar else 3.5):
                                                 _ensure_unlocked()
-                                                task.log_info(f"[围栏保护] 远程拉怪迈步超出电子围栏（R={r_m:.0f}m），解锁回中心")
+                                                task.log_info(f"[围栏保护] 远程拉怪迈步超出电子围栏（R={r_m:.0f}m），解锁回巡逻环")
                                                 return "out_of_fence"
                                             d_rpm = _detect_combat_target(f_rpm, target_name="", ocr=None)
                                             if d_rpm is not None and d_rpm.get("in_combat"):
@@ -2061,9 +3291,9 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                             in_combat = True
                             seen_hp_bar = True
                         last_star_in_ellipse = app_in_ell
-                        if _outside_fence():
+                        if _outside_fence(extra_m=8.0 if seen_hp_bar else 3.5):
                             _ensure_unlocked()
-                            task.log_info(f"[围栏保护] 靠近目标时超出电子围栏（R={r_m:.0f}m），中止索敌并解锁回中心")
+                            task.log_info(f"[围栏保护] 靠近目标时超出电子围栏（R={r_m:.0f}m），中止索敌并解锁回巡逻环")
                             return "out_of_fence"
                         if not reached:
                             melee_ok = False
@@ -2102,14 +3332,16 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                     _run_rotation_cycle(
                         on_far=lambda lk: _approach_target(1.6, locked=lk, allow_jump=False)[0],
                         min_hp_width=60,
-                        is_out_of_fence=lambda: _outside_fence(extra_m=3.5),
+                        is_out_of_fence=lambda: _outside_fence(extra_m=8.0),
                     )
+                    if shiny_triggered_flag:
+                        return "shiny_stop"
                     f_post = _grab_world()
                     if f_post is not None:
                         _update_pose(f_post)
-                        if _outside_fence(extra_m=3.5 if seen_hp_bar else 1.5):
+                        if _outside_fence(extra_m=8.0 if seen_hp_bar else 3.5):
                             _ensure_unlocked()
-                            task.log_info(f"[围栏保护] 战斗移出电子围栏（R={r_m:.0f}m），解锁并回中心继续绕圈")
+                            task.log_info(f"[围栏保护] 战斗移出电子围栏（R={r_m:.0f}m），解锁并回巡逻环继续绕圈")
                             return "out_of_fence"
                         drift_m = math.hypot(cur_pos[0] - combat_ax, cur_pos[1] - combat_ay) / units
                         if drift_m > 20.0:
@@ -2119,7 +3351,7 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                                 return "shiny_stop"
                             combat_ax, combat_ay = cur_pos[0], cur_pos[1]
                             _set_combat_anchor(combat_ax, combat_ay, 20.0)
-                        d_post = _detect_combat_target(f_post, target_name="", ocr=None)
+                        d_post = _detect_combat_target(f_post, target_name="", ocr=None, in_combat_already=seen_hp_bar)
                         if d_post is not None and (d_post.get("locked") or d_post.get("in_combat")):
                             rn_p, _, _ = _star_ellipse_norm(f_post, d_post)
                             last_star_in_ellipse = (rn_p <= 1.0)
@@ -2138,7 +3370,20 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                                 switched_to_pull_next = False
                             det_cur = d_post
                             continue
-                        # 区分「正常击杀（曾出红血条且星在椭圆内消失）」与「意外脱锁/屏外失锁」
+                        # 若右侧 COMBO 仍在：说明附近仇恨未清（目标可能残血被遮挡或飞出镜头），绝不提前判脱战，直接旋转视角+中键重锁找回
+                        combo_post = combo_tracker.observe(f_post)
+                        if combo_post.combo_active:
+                            task.log_info(f"[COMBO维持] 据点「{st['name']}」右侧 COMBO 仍在（仇恨未清），原地旋转视角重锁找回目标继续补刀")
+                            melee_ok = False
+                            tried_ranged_pull = False
+                            det_cur = _relock_sector_180(force_unlock_first=False)
+                            if det_cur is None and _alive():
+                                _tap_key("a", 0.28)
+                                det_cur = _try_mmb_lock(attempts=2)
+                            was_locked_any = bool(det_cur and det_cur.get("locked"))
+                            seen_hp_bar = bool(det_cur and det_cur.get("in_combat")) or seen_hp_bar
+                            continue
+                        # COMBO 已消失：区分「正常击杀（曾出红血条且星在椭圆内消失）」与「意外脱锁/屏外失锁」
                         if seen_hp_bar and last_star_in_ellipse:
                             _record_zone_kill(st)
                             if _check_shiny_stop(f_post):
@@ -2176,23 +3421,17 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
         def _return_to_fence_center(reason: str) -> str:
             _stop_walking()
             _ensure_unlocked()
-            _set_farm_state(f"{st['name']} · 越界回中心")
-            task.log_info(f"【电子围栏回退】{reason}，先返回据点「{st['name']}」中心再重新绕围栏索敌")
-            for attempt_ret in range(2):
-                mv_back = _walk_to(cx, cy, arrive_m=min(4.0, max(2.5, r_m * 0.18)), timeout_s=16.0, allow_sprint=False)
-                if mv_back == "shiny_stop":
-                    return "shiny_stop"
-                if mv_back == "arrived" or not _outside_fence(extra_m=0.0):
-                    break
-                # 首次回中心超时且仍在圈外：跳+侧绕脱困再强制拉回圈内
-                if attempt_ret == 0 and _alive():
-                    _tap_key("space", 0.08)
-                    time.sleep(0.08)
-                    _tap_key("d", 0.50)
+            _set_farm_state(f"{st['name']} · 越界回巡逻环")
+            ret_x, ret_y = _pick_safe_return_xy()
+            task.log_info(f"【电子围栏回退】{reason}，先返回据点「{st['name']}」巡逻环安全点再重新绕圈索敌")
+            mv_back = _walk_to(ret_x, ret_y, arrive_m=min(4.0, max(2.5, r_m * 0.18)), timeout_s=18.0, allow_sprint=False)
+            if mv_back in ("shiny_stop", "route_failed"):
+                return mv_back
             return "ok"
 
         task.log_info(f"进入电子围栏据点「{st['name']}」（R={r_m:.0f}m），开始绕外圈 + 中键索敌")
         mmb_abandon_until = 0.0
+        edge_skip_until = 0.0
         # 进圈先按一次中键，脚边有怪直接开打（越界则立刻回中心）
         d0 = _try_mmb_lock(attempts=1)
         if d0 is not None:
@@ -2201,8 +3440,13 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
             if res_e0 == "shiny_stop":
                 return "shiny_stop"
             if res_e0 == "out_of_fence":
-                if _return_to_fence_center("进圈首战超出电子围栏") == "shiny_stop":
-                    return "shiny_stop"
+                ret_e0 = _return_to_fence_center("进圈首战超出电子围栏")
+                if ret_e0 in ("shiny_stop", "route_failed"):
+                    return ret_e0
+            elif res_e0 == "edge_skip":
+                now_es0 = time.perf_counter()
+                edge_skip_until = now_es0 + 3.0
+                mmb_abandon_until = now_es0 + 3.0
             elif res_e0 == "abandoned":
                 mmb_abandon_until = time.perf_counter() + 4.0
 
@@ -2213,7 +3457,7 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
         in_ring_pulse_pause = False
 
         def _reset_after_combat(res_code: str) -> None:
-            nonlocal clean_pts_done, merged_on_ring, ring_i, prog_pos, prog_t, last_mmb_probe_t, mmb_abandon_until, w_pulse_on_since, in_ring_pulse_pause
+            nonlocal clean_pts_done, merged_on_ring, ring_i, prog_pos, prog_t, last_mmb_probe_t, mmb_abandon_until, edge_skip_until, w_pulse_on_since, in_ring_pulse_pause
             now_rc = time.perf_counter()
             prog_pos = (cur_pos[0], cur_pos[1])
             prog_t = now_rc
@@ -2221,19 +3465,34 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
             w_pulse_on_since = 0.0
             in_ring_pulse_pause = False
             if res_code == "edge_skip":
-                mmb_abandon_until = now_rc + 3.5
+                edge_skip_until = now_rc + 3.0
+                mmb_abandon_until = now_rc + 3.0
+                async_perc.invalidate()
                 return
             clean_pts_done = 0
             merged_on_ring = False
             setattr(_farm_inside_zone, "_cw_swept_deg", 0.0)
+            setattr(_farm_inside_zone, "_poly_swept_u", 0.0)
+            setattr(_farm_inside_zone, "_poly_prev_s", None)
             ring_i = _pick_smooth_ring_index()
             if res_code == "abandoned":
                 mmb_abandon_until = now_rc + 4.0
+            async_perc.invalidate()
 
         try:
-            while _alive() and time.perf_counter() < zone_end and clean_pts_done < len(ring_pts):
+            eff_target_clean_pts = max(1, target_clean_pts)
+            last_zone_shiny_t = 0.0
+            last_zone_combat_t = 0.0
+            last_zone_tick_t = 0.0
+            last_zone_perf_log_t = 0.0
+            async_perc.invalidate()
+            while _alive() and time.perf_counter() < zone_end and clean_pts_done < eff_target_clean_pts:
                 now = time.perf_counter()
+                tick_dt_ms = (now - last_zone_tick_t) * 1000.0 if last_zone_tick_t > 0.0 else 0.0
+                last_zone_tick_t = now
+                t_grab0 = time.perf_counter()
                 frame = _grab_world()
+                grab_ms = (time.perf_counter() - t_grab0) * 1000.0
                 if frame is None:
                     _stop_walking()
                     w_pulse_on_since = 0.0
@@ -2243,33 +3502,46 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                 _ensure_dismounted(task, flight, frame)
                 _update_pose(frame)
                 _maybe_switch_refresh_35m()
-                if _check_shiny_stop(frame):
+                sh_stop_z, has_cb_z, det_now = async_perc.poll()
+                if sh_stop_z:
                     return "shiny_stop"
+                want_sh_z = (purpose == "shiny" and stop_on_shiny and (now - last_zone_shiny_t) >= 0.20)
+                want_cb_z = (now - last_zone_combat_t) >= 0.18
+                if want_sh_z or want_cb_z:
+                    if async_perc.submit(frame, want_shiny=want_sh_z, want_combat=want_cb_z):
+                        if want_sh_z:
+                            last_zone_shiny_t = now
+                        if want_cb_z:
+                            last_zone_combat_t = now
 
-                # 严格电子围栏边界：绕圈期间绝不允许越界索敌，超出先返回据点中心再重绕一圈
-                if _outside_fence():
-                    if _return_to_fence_center("绕圈偏离超出电子围栏") == "shiny_stop":
-                        return "shiny_stop"
+                # 严格电子围栏边界：硬围栏 0 容差禁入，软围栏留 2.5m 绕圈防抖缓冲
+                if _outside_fence(extra_m=2.5):
+                    ret_out = _return_to_fence_center("绕圈偏离超出电子围栏")
+                    if ret_out in ("shiny_stop", "route_failed"):
+                        return ret_out
                     _reset_after_combat("out_of_fence")
                     continue
 
-                # 定时切人刷新（仅当配置了额外刷新间隔时触发）
-                if refresh_interval_s > 0 and (now - last_refresh) >= refresh_interval_s:
+                # 定时切人刷新（仅当开启切人扫描且配置了额外刷新间隔时触发）
+                if scan_switch_enabled and refresh_interval_s > 0 and (now - last_refresh) >= refresh_interval_s:
                     rk = refresh_keys[refresh_pos % len(refresh_keys)]
                     refresh_pos += 1
                     last_refresh = now
                     _tap_key(rk, 0.05)
                     continue
 
-                # 仅在已有真实红血条进战时自动切战斗；若画面上已经带着锁定八角星，也绝不再按中键（防止中键把刚锁上的怪关掉！）
-                det_now = _detect_combat_target(frame, target_name="", ocr=None)
-                if det_now is not None and det_now.get("in_combat"):
+                # 仅在已有真实红血条进战且不在边缘放弃 3s CD 内时自动切战斗；巡逻期间由后台单槽线程异步索敌，进战后切回同步闭环
+                if not has_cb_z:
+                    det_now = None
+                if now >= edge_skip_until and det_now is not None and det_now.get("in_combat"):
+                    async_perc.invalidate()
                     res_e = _engage_locked_loop(det_now)
                     if res_e == "shiny_stop":
                         return "shiny_stop"
                     if res_e == "out_of_fence":
-                        if _return_to_fence_center("战斗追击超出电子围栏") == "shiny_stop":
-                            return "shiny_stop"
+                        ret_c1 = _return_to_fence_center("战斗追击超出电子围栏")
+                        if ret_c1 in ("shiny_stop", "route_failed"):
+                            return ret_c1
                     _reset_after_combat(res_e)
                     continue
 
@@ -2289,8 +3561,9 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                         if res_e == "shiny_stop":
                             return "shiny_stop"
                         if res_e == "out_of_fence":
-                            if _return_to_fence_center("持续锁定追击超出电子围栏") == "shiny_stop":
-                                return "shiny_stop"
+                            ret_c2 = _return_to_fence_center("持续锁定追击超出电子围栏")
+                            if ret_c2 in ("shiny_stop", "route_failed"):
+                                return ret_c2
                         _reset_after_combat(res_e)
                         continue
 
@@ -2310,8 +3583,9 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                             if res_e == "shiny_stop":
                                 return "shiny_stop"
                             if res_e == "out_of_fence":
-                                if _return_to_fence_center("中键索敌追击超出电子围栏") == "shiny_stop":
-                                    return "shiny_stop"
+                                ret_c3 = _return_to_fence_center("中键索敌追击超出电子围栏")
+                                if ret_c3 in ("shiny_stop", "route_failed"):
+                                    return ret_c3
                             _reset_after_combat(res_e)
                             continue
 
@@ -2332,6 +3606,8 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                     prog_pos = (cur_pos[0], cur_pos[1])
                     prog_t = now
                     setattr(_farm_inside_zone, "_ring_stalls", 0)
+                    setattr(_farm_inside_zone, "_zone_pit_stalls", 0)
+                    setattr(_farm_inside_zone, "_zone_pit_escapes", 0)
                 elif (not is_walking) and (not in_ring_pulse_pause):
                     prog_pos = (cur_pos[0], cur_pos[1])
                     prog_t = now
@@ -2339,9 +3615,35 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                     prog_t = now
                     prog_pos = (cur_pos[0], cur_pos[1])
                     ring_stalls = int(getattr(_farm_inside_zone, "_ring_stalls", 0)) + 1
+                    zone_pit_stalls = int(getattr(_farm_inside_zone, "_zone_pit_stalls", 0)) + 1
                     setattr(_farm_inside_zone, "_ring_stalls", ring_stalls)
+                    setattr(_farm_inside_zone, "_zone_pit_stalls", zone_pit_stalls)
                     w_pulse_on_since = 0.0
                     in_ring_pulse_pause = False
+                    # 圈内连续掉坑/卡死升级链：常规脱困 -> 巡航同款起飞脱困(最多2次) -> A*绕障回安全环点 -> route_failed(传回起点)
+                    if zone_pit_stalls >= 3:
+                        zone_pit_escapes = int(getattr(_farm_inside_zone, "_zone_pit_escapes", 0))
+                        ret_x_z, ret_y_z = _pick_safe_return_xy()
+                        if zone_pit_escapes < 2:
+                            zone_pit_escapes += 1
+                            setattr(_farm_inside_zone, "_zone_pit_escapes", zone_pit_escapes)
+                            esc_z = _pit_takeoff_escape((ret_x_z, ret_y_z), attempt_num=zone_pit_escapes, max_attempts=2)
+                            if esc_z == "shiny_stop":
+                                return "shiny_stop"
+                            if esc_z == "stopped":
+                                return "stopped"
+                            prog_pos = (cur_pos[0], cur_pos[1])
+                            prog_t = time.perf_counter()
+                            continue
+                        task.log_info(f"[圈内掉坑升级A*] 据点「{st['name']}」起飞脱困 2 次仍受阻，切换 A* 绕障返回安全点")
+                        mv_z_ast = _walk_to(ret_x_z, ret_y_z, arrive_m=min(4.0, max(2.5, r_m * 0.18)), timeout_s=18.0, allow_sprint=False, use_astar=True)
+                        if mv_z_ast in ("shiny_stop", "route_failed", "stopped"):
+                            return mv_z_ast
+                        setattr(_farm_inside_zone, "_zone_pit_stalls", 0)
+                        setattr(_farm_inside_zone, "_zone_pit_escapes", 0)
+                        prog_pos = (cur_pos[0], cur_pos[1])
+                        prog_t = time.perf_counter()
+                        continue
                     if ring_stalls >= 2:
                         ring_i = (ring_i + 1) % len(ring_pts)
                         if merged_on_ring:
@@ -2356,87 +3658,142 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                         continue
                     skey = "a" if (unstuck_side % 2 == 0) else "d"
                     unstuck_side += 1
-                    _keep_walking(0.8)
-                    _tap_key("space", 0.16)
-                    time.sleep(0.08)
+                    _keep_walking(1.2)
+                    _tap_key("space", 0.14)
+                    time.sleep(0.20)
+                    _tap_key("space", 0.14)
+                    time.sleep(0.18)
                     _stop_walking()
                     _tap_key(skey, 0.50)
                     _walk_forward(0.45)
                     prog_t = time.perf_counter()
                     continue
 
-                # 顺时针连续圆弧前瞻（Pure Pursuit）45% 同心圆巡逻：
-                # 引导点始终位于当前极角顺时针前方 26°~32° 的圆弧上，全程边走边丝滑微调镜头，走标准圆弧不画折线、不切弦、不频繁刹车。
-                dist_c_m = math.hypot(cur_pos[0] - cx, cur_pos[1] - cy) / units
-                rad_err_m = abs(dist_c_m - ring_r_m)
-                ang_now = math.degrees(math.atan2(cur_pos[1] - cy, cur_pos[0] - cx)) % 360.0
-                if not merged_on_ring:
-                    if rad_err_m <= max(3.5, r_m * 0.18):
-                        merged_on_ring = True
-                        ring_i = _pick_smooth_ring_index()
-                        clean_pts_done = 0
-                        setattr(_farm_inside_zone, "_cw_swept_deg", 0.0)
+                if use_poly_ring and ring_perim_u > 1e-3:
+                    # 真正沿用户保存的多边形巡逻环折线（ring_pts）做 Pure Pursuit 连续前瞻追踪，绝不画正圆撞硬围栏
+                    s_now, dist_ring_u, seg_now = _ring_project(cur_pos[0], cur_pos[1])
+                    dist_ring_m = dist_ring_u / units
+                    if not merged_on_ring:
+                        if dist_ring_m <= max(4.0, min(6.0, r_m * 0.22)):
+                            merged_on_ring = True
+                            clean_pts_done = 0
+                            setattr(_farm_inside_zone, "_poly_swept_u", 0.0)
+                            setattr(_farm_inside_zone, "_poly_prev_s", s_now)
+                            setattr(_farm_inside_zone, "_ring_stalls", 0)
+                            task.log_info(f"[环线并轨] 已平滑并入多边形巡逻环（{len(ring_pts)} 顶点 · 周长 {ring_perim_u / units:.0f}m），开始贴环巡逻")
+                        else:
+                            # 未上环时向最近投影点沿环前方 3.5m 平滑切入
+                            gx, gy = _ring_point_at_s(s_now + 3.5 * units)
+                            _set_farm_state(f"{st['name']} · 平滑并轨巡逻环（距环线 {dist_ring_m:.0f}m）")
+                    if merged_on_ring:
+                        prev_s = getattr(_farm_inside_zone, "_poly_prev_s", None)
+                        if prev_s is None:
+                            prev_s = s_now
+                        step_u = (s_now - float(prev_s)) % ring_perim_u
+                        # 限制单帧最大正向推进 <=16m，防定位抖动或跨边跳变虚增进度
+                        if 0.0 < step_u <= min(ring_perim_u * 0.45, 16.0 * units):
+                            poly_swept_u = float(getattr(_farm_inside_zone, "_poly_swept_u", 0.0)) + step_u
+                            setattr(_farm_inside_zone, "_poly_swept_u", poly_swept_u)
+                            setattr(_farm_inside_zone, "_poly_prev_s", s_now)
+                        else:
+                            poly_swept_u = float(getattr(_farm_inside_zone, "_poly_swept_u", 0.0))
+                            if step_u > ring_perim_u * 0.55 and (ring_perim_u - step_u) <= 3.5 * units:
+                                # 轻微倒退不更新 prev_s，保持进度单调
+                                pass
+                            else:
+                                setattr(_farm_inside_zone, "_poly_prev_s", s_now)
+                        target_perim_u = ring_perim_u * max(1, patrol_repeats) * 0.92
+                        frac_done = min(1.0, poly_swept_u / max(1e-3, target_perim_u))
+                        clean_pts_done = min(eff_target_clean_pts, int(frac_done * eff_target_clean_pts))
+                        if poly_swept_u >= target_perim_u:
+                            clean_pts_done = eff_target_clean_pts
+                            continue
+                        _set_farm_state(
+                            f"{st['name']} · 贴环巡逻 {min(eff_target_clean_pts, clean_pts_done + 1)}/{eff_target_clean_pts}（{int(frac_done * 100)}% · 距环 {dist_ring_m:.1f}m）"
+                        )
+                        base_la = max(2.4, min(3.8, (ring_perim_u / units) * 0.06))
+                        lookahead_m = base_la if dist_ring_m <= 2.5 else 2.2
+                        gx, gy = _ring_point_at_s(s_now + lookahead_m * units)
+                else:
+                    # 兜底：无多边形巡逻环（<3点）时退回同心圆弧前瞻
+                    dist_c_m = math.hypot(cur_pos[0] - cx, cur_pos[1] - cy) / units
+                    rad_err_m = abs(dist_c_m - ring_r_m)
+                    ang_now = math.degrees(math.atan2(cur_pos[1] - cy, cur_pos[0] - cx)) % 360.0
+                    if not merged_on_ring:
+                        if rad_err_m <= max(3.5, r_m * 0.18):
+                            merged_on_ring = True
+                            ring_i = _pick_smooth_ring_index()
+                            clean_pts_done = 0
+                            setattr(_farm_inside_zone, "_cw_swept_deg", 0.0)
+                            setattr(_farm_inside_zone, "_cw_prev_ang", ang_now)
+                            setattr(_farm_inside_zone, "_ring_stalls", 0)
+                            task.log_info(f"[环线并轨] 已平滑并入 50% 顺时针圆环（R={ring_r_m:.1f}m），开始连续圆弧绕圈")
+                        else:
+                            carrot_deg = (ang_now - 34.0) % 360.0
+                            gx = cx + r_u * math.cos(math.radians(carrot_deg))
+                            gy = cy + r_u * math.sin(math.radians(carrot_deg))
+                            _set_farm_state(f"{st['name']} · 顺时针并轨进环（距中心 {dist_c_m:.0f}m）")
+                    if merged_on_ring:
+                        prev_ang = getattr(_farm_inside_zone, "_cw_prev_ang", ang_now)
+                        step_cw = (prev_ang - ang_now) % 360.0
+                        if 0.0 < step_cw <= 45.0 and dist_c_m >= max(2.5, ring_r_m * 0.40):
+                            cw_swept = float(getattr(_farm_inside_zone, "_cw_swept_deg", 0.0)) + step_cw
+                            setattr(_farm_inside_zone, "_cw_swept_deg", cw_swept)
+                        else:
+                            cw_swept = float(getattr(_farm_inside_zone, "_cw_swept_deg", 0.0))
                         setattr(_farm_inside_zone, "_cw_prev_ang", ang_now)
-                        setattr(_farm_inside_zone, "_ring_stalls", 0)
-                        task.log_info(f"[环线并轨] 已平滑并入 50% 顺时针圆环（R={ring_r_m:.1f}m），开始连续圆弧绕圈")
-                    else:
-                        # 未上环时向目标圆环顺时针前方 34° 切入，平滑贴环
-                        carrot_deg = (ang_now - 34.0) % 360.0
-                        gx = cx + r_u * math.cos(math.radians(carrot_deg))
-                        gy = cy + r_u * math.sin(math.radians(carrot_deg))
-                        _set_farm_state(f"{st['name']} · 顺时针并轨进环（距中心 {dist_c_m:.0f}m）")
-                if merged_on_ring:
-                    prev_ang = getattr(_farm_inside_zone, "_cw_prev_ang", ang_now)
-                    # 数学角顺时针为递减，计算本帧顺时针推进角（限制单帧跳变 <=45° 防定位抖动虚增）
-                    step_cw = (prev_ang - ang_now) % 360.0
-                    if 0.0 < step_cw <= 45.0 and dist_c_m >= max(2.5, ring_r_m * 0.40):
-                        cw_swept = float(getattr(_farm_inside_zone, "_cw_swept_deg", 0.0)) + step_cw
-                        setattr(_farm_inside_zone, "_cw_swept_deg", cw_swept)
-                    else:
-                        cw_swept = float(getattr(_farm_inside_zone, "_cw_swept_deg", 0.0))
-                    setattr(_farm_inside_zone, "_cw_prev_ang", ang_now)
-                    clean_pts_done = min(len(ring_pts), int(cw_swept // 56.0))
-                    if cw_swept >= 340.0:
-                        clean_pts_done = len(ring_pts)
-                        continue
-                    _set_farm_state(f"{st['name']} · 顺时针绕圈 {min(len(ring_pts), clean_pts_done + 1)}/{len(ring_pts)}（{cw_swept:.0f}° · 距中心 {dist_c_m:.0f}m）")
-                    # 连续比例半径纠偏 + 外向曲率补偿：消除三段阶梯画折线，紧贴 50% 标准圆环
-                    rad_diff = dist_c_m - ring_r_m
-                    target_r_m = max(
-                        ring_r_m * 0.72,
-                        min(ring_r_m * 1.25, ring_r_m * 1.04 - rad_diff * 0.65),
-                    )
-                    if dist_c_m > r_m * 0.74:
-                        target_r_m = min(target_r_m, ring_r_m * 0.80)
-                    lookahead_deg = 14.0 if rad_err_m <= 2.5 else 18.0
-                    carrot_deg = (ang_now - lookahead_deg) % 360.0
-                    target_r_u = target_r_m * units
-                    gx = cx + target_r_u * math.cos(math.radians(carrot_deg))
-                    gy = cy + target_r_u * math.sin(math.radians(carrot_deg))
+                        target_swept_deg = 340.0 * max(1, patrol_repeats)
+                        clean_pts_done = min(eff_target_clean_pts, int(cw_swept // 56.0))
+                        if cw_swept >= target_swept_deg:
+                            clean_pts_done = eff_target_clean_pts
+                            continue
+                        _set_farm_state(f"{st['name']} · 顺时针绕圈 {min(eff_target_clean_pts, clean_pts_done + 1)}/{eff_target_clean_pts}（{cw_swept:.0f}° · 距中心 {dist_c_m:.0f}m）")
+                        rad_diff = dist_c_m - ring_r_m
+                        target_r_m = max(
+                            ring_r_m * 0.72,
+                            min(ring_r_m * 1.25, ring_r_m * 1.04 - rad_diff * 0.65),
+                        )
+                        if dist_c_m > r_m * 0.74:
+                            target_r_m = min(target_r_m, ring_r_m * 0.80)
+                        lookahead_deg = 14.0 if rad_err_m <= 2.5 else 18.0
+                        carrot_deg = (ang_now - lookahead_deg) % 360.0
+                        target_r_u = target_r_m * units
+                        gx = cx + target_r_u * math.cos(math.radians(carrot_deg))
+                        gy = cy + target_r_u * math.sin(math.radians(carrot_deg))
                 bearing_g = math.degrees(math.atan2(gy - cur_pos[1], gx - cur_pos[0])) % 360.0
                 delta_g = abs(((bearing_g - cur_heading + 180.0) % 360.0) - 180.0)
-                if delta_g > 95.0:
-                    # 仅接近掉头的超大角度偏差（>95°）才短停转正，日常绕圈全程不断 W 边跑边转
+                turn_stop_thresh = 42.0 if use_poly_ring else 95.0
+                turn_done_thresh = 18.0 if use_poly_ring else 35.0
+                if delta_g > turn_stop_thresh:
+                    # 多边形巡逻环拐角偏差 >42° 时先停步转正至 <=18°，避免边跑边慢转甩出拐角撞硬围栏
                     _stop_walking()
-                    for _turn_step in range(3):
+                    for _turn_step in range(5):
                         cur_heading = _turn_toward_bearing(task, cur_heading, bearing_g, px_per_deg=px_per_deg, deadband_deg=2.0)
                         setattr(_update_pose, "_turn_lock_until", time.perf_counter() + 0.35)
                         setattr(_update_pose, "_expected_turn_until", time.perf_counter() + 0.55)
                         setattr(_update_pose, "_pending_arrow_hdg", None)
                         time.sleep(0.02)
-                        if abs(((bearing_g - cur_heading + 180.0) % 360.0) - 180.0) <= 35.0:
+                        if abs(((bearing_g - cur_heading + 180.0) % 360.0) - 180.0) <= turn_done_thresh:
                             break
                     _keep_walking(1.2)
                     in_ring_pulse_pause = False
                     prog_t = time.perf_counter()
                     prog_pos = (cur_pos[0], cur_pos[1])
-                    time.sleep(0.04)
+                    time.sleep(0.015)
                 else:
                     # 全程持续按住 W + 1.5° 微死区连续微调，贴合圆弧不再直冲 8° 再拐
                     cur_heading = _turn_toward_bearing(task, cur_heading, bearing_g, px_per_deg=px_per_deg, deadband_deg=1.5)
                     _keep_walking(1.2)
                     in_ring_pulse_pause = False
-                    time.sleep(0.04)
+                    time.sleep(0.015)
+                if (now - last_zone_perf_log_t) >= 5.0:
+                    last_zone_perf_log_t = now
+                    loc_ms = float(getattr(_update_pose, "_last_loc_ms", 0.0) or 0.0)
+                    loc_bk = str(getattr(localizer, "last_backend", "none") if localizer is not None else "none")
+                    task.log_info(
+                        f"[刷闪定位节拍] tick={tick_dt_ms:.0f}ms grab={grab_ms:.0f}ms loc={loc_ms:.0f}ms({loc_bk}) "
+                        f"bg={async_perc.last_bg_ms:.0f}ms hdg={cur_heading:.0f}°->{bearing_g:.0f}°(Δ={delta_g:.0f}°)"
+                    )
         finally:
             _stop_walking()
             _ensure_unlocked()
@@ -2446,12 +3803,13 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
             if not return_to_center:
                 task.log_info(f"据点「{st['name']}」已清完（{clean_pts_done}/{len(ring_pts)}），末站收尾直接结束不回中心")
                 return "done"
-            _set_farm_state(f"{st['name']} · 清圈回中心")
+            _set_farm_state(f"{st['name']} · 清圈回巡逻点")
             if clean_pts_done >= len(ring_pts):
-                task.log_info(f"据点「{st['name']}」50% 环线已完整绕清（{clean_pts_done}/{len(ring_pts)}），返回据点中心后前往下一点")
+                task.log_info(f"据点「{st['name']}」50% 环线已完整绕清（{clean_pts_done}/{len(ring_pts)}），返回安全点后前往下一点")
             else:
-                task.log_info(f"据点「{st['name']}」驻留时间到（已绕环线 {clean_pts_done}/{len(ring_pts)}），返回据点中心后前往下一点")
-            mv_c = _walk_to(cx, cy, arrive_m=3.0, timeout_s=12.0, allow_sprint=False)
+                task.log_info(f"据点「{st['name']}」驻留时间到（已绕环线 {clean_pts_done}/{len(ring_pts)}），返回安全点后前往下一点")
+            ret_x, ret_y = _pick_safe_return_xy()
+            mv_c = _walk_to(ret_x, ret_y, arrive_m=3.0, timeout_s=12.0, allow_sprint=False)
             if mv_c == "shiny_stop":
                 return "shiny_stop"
         return "done"
@@ -2459,8 +3817,25 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
     f0 = _grab_world()
     _ensure_dismounted(task, flight, f0)
 
+    global _COMBAT_CROP_STORAGE_ROOT
+    combat_crop_enabled = bool(getattr(task, "config", {}).get("战斗目标CNN切片采集", False))
+    if combat_crop_enabled:
+        try:
+            from src.perception.combat_target_cnn import get_dataset_dir, reset_collection_session
+            reset_collection_session()
+            crop_dir = get_dataset_dir(task.storage_root)
+            _COMBAT_CROP_STORAGE_ROOT = str(task.storage_root)
+            task.log_info(f"[战斗CNN切片采集] 已开启（独立于 3D 浮标模型），样本目录：{crop_dir}")
+        except Exception as exc:
+            _COMBAT_CROP_STORAGE_ROOT = None
+            task.log_info(f"[战斗CNN切片采集] 初始化失败：{exc}")
+    else:
+        _COMBAT_CROP_STORAGE_ROOT = None
+
     status = "complete"
     shiny_stopped = False
+    route_failed = False
+    route_fail_reason = ""
     try:
         while _alive() and rounds_done < max_rounds and time.perf_counter() < deadline:
             _publish_zone_cds()
@@ -2475,24 +3850,96 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
                         task.log_info(f"【围栏冷却】据点「{st['name']}」冷却中（剩余 {mm_s}），跳过前往已刷新据点")
                         continue
                 _set_farm_state(f"陆行赶路 -> {st['name']}")
-                mv = _walk_to(st["x"], st["y"], arrive_m=3.5 if not st["is_zone"] else min(6.0, max(3.5, st["radius_m"] * 0.45)))
+                keep_moving = (not st["is_zone"]) and (st_idx + 1 < len(stations))
+                mv = _walk_to(
+                    st["x"],
+                    st["y"],
+                    arrive_m=4.5 if keep_moving else (3.5 if not st["is_zone"] else min(6.0, max(3.5, st["radius_m"] * 0.45))),
+                    use_astar=True if force_realtime_astar else bool(st.get("realtime_astar", True)),
+                    stop_on_arrive=not keep_moving,
+                )
                 if mv == "shiny_stop":
                     shiny_stopped = True
                     break
+                if mv == "route_failed":
+                    route_failed = True
+                    route_fail_reason = f"前往据点「{st['name']}」常规脱困、起飞脱困(2次)及 A* 绕障均失败"
+                    break
                 if st["is_zone"]:
+                    rem_dist_m = math.hypot(st["x"] - cur_pos[0], st["y"] - cur_pos[1]) / units
+                    if mv != "arrived" and rem_dist_m > max(st["radius_m"] * 1.15, 18.0):
+                        route_failed = True
+                        route_fail_reason = f"未能到达据点「{st['name']}」（剩余 {rem_dist_m:.1f}m，状态={mv}）"
+                        break
                     is_final_station = (st_idx == len(stations) - 1) and (loop_mode == "once" or (rounds_done + 1) >= max_rounds)
                     res_z = _farm_inside_zone(st, return_to_center=not is_final_station)
                     if res_z == "shiny_stop":
                         shiny_stopped = True
                         break
+                    if res_z == "route_failed":
+                        route_failed = True
+                        route_fail_reason = f"据点「{st['name']}」内掉坑起飞脱困(2次)及 A* 绕障均失败"
+                        break
             if shiny_stopped:
                 break
+            if route_failed:
+                status = "route_failed"
+                _set_farm_state("线路受阻 · 传回起点重来")
+                task.log_info(
+                    f"【刷闪失败兜底】{route_fail_reason}；统一传送回线路起点并结束本轮循环（计入已执行循环次数）",
+                    notify=True,
+                )
+                _stop_walking()
+                try:
+                    flight.release_all()
+                except Exception:
+                    pass
+                _teleport_back_to_route_start()
+                rounds_done += 1
+                break
             rounds_done += 1
-            task.log_info(f"刷怪工作站完成第 {rounds_done} 轮（累计遇敌 {fights} 次，动作 {actions_executed} 次）")
+            task.log_info(f"刷闪工作站完成第 {rounds_done} 轮（累计遇敌 {fights} 次，动作 {actions_executed} 次）")
+    except Exception as exc:
+        if not shiny_stopped and _alive():
+            route_failed = True
+            status = "route_failed"
+            route_fail_reason = f"{type(exc).__name__}: {exc}"
+            task.log_info(
+                f"【刷闪失败兜底】执行异常（{route_fail_reason}）；统一传送回线路起点并结束本轮循环（计入已执行循环次数）",
+                notify=True,
+            )
+            _stop_walking()
+            try:
+                flight.release_all()
+            except Exception:
+                pass
+            _teleport_back_to_route_start()
+            rounds_done += 1
+        else:
+            raise
     finally:
+        if _COMBAT_CROP_STORAGE_ROOT:
+            try:
+                from src.perception.combat_target_cnn import get_collection_stats
+                st_cnt = get_collection_stats()
+                task.log_info(
+                    f"[战斗CNN切片采集] 本轮采集完成：血条={st_cnt.get('hp_bar', 0)}，"
+                    f"丝血={st_cnt.get('hp_bar_low', 0)}，米字星={st_cnt.get('lockon_star', 0)}，"
+                    f"蓝色奇波环={st_cnt.get('kibo_ring', 0)}"
+                )
+            except Exception:
+                pass
+        _COMBAT_CROP_STORAGE_ROOT = None
+        async_perc.stop()
         _stop_walking()
+        try:
+            from src.perception.debug_overlay import get_debug_overlay
+            get_debug_overlay().set_enabled(False)
+        except Exception:
+            pass
         _clear_combat_anchor()
         flight.release_all()
+        task._farm_pit_escape_active = False
 
     report["farm_workstation"] = {
         "purpose": purpose,
@@ -2502,11 +3949,15 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
         "fights": fights,
         "actions_executed": actions_executed,
         "shiny_stopped": shiny_stopped,
+        "route_failed": route_failed,
+        "route_fail_reason": route_fail_reason,
         "elapsed_seconds": round(time.perf_counter() - started, 1),
     }
     return {
         "status": status,
         "shiny_stopped": shiny_stopped,
+        "route_failed": route_failed,
+        "route_fail_reason": route_fail_reason,
         "pulses": getattr(task, "_patrol_run_pulses", 0),
         "waypoints": len(route_entries),
         "passed": [{"point_id": e.get("point_id", ""), "kind": "farm_complete"} for e in route_entries],

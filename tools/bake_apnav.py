@@ -1,7 +1,7 @@
 """离线烘焙 APAP 自研紧凑二进制导航包 (.apnav)。
 
 输入：原始 nav_mesh_<sid>.npz 与 colliders_<sid>.npz（及可选名称表仅用于离线过滤杂草装饰）。
-输出：nav_<sid>.apnav（魔数 APNV + zlib 压缩块），不含任何游戏内部对象名称表与高面数原网格：
+输出：nav_<sid>.apnav（魔数 APNV + zlib 压缩块），仅保留去名化、减面后的轻量导航与预览数据：
   1) 2m 精度 A* 栅格（tag_grid uint8, 量化地面高 uint16, 量化全量障碍顶高 uint16）
   2) 4m 精度 512x512 精细地形高度图（uint16）
   3) 去名化、减面后的 3D 障碍简化包围盒与树木柱体表（供 3D 地形界面预览）
@@ -63,6 +63,8 @@ def bake_scene(
     colliders_path: Path | None,
     names_path: Path | None,
     out_path: Path,
+    *,
+    ground_band_m: float = 0.0,
 ) -> dict:
     gw = 1100
     cell = 2.0
@@ -142,6 +144,23 @@ def bake_scene(
     fh_step = max(0.01, (fh_max - fh_min) / 65535.0)
     fine_q16 = np.clip(np.round((fg - fh_min) / fh_step), 0, 65535).astype(np.uint16)
 
+    def _sample_fg(wx: float, wz: float) -> float:
+        fx = (wx - fx0) / fcell
+        fz = (wz - fz0) / fcell
+        ix0 = max(0, min(fw - 1, int(np.floor(fx))))
+        iz0 = max(0, min(fh - 1, int(np.floor(fz))))
+        ix1 = min(fw - 1, ix0 + 1)
+        iz1 = min(fh - 1, iz0 + 1)
+        tx = max(0.0, min(1.0, fx - ix0))
+        tz = max(0.0, min(1.0, fz - iz0))
+        h00 = float(fg[ix0, iz0])
+        h10 = float(fg[ix1, iz0])
+        h01 = float(fg[ix0, iz1])
+        h11 = float(fg[ix1, iz1])
+        return (h00 * (1.0 - tx) + h10 * tx) * (1.0 - tz) + (h01 * (1.0 - tx) + h11 * tx) * tz
+
+    band_m = float(ground_band_m or 0.0)
+
     # 4) 2m obstacle top heightmap + de-named decimated 3D preview geometry
     obs_h = np.full((gw, gw), -1e9, dtype=np.float32)
     verts_all = np.zeros((0, 3), dtype=np.float32)
@@ -220,15 +239,25 @@ def bake_scene(
             g_valid = g_sub[g_sub > -1e8]
             if g_valid.size > 0:
                 g_ref = float(np.median(g_valid))
-                if float(amin[i, 1]) > g_ref + 22.0 or float(amax[i, 1]) > g_ref + 35.0:
-                    continue
             else:
-                if float(amax[i, 1]) > 220.0:
+                g_ref = _sample_fg(float(wc[i, 0]), float(wc[i, 2]))
+            if band_m > 0.0:
+                if float(amin[i, 1]) > g_ref + band_m or float(amax[i, 1]) < g_ref + 0.3:
                     continue
-            obs_h[z0:z1 + 1, x0:x1 + 1] = np.maximum(obs_h[z0:z1 + 1, x0:x1 + 1], float(amax[i, 1]))
+                top_y = min(float(amax[i, 1]), g_ref + band_m)
+            else:
+                if g_valid.size > 0:
+                    if float(amin[i, 1]) > g_ref + 22.0 or float(amax[i, 1]) > g_ref + 35.0:
+                        continue
+                else:
+                    if float(amax[i, 1]) > 220.0:
+                        continue
+                top_y = float(amax[i, 1])
+            obs_h[z0:z1 + 1, x0:x1 + 1] = np.maximum(obs_h[z0:z1 + 1, x0:x1 + 1], top_y)
 
         valid_g = g_h > -1e8
-        obs_h = np.where(valid_g & (obs_h > g_h + 35.0), g_h + 35.0, obs_h)
+        cap_h = band_m if band_m > 0.0 else 35.0
+        obs_h = np.where(valid_g & (obs_h > g_h + cap_h), g_h + cap_h, obs_h)
 
         # Decimated, de-named 3D preview geometry
         names = json.loads(names_path.read_text(encoding='utf-8')) if (names_path and names_path.is_file()) else []
@@ -254,7 +283,10 @@ def bake_scene(
             pts = mv[vs0:vs1]
             tris_2d = mt[ts0:ts1]
             arch = bool(nm_str and _IS_ARCH.search(nm_str))
-            max_t = 500 if arch else 120
+            if band_m > 0.0:
+                max_t = 96 if arch else 24
+            else:
+                max_t = 500 if arch else 120
             pts_d, tris_d = _decimate_mesh_grid(pts, tris_2d, max_t)
             if len(tris_d) == 0:
                 continue
@@ -281,7 +313,7 @@ def bake_scene(
             nm_id = old_to_new.get(om)
             if nm_id is None:
                 continue
-            m = mat[i]
+            m = mat[i].copy()
             lc = 0.5 * (m_lmin[om] + m_lmax[om])
             lh = 0.5 * (m_lmax[om] - m_lmin[om])
             wc_i = m[:, :3] @ lc + m[:, 3]
@@ -292,6 +324,20 @@ def bake_scene(
                 continue
             if not is_arch_mesh.get(om, False) and (dy < 1.8 and horiz_i < 2.5):
                 continue
+            if band_m > 0.0:
+                g_base = _sample_fg(float(wc_i[0]), float(wc_i[2]))
+                y_min_w = float(wc_i[1] - wh_i[1])
+                y_max_w = float(wc_i[1] + wh_i[1])
+                if y_min_w > g_base + band_m - 0.3 or y_max_w < g_base + 0.35:
+                    continue
+                if y_max_w > g_base + band_m:
+                    # 将高大建筑/山岩平滑压限到基础地形以上 band_m 层内，保留贴地真实轮廓
+                    y_anchor = min(y_min_w, g_base)
+                    span_old = max(0.5, y_max_w - y_anchor)
+                    span_new = max(0.5, (g_base + band_m) - y_anchor)
+                    k_y = span_new / span_old
+                    m[1, :3] *= k_y
+                    m[1, 3] = y_anchor + (m[1, 3] - y_anchor) * k_y
             mx0 = (float(wc_i[0] - wh_i[0]) - ox) * sc
             mx1 = (float(wc_i[0] + wh_i[0]) - ox) * sc
             my0 = (float(wc_i[2] - wh_i[2]) - oz) * sc
@@ -341,7 +387,18 @@ def bake_scene(
                 bm[:, 3] = t_vec
                 wh_b = np.abs(bm[:, :3]) @ np.array([0.5, 0.5, 0.5], dtype=np.float32)
                 wc_b = bm[:, 3]
-                if float(wc_b[1] + wh_b[1]) > 260.0 and float(wc_b[1] - wh_b[1]) > 180.0:
+                if band_m > 0.0:
+                    g_base = _sample_fg(float(wc_b[0]), float(wc_b[2]))
+                    yb0 = float(wc_b[1] - wh_b[1])
+                    yb1 = float(wc_b[1] + wh_b[1])
+                    if yb0 > g_base + band_m - 0.3 or yb1 < g_base + 0.35:
+                        continue
+                    if yb1 > g_base + band_m:
+                        y_anchor = min(yb0, g_base)
+                        k_y = max(0.5, (g_base + band_m) - y_anchor) / max(0.5, yb1 - y_anchor)
+                        bm[1, :3] *= k_y
+                        bm[1, 3] = y_anchor + (bm[1, 3] - y_anchor) * k_y
+                elif float(wc_b[1] + wh_b[1]) > 260.0 and float(wc_b[1] - wh_b[1]) > 180.0:
                     continue
                 mx0 = (float(wc_b[0] - wh_b[0]) - ox) * sc
                 mx1 = (float(wc_b[0] + wh_b[0]) - ox) * sc
@@ -367,20 +424,33 @@ def bake_scene(
         for i in np.where(kind == 3)[0]:
             r_m = float(radius[i])
             h_m = max(float(height[i]), 2.0 * r_m)
-            if h_m < 3.5 or h_m > 55.0 or r_m > 12.0:
+            if h_m < 3.5 or h_m > 85.0 or r_m > 12.0:
                 continue
             m = mat[i]
             wc_t = m[:, :3] @ center[i] + m[:, 3]
             sy = float(np.linalg.norm(m[:, 1]))
             sx = float(np.linalg.norm(m[:, 0]))
-            hh = 0.5 * h_m * sy
+            real_h = h_m * sy
+            if real_h < 3.5 or real_h > 75.0:
+                continue
+            hh = 0.5 * real_h
             rr = max(1.0, min(8.0, r_m * sx * 1.4))
+            y0_t = float(wc_t[1] - hh)
+            y1_t = float(wc_t[1] + hh)
+            if band_m > 0.0:
+                g_base = _sample_fg(float(wc_t[0]), float(wc_t[2]))
+                if y0_t > g_base + band_m - 0.3 or y1_t < g_base + 0.35:
+                    continue
+                y0_t = max(y0_t, g_base - 0.5)
+                y1_t = min(y1_t, g_base + band_m)
+                if y1_t - y0_t < 0.8:
+                    continue
             tree_rows.append([
                 (float(wc_t[0]) - ox) * sc,
-                float(wc_t[1] - hh),
+                y0_t,
                 (float(wc_t[2]) - oz) * sc,
                 rr * sc,
-                float(wc_t[1] + hh),
+                y1_t,
             ])
         tree_arr = np.asarray(tree_rows, dtype=np.float32) if tree_rows else np.zeros((0, 5), dtype=np.float32)
 
@@ -434,6 +504,7 @@ def main() -> None:
     ap.add_argument('--src-dir', required=True, help='Raw NavData root containing nav_mesh/ and colliders/')
     ap.add_argument('--out-dir', default=str(ROOT / 'assets' / 'map' / 'nav_exp'))
     ap.add_argument('--names-dir', default=str(ROOT / 'assets' / 'map' / 'nav_exp'))
+    ap.add_argument('--ground-band-m', type=float, default=0.0, help='If >0, keep only 0..ground-band-m colliders above base terrain')
     args = ap.parse_args()
 
     src_dir = Path(args.src_dir)
@@ -453,7 +524,13 @@ def main() -> None:
         if not nm.is_file():
             print(f'SKIP {map_id} ({sid}): missing nav_mesh')
             continue
-        info = bake_scene(ROOT, map_id, sid, nm, co if co.is_file() else None, np_names if np_names.is_file() else None, out_dir / f'nav_{sid}.apnav')
+        info = bake_scene(
+            ROOT, map_id, sid, nm,
+            co if co.is_file() else None,
+            np_names if np_names.is_file() else None,
+            out_dir / f'nav_{sid}.apnav',
+            ground_band_m=float(args.ground_band_m or 0.0),
+        )
         print(json.dumps(info, ensure_ascii=False))
 
 

@@ -268,3 +268,46 @@ def prune_corridors(output_dir, map_id: str, keep: int = 300) -> int:
                 continue
         removed += 1
     return removed
+
+
+def delete_corridor(output_dir, map_id: str, route_id: str) -> int:
+    """删除指定航线的走廊图 PNG 与 JSON 元数据，返回删除的文件数。"""
+    try:
+        png = corridor_path(output_dir, map_id, route_id)
+    except CorridorError:
+        return 0
+    removed = 0
+    for victim in (png, png.with_suffix(".json")):
+        try:
+            if victim.is_file() and not victim.is_symlink():
+                victim.unlink()
+                removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+def prune_orphan_corridors(output_dir, map_id: str, valid_route_ids) -> tuple[int, int]:
+    """清理指定地图下已不存在于航线库中的孤立走廊图（PNG + JSON），返回 (删除文件数, 释放字节数)。"""
+    directory = Path(output_dir) / CORRIDOR_DIR_NAME / str(map_id)
+    if not directory.is_dir():
+        return 0, 0
+    valid = {str(rid) for rid in (valid_route_ids or ()) if rid}
+    removed_files = 0
+    freed_bytes = 0
+    for fp in list(directory.iterdir()):
+        if not fp.is_file() or fp.is_symlink():
+            continue
+        if fp.suffix.lower() not in (".png", ".json"):
+            continue
+        if fp.stem in valid:
+            continue
+        try:
+            sz = fp.stat().st_size
+            fp.unlink()
+            removed_files += 1
+            freed_bytes += sz
+        except OSError:
+            continue
+    return removed_files, freed_bytes
+
