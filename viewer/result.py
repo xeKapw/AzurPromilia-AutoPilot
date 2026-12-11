@@ -192,9 +192,8 @@ def project_result(report, *, run_id, map_id, map_name, modified, route_ids):
             if isinstance(error, str) and error.strip():
                 reasons.append(f'{label}: {error.strip()[:300]}')
     route_kinds = []
-    # 被跳过但已被扫刷走廊覆盖的航点：不影响本次探索的覆盖结论，只降为 bounded。
+    # 被跳过但已被扫刷走廊覆盖的航点：不影响本次探索的覆盖结论，不计入原因也不降级。
     covered_ids = _covered_waypoints(report)
-    covered_skips = 0
     for route in _items(report.get('routes_completed')) + _items(report.get('routes_failed')):
         route_status = str(route.get('status') or '')
         route_kind = _kind(route_status)
@@ -204,13 +203,11 @@ def project_result(report, *, run_id, map_id, map_name, modified, route_ids):
         for point in _items(route.get('passed')):
             if point.get('status') == 'skipped' or 'skipped' in str(point.get('kind', '')) or 'unreachable' in str(point.get('kind', '')):
                 if _skip_is_covered(point, covered_ids):
-                    covered_skips += 1
                     continue
                 reasons.append(str(point.get('reason') or point.get('skip_reason') or '存在跳过航点'))
     for point in _items(report.get('run_passed')):
         if point.get('status') == 'skipped' or 'skipped' in str(point.get('kind', '')) or 'unreachable' in str(point.get('kind', '')):
             if _skip_is_covered(point, covered_ids):
-                covered_skips += 1
                 continue
             reasons.append(str(point.get('reason') or point.get('skip_reason') or '存在跳过航点'))
     for key, label in (('skipped_routes', '跳过航线'), ('skipped', '跳过航点')):
@@ -219,9 +216,7 @@ def project_result(report, *, run_id, map_id, map_name, modified, route_ids):
             reasons.append(label + ': ' + '; '.join(str(v.get('reason') or v.get('status') or v.get('route_id') or label)
                                                    if isinstance(v, dict) else str(v) for v in values))
     if kind == 'success' and reasons:
-        kind = 'bounded' if ('bounded' in route_kinds or covered_skips) else 'failure'
-    elif kind == 'success' and covered_skips:
-        kind = 'bounded'
+        kind = 'bounded' if 'bounded' in route_kinds else 'failure'
     elapsed = report.get('elapsed_seconds')
     if isinstance(elapsed, bool) or not isinstance(elapsed, (int, float)) or not math.isfinite(elapsed) or elapsed < 0:
         elapsed = None
