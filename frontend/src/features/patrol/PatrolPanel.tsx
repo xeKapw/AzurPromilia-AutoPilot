@@ -6,7 +6,6 @@ import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Segmented } from '@/components/ui/segmented'
 import { Tip } from '@/components/ui/tooltip'
-import { CoordinatesPreference } from '@/features/map/MapOverlay'
 import {
   useConfigItem,
   useConfigPending,
@@ -150,13 +149,9 @@ export function PatrolPanel({ purpose = 'patrol' }: { purpose?: 'patrol' | 'farm
               </div>
             </div>
             {hudWrite.error && <p role="alert" className="text-xs text-destructive">{hudWrite.error.message}</p>}
-            <PatrolScheduleCard readonly={readonly} />
           </div>
           <div className="flex min-w-0 flex-col gap-3 border-l border-border/60 pl-5 max-[720px]:border-l-0 max-[720px]:pl-0">
-            <section aria-label="常驻设置" className="min-w-0 [&_.cursor-default]:text-[13px] [&_.cursor-default]:font-semibold [&_.cursor-default]:whitespace-nowrap [&_.cursor-default]:text-foreground [&_[role=combobox]]:text-[13px] [&_[role=radiogroup]]:h-8 [&_[role=radiogroup]]:rounded-lg [&_[role=radiogroup]]:p-0 [&_[role=status]]:whitespace-normal [&_[role=status]_span]:whitespace-normal">
-              <p className="mb-2 text-[13px] font-semibold whitespace-nowrap text-foreground">常驻设置</p>
-              <CoordinatesPreference embedded />
-            </section>
+            <PatrolScheduleCard readonly={readonly} />
           </div>
         </div>
       </PopoverContent>

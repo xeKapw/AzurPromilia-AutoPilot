@@ -113,7 +113,7 @@ export default function App() {
           >
             <div className="flex h-full w-[400px] flex-col">
               <div className="min-h-0 flex-1"><TaskPanel page={page} /></div>
-              {(page === 'routes') && <CoordinatesPreference />}
+              {(page === 'routes' || page === 'patrol') && <CoordinatesPreference />}
             </div>
           </aside>
           {(page === 'settings' || page === 'appearance' || page === 'terrain3d' || page === 'routehub' || page === 'ai') && (
