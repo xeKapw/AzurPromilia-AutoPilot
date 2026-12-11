@@ -46,7 +46,6 @@ output/
 # 尚未取得公开分发许可的品牌与游戏图像
 assets/brand/apap-icon.png
 assets/brand/apap.ico
-frontend/public/apap-icon.png
 frontend/public/apap.ico
 # 用户提供的本机提示音及其个人设置，不默认公开
 frontend/public/sounds/dudu.mp3
