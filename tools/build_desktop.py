@@ -59,6 +59,18 @@ REQUIRED_INPUTS = (
     'assets/map/official_tables/kibo_eggs.json',
     'assets/map/kibo_nameplate_ring.png',
     'assets/images/esc_menu_close_x.png',
+    'assets/map/combo_label_1080p.png',
+    'assets/map/nav_2d/nav2d_felis.json',
+    'assets/map/nav_2d/nav2d_felis.png',
+    'assets/map/nav_2d/nav2d_sprout_valley.json',
+    'assets/map/nav_2d/nav2d_sprout_valley.png',
+    'assets/map/nav_exp/nav_graph_100.apgr',
+    'assets/map/nav_exp/nav_graph_101.apgr',
+    'assets/map/nav_exp/nav_graph_200.apgr',
+    'assets/map/nav_exp/road_2d_lines_100.json',
+    'assets/map/nav_exp/road_2d_lines_101.json',
+    'assets/map/nav_exp/road_2d_soft_100.png',
+    'assets/map/nav_exp/road_2d_soft_101.png',
 )
 PROGRAM_MAP_ASSETS = frozenset((
     'assets/map/arrow_sprite_bgr.png', 'assets/map/arrow_sprite_alpha.png',
@@ -79,6 +91,18 @@ PROGRAM_MAP_ASSETS = frozenset((
     'assets/map/official_tables/kibo_eggs.json',
     'assets/map/kibo_nameplate_ring.png',
     'assets/images/esc_menu_close_x.png',
+    'assets/map/combo_label_1080p.png',
+    'assets/map/nav_2d/nav2d_felis.json',
+    'assets/map/nav_2d/nav2d_felis.png',
+    'assets/map/nav_2d/nav2d_sprout_valley.json',
+    'assets/map/nav_2d/nav2d_sprout_valley.png',
+    'assets/map/nav_exp/nav_graph_100.apgr',
+    'assets/map/nav_exp/nav_graph_101.apgr',
+    'assets/map/nav_exp/nav_graph_200.apgr',
+    'assets/map/nav_exp/road_2d_lines_100.json',
+    'assets/map/nav_exp/road_2d_lines_101.json',
+    'assets/map/nav_exp/road_2d_soft_100.png',
+    'assets/map/nav_exp/road_2d_soft_101.png',
 ))
 RESOURCE_SUFFIXES = {'.ico', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.woff', '.woff2', '.ttf', '.otf', '.mp3'}
 
