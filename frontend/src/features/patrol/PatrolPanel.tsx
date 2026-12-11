@@ -102,57 +102,53 @@ export function PatrolPanel({ purpose = 'patrol' }: { purpose?: 'patrol' | 'farm
           <Settings />
         </Button>
       </PopoverTrigger>
-      <PopoverContent side="top" align="end" className="max-h-[70vh] w-[min(92vw,720px)] overflow-y-auto p-3">
-        <div className="grid grid-cols-2 gap-x-5 gap-y-3 max-[720px]:grid-cols-1">
-          <div className="flex min-w-0 flex-col gap-3">
-            <DetectorModelSwitch locked={locked} />
-            {schema.data?.ready && (
-              <ModeSection locked={locked} conversion={conversion} onConversionChange={setConversion} />
-            )}
-            <div className="min-w-0">
-              <section aria-label="快扫" className="flex items-center justify-between gap-3">
-                <p className="whitespace-nowrap text-[13px] font-semibold text-foreground">快扫</p>
-                <Segmented
-                  aria-label="快扫模式"
-                  className="h-8 w-32 shrink-0 rounded-lg p-0"
-                  value={quickScanOn ? 'on' : 'off'}
-                  options={[
-                    { value: 'off', label: '关', disabled: quickScanDisabled, hint: '标准 50m 走廊' },
-                    { value: 'on', label: '开', disabled: quickScanDisabled, hint: '78m 宽走廊 + 1/2/3 轮切刷新' },
-                  ]}
-                  onValueChange={(next) => hudWrite.mutate({ key: '快速扫描刷新', value: next === 'on' })}
-                />
-              </section>
-              <p className="mt-1 text-right text-[11px] text-muted-foreground">
-                {quickScanOn ? '当前显示：78m 快扫航线（旧 50m 已隐藏）' : '当前显示：50m 标准航线（78m 快扫已隐藏）'}
-              </p>
-            </div>
-            <PatrolLoopControl locked={locked || readonly} />
-            <div className="min-w-0">
-              <div className="flex items-center justify-between gap-3">
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <span className="whitespace-nowrap text-[13px] font-semibold text-foreground">游戏内巡航 HUD</span>
-                  <Tip content="运行时在游戏画面叠加状态提示" side="top">
-                    <CircleHelp className="size-3.5 shrink-0 text-muted-foreground" />
-                  </Tip>
-                </span>
-                <Segmented
-                  aria-label="巡航HUD"
-                  className="h-8 w-32 shrink-0 rounded-lg p-0"
-                  value={hud?.value === false ? 'off' : 'on'}
-                  options={[
-                    { value: 'off', label: '关', disabled: locked || readonly || configPending || !hud },
-                    { value: 'on', label: '开', disabled: locked || readonly || configPending || !hud },
-                  ]}
-                  onValueChange={(next) => hudWrite.mutate({ key: '游戏内巡航HUD', value: next === 'on' })}
-                />
-              </div>
-            </div>
-            {hudWrite.error && <p role="alert" className="text-xs text-destructive">{hudWrite.error.message}</p>}
+      <PopoverContent side="top" align="end" className="max-h-[70vh] w-[min(92vw,380px)] overflow-y-auto p-3">
+        <div className="flex min-w-0 flex-col gap-3">
+          <DetectorModelSwitch locked={locked} />
+          {schema.data?.ready && (
+            <ModeSection locked={locked} conversion={conversion} onConversionChange={setConversion} />
+          )}
+          <div className="min-w-0">
+            <section aria-label="快扫" className="flex items-center justify-between gap-3">
+              <p className="whitespace-nowrap text-[13px] font-semibold text-foreground">快扫</p>
+              <Segmented
+                aria-label="快扫模式"
+                className="h-8 w-32 shrink-0 rounded-lg p-0"
+                value={quickScanOn ? 'on' : 'off'}
+                options={[
+                  { value: 'off', label: '关', disabled: quickScanDisabled, hint: '标准 50m 走廊' },
+                  { value: 'on', label: '开', disabled: quickScanDisabled, hint: '78m 宽走廊 + 1/2/3 轮切刷新' },
+                ]}
+                onValueChange={(next) => hudWrite.mutate({ key: '快速扫描刷新', value: next === 'on' })}
+              />
+            </section>
+            <p className="mt-1 text-right text-[11px] text-muted-foreground">
+              {quickScanOn ? '当前显示：78m 快扫航线（旧 50m 已隐藏）' : '当前显示：50m 标准航线（78m 快扫已隐藏）'}
+            </p>
           </div>
-          <div className="flex min-w-0 flex-col gap-3 border-l border-border/60 pl-5 max-[720px]:border-l-0 max-[720px]:pl-0">
-            <PatrolScheduleCard readonly={readonly} />
+          <PatrolLoopControl locked={locked || readonly} />
+          <div className="min-w-0">
+            <div className="flex items-center justify-between gap-3">
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className="whitespace-nowrap text-[13px] font-semibold text-foreground">游戏内巡航 HUD</span>
+                <Tip content="运行时在游戏画面叠加状态提示" side="top">
+                  <CircleHelp className="size-3.5 shrink-0 text-muted-foreground" />
+                </Tip>
+              </span>
+              <Segmented
+                aria-label="巡航HUD"
+                className="h-8 w-32 shrink-0 rounded-lg p-0"
+                value={hud?.value === false ? 'off' : 'on'}
+                options={[
+                  { value: 'off', label: '关', disabled: locked || readonly || configPending || !hud },
+                  { value: 'on', label: '开', disabled: locked || readonly || configPending || !hud },
+                ]}
+                onValueChange={(next) => hudWrite.mutate({ key: '游戏内巡航HUD', value: next === 'on' })}
+              />
+            </div>
           </div>
+          {hudWrite.error && <p role="alert" className="text-xs text-destructive">{hudWrite.error.message}</p>}
+          <PatrolScheduleCard readonly={readonly} />
         </div>
       </PopoverContent>
     </Popover>
