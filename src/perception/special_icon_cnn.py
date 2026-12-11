@@ -24,6 +24,8 @@ SUSPECT_PROBABILITY_THRESHOLD = .72
 SUSPECT_MARGIN_THRESHOLD = .38
 MAX_CANDIDATES = 24
 NMS_RADIUS_PX = 17.
+#: 宽松紫色像素下限。真阳性实测 57~132，误报（海岸线弧）0~2，取 4 留足余量。
+LOOSE_PURPLE_MIN_PIXELS = 4
 REFINEMENT_OFFSETS = ((0., 0.), (-3., 0.), (3., 0.), (0., -3.), (0., 3.))
 
 
@@ -179,16 +181,36 @@ def ambiguous_glare_evidence(frame, center):
 
 
 
-def _has_loose_purple_pixel(patch_chw: np.ndarray) -> bool:
-    """Loose purple evidence gate (special_kibo only): >=1 purple pixel in 18x18 center.
-    Verified 0/649 miss rate on real special_kibo while blocking 0-purple glare spots.
+def _loose_purple_pixels(patch_chw: np.ndarray) -> int:
+    """18×18 中心区域里符合宽松紫色条件的像素数。
+
+    RGB 输入（crop_icon_patch 产出），H115~170 / S≥40 / V≥50。
+    低饱和度蓝水面、天空边缘（H≈110~125）会零星落入这个区间，
+    所以单看"有没有"不够，必须看数量。
     """
     if patch_chw is None or patch_chw.ndim != 3 or patch_chw.shape[0] != 3:
-        return True
+        return -1
     rgb = np.clip(np.transpose(patch_chw[:, 7:25, 7:25], (1, 2, 0)) * 255.0, 0, 255).astype(np.uint8)
     hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
     pm = (hsv[:, :, 0] >= 115) & (hsv[:, :, 0] <= 170) & (hsv[:, :, 1] >= 40) & (hsv[:, :, 2] >= 50)
-    return bool(pm.any())
+    return int(pm.sum())
+
+
+def _has_loose_purple_pixel(patch_chw: np.ndarray) -> bool:
+    """Loose purple evidence gate (special_kibo only).
+
+    要求 18×18 中心里至少有 ``LOOSE_PURPLE_MIN_PIXELS`` 个宽松紫色像素。
+
+    历史版本只要求 ≥1 像素。实机 v0.2.7-88 的误报样本（sprout_valley 的
+    icon_0001，判据是地图上的一段海岸线弧）就是靠 1~2 个抗锯齿边缘像素
+    混过这道门，再被 CNN 以 0.965 判成 special_kibo。
+    实测 7 条真阳性在 5 个微移位置上是 57~132 个像素，误报是 0，
+    所以门槛抬到 4 仍然留有极大余量，只挡掉 1~3 个像素的偶然命中。
+    """
+    count = _loose_purple_pixels(patch_chw)
+    if count < 0:
+        return True
+    return count >= LOOSE_PURPLE_MIN_PIXELS
 
 
 class SpecialIconCnnDetector:
