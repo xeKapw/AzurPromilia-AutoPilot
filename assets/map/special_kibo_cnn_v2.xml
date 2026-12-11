@@ -4476,7 +4476,7 @@
 		<info name="OpenVINO Runtime" value="2026.5.1-23908-ab249a03430-releases/2026/5.1" />
 		<Runtime_version value="2026.5.1-23908-ab249a03430-releases/2026/5.1" />
 		<conversion_parameters>
-			<input_model value="DIR\roi128_resnet34_v1.onnx" />
+			<input_model value="DIR\roi128_resnet34_v3.onnx" />
 			<is_python_object value="False" />
 		</conversion_parameters>
 	</rt_info>
