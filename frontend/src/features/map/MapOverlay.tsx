@@ -32,6 +32,7 @@ import { getEffectiveElevation, sampleElevation } from './elevation-utils'
 import { glass, pill } from './overlay-style'
 import { MapSearch } from './MapSearch'
 import { MapLegend } from './MapLegend'
+import { PreviewNotice } from './PreviewNotice'
 import { Input } from '@/components/ui/input'
 import { Checkbox } from '@/components/ui/checkbox'
 import { useGeometry } from '@/lib/queries'
@@ -48,10 +49,14 @@ export function MapOverlay() {
   const panelOpen = useUi((s) => s.panelOpen)
   return (
     <div className="pointer-events-none absolute inset-0 z-[800] [&>*]:pointer-events-auto">
-      <div data-map-name-occluder className="absolute top-3 left-3 flex items-center gap-2">
+      <div
+        data-map-name-occluder
+        className="absolute top-3 left-3 flex max-w-[calc(100%-13rem)] flex-wrap items-center gap-2"
+      >
         <MapSwitcher />
         <ReadonlyBadge />
         <MapSearch />
+        <PreviewNotice />
       </div>
       <div data-map-name-occluder className="absolute top-3 right-3 flex items-center gap-2 whitespace-nowrap">
         <LayersButton />
