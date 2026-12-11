@@ -1,10 +1,10 @@
-import { Bot, Compass, Globe, History, Mountain, Palette, PanelLeftClose, PanelLeftOpen, Route, Settings, Sparkles, Sprout } from 'lucide-react'
+import { Bot, Compass, Globe, History, Mountain, Palette, PanelLeftClose, PanelLeftOpen, Route, Settings, Sparkles, Sprout, Swords } from 'lucide-react'
 import type { ComponentType } from 'react'
 import { Tip } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { useHealth } from '@/lib/queries'
 import { runtimePresentation } from '@/lib/patrol-state'
-import { PRODUCT_NAME } from '@/lib/product'
+import { PRODUCT_NAME, PRODUCT_VERSION_SHORT } from '@/lib/product'
 import { useEngine } from '@/stores/engine'
 import { RuntimeTools } from '@/features/patrol/RuntimeTools'
 import { type Page, useUi } from '@/stores/ui'
@@ -17,11 +17,12 @@ const GROUPS: { title: string; items: { page: Page; label: string; icon: Icon }[
     title: '工作台',
     items: [
       { page: 'patrol', label: '巡航', icon: Compass },
+      { page: 'gathering', label: '采集', icon: Sprout },
+      { page: 'farm', label: '刷怪/刷闪', icon: Swords },
       { page: 'routes', label: '线路', icon: Route },
       { page: 'routehub', label: '线路库', icon: Globe },
       { page: 'terrain3d', label: '地形', icon: Mountain },
       { page: 'discoveries', label: '发现', icon: Sparkles },
-      { page: 'gathering', label: '采集', icon: Sprout },
       { page: 'history', label: '记录', icon: History },
       { page: 'ai', label: 'AI 助手', icon: Bot },
     ],
@@ -104,7 +105,7 @@ export function Rail() {
           <>
             <BrandMark size={46} className="shrink-0" />
             <div className="min-w-0 flex-1" title={`${PRODUCT_NAME}`}>
-              <BrandWordmark />
+              <BrandWordmark showVersion={false} />
             </div>
             <CollapseButton icon={PanelLeftClose} onClick={toggleNav} label="收起侧栏" />
           </>
@@ -124,6 +125,7 @@ export function Rail() {
       </div>
 
       <StatusCard mini={mini} />
+      <RailVersion />
     </nav>
   )
 }
@@ -139,6 +141,17 @@ function CollapseButton({ icon: Icon, onClick, label }: { icon: Icon; onClick: (
         <Icon className="size-[18px]" strokeWidth={1.8} />
       </button>
     </Tip>
+  )
+}
+
+/** 侧栏最底部的版本行：展开与收起都水平居中一行小号版本号。 */
+function RailVersion() {
+  return (
+    <div className="mt-2 flex shrink-0 justify-center border-t border-border/60 px-1 pt-2">
+      <span className="whitespace-nowrap rounded-md border border-border/60 bg-muted/40 px-2 py-0.5 font-mono text-[10px] text-muted-foreground">
+        {PRODUCT_VERSION_SHORT}
+      </span>
+    </div>
   )
 }
 

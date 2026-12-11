@@ -1,24 +1,22 @@
-import { useMemo, useState } from 'react'
+import { type ReactNode, useMemo, useState } from 'react'
 import {
   ArrowDown,
   ArrowUp,
-  ChevronDown,
-  ChevronRight,
   Ellipsis,
   Eye,
   EyeOff,
-  Folder,
   FolderInput,
   FolderOpen,
-  FolderPlus,
   Pencil,
+  Plus,
   Trash2,
 } from 'lucide-react'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { isFarmRoute, isGatherRoute, isRecordedRoute, RecordedRouteBadge, RoutePurposeBadge, shortRouteId } from '@/features/routes/RecordedRouteBadge'
+import { Select } from '@/components/ui/select'
+import { isFarmRoute, isGatherRoute, RecordedRouteBadge, RoutePurposeBadge, shortRouteId } from '@/features/routes/RecordedRouteBadge'
 import { confirmAction } from '@/lib/dialogs'
 import {
   useConfigItem,
@@ -35,13 +33,9 @@ export const ROUTE_KEY = '巡航航线'
 const PREFS_STORAGE_KEY = 'apap_route_prefs_v1'
 const DEFAULT_FOLDER_KEY = '__default__'
 
-type RoutePurposeTab = 'patrol' | 'gather' | 'farm'
-type RouteFilter = 'all' | 'ordinary' | 'recorded'
-
 interface MapRoutePrefs {
   order: string[]
   hidden: string[]
-  collapsed?: string[]
 }
 
 type AllRoutePrefs = Record<string, MapRoutePrefs>
@@ -69,7 +63,7 @@ const isQuickScanId = (id: string) => id.startsWith('qs-')
 const isClassicStandardId = (id: string) => /^\d+$/.test(id)
 
 /** 航线勾选：快扫78m / 标准45m 自动分流，支持全选/全不选、已勾选计数、排序与隐藏。 */
-export function RouteList({ locked, following = false }: { locked: boolean; following?: boolean }) {
+export function RouteList({ locked, following = false, purpose = 'patrol', topSlot }: { locked: boolean; following?: boolean; purpose?: 'patrol' | 'farm'; topSlot?: ReactNode }) {
   const item = useConfigItem(ROUTE_KEY)
   const quickScanItem = useConfigItem('快速扫描刷新')
   const quickScanOn = quickScanItem?.value === true
@@ -84,8 +78,6 @@ export function RouteList({ locked, following = false }: { locked: boolean; foll
   const library = useRoutes(activeMapId)
   const folderManage = useRouteFolderManage(activeMapId)
   const folderAssign = useRoutesFolderAssign(activeMapId)
-  const [purpose, setPurpose] = useState<RoutePurposeTab>('patrol')
-  const [filter, setFilter] = useState<RouteFilter>('all')
   const activeFolder = useUi((s) => s.patrolFolderFilter)
   const setActiveFolder = useUi((s) => s.setPatrolFolderFilter)
   const [newFolderOpen, setNewFolderOpen] = useState(false)
@@ -98,27 +90,15 @@ export function RouteList({ locked, following = false }: { locked: boolean; foll
   const [showHidden, setShowHidden] = useState(false)
   const [allPrefs, setAllPrefs] = useState<AllRoutePrefs>(() => loadRoutePrefs())
 
-  const mapPrefs: MapRoutePrefs = allPrefs[activeMapId] ?? { order: [], hidden: [], collapsed: [] }
+  const mapPrefs: MapRoutePrefs = allPrefs[activeMapId] ?? { order: [], hidden: [] }
   const hiddenSet = useMemo(() => new Set(mapPrefs.hidden), [mapPrefs.hidden])
-  const collapsedSet = useMemo(() => new Set(mapPrefs.collapsed ?? []), [mapPrefs.collapsed])
 
   const updateMapPrefs = (updater: (prev: MapRoutePrefs) => MapRoutePrefs) => {
     setAllPrefs((prev) => {
-      const cur = prev[activeMapId] ?? { order: [], hidden: [], collapsed: [] }
+      const cur = prev[activeMapId] ?? { order: [], hidden: [] }
       const next = { ...prev, [activeMapId]: updater(cur) }
       saveRoutePrefs(next)
       return next
-    })
-  }
-
-  const toggleCollapseFolder = (folderKey: string) => {
-    updateMapPrefs((prev) => {
-      const cur = prev.collapsed ?? []
-      const exists = cur.includes(folderKey)
-      return {
-        ...prev,
-        collapsed: exists ? cur.filter((x) => x !== folderKey) : [...cur, folderKey],
-      }
     })
   }
 
@@ -150,7 +130,7 @@ export function RouteList({ locked, following = false }: { locked: boolean; foll
       ? activeFolder
       : '__all__'
 
-  if (!item) return null
+  if (!item) return topSlot ? <section className="mt-5 first:mt-0">{topSlot}</section> : null
 
   const byId = new Map((library.data?.route_store?.routes ?? []).map((r) => [r.id, r]))
   const folderOf = (id: string) => (byId.get(id)?.folder || '').trim()
@@ -198,9 +178,8 @@ export function RouteList({ locked, following = false }: { locked: boolean; foll
     })
   }
 
-  // Split patrol vs gather vs farm, and for patrol auto-filter between 78m QuickScan vs 45m Classic
+  // Split patrol vs farm; gather routes have their own left-nav page and never enter this list.
   const farmOptions = orderedOptions.filter((id) => isFarmRoute(byId.get(id)))
-  const gatherOptions = orderedOptions.filter((id) => !isFarmRoute(byId.get(id)) && isGatherRoute(byId.get(id)))
   const allPatrolOptions = orderedOptions.filter((id) => !isFarmRoute(byId.get(id)) && !isGatherRoute(byId.get(id)))
   const hasQuickScan = allPatrolOptions.some(isQuickScanId)
   const patrolOptions = hasQuickScan
@@ -209,31 +188,15 @@ export function RouteList({ locked, following = false }: { locked: boolean; foll
         return !isQuickScanId(id)
       })
     : allPatrolOptions
-  const tabOptions = purpose === 'farm' ? farmOptions : purpose === 'gather' ? gatherOptions : patrolOptions
+  const purposeOptions = purpose === 'farm' ? farmOptions : patrolOptions
 
-  const activeTabOptions = tabOptions.filter((id) => !hiddenSet.has(id))
-  const hiddenTabOptions = tabOptions.filter((id) => hiddenSet.has(id))
+  const visiblePurposeOptions = purposeOptions.filter((id) => !hiddenSet.has(id))
+  const hiddenPurposeOptions = purposeOptions.filter((id) => hiddenSet.has(id))
 
-  let ordinaryCount = 0
-  let recordedCount = 0
-  for (const id of activeTabOptions) {
-    const r = byId.get(id)
-    if (r && isRecordedRoute(r)) recordedCount += 1
-    else ordinaryCount += 1
-  }
-
-  const typeFilteredOptions = filter !== 'all'
-    ? activeTabOptions.filter((id) => {
-        const r = byId.get(id)
-        const rec = Boolean(r && isRecordedRoute(r))
-        return filter === 'recorded' ? rec : !rec
-      })
-    : activeTabOptions
-
-  // 按文件夹统计数量（基于当前用途 + 类型筛选后的可见列表）
+  // 按文件夹统计数量（基于当前用途下的可见列表）
   const folderCounts = new Map<string, number>()
   let defaultFolderCount = 0
-  for (const id of typeFilteredOptions) {
+  for (const id of visiblePurposeOptions) {
     const f = folderOf(id)
     if (!f) defaultFolderCount += 1
     else folderCounts.set(f, (folderCounts.get(f) ?? 0) + 1)
@@ -241,14 +204,36 @@ export function RouteList({ locked, following = false }: { locked: boolean; foll
 
   const visibleOptions =
     effectiveActiveFolder === '__all__'
-      ? typeFilteredOptions
+      ? visiblePurposeOptions
       : effectiveActiveFolder === DEFAULT_FOLDER_KEY
-        ? typeFilteredOptions.filter((id) => !folderOf(id))
-        : typeFilteredOptions.filter((id) => folderOf(id) === effectiveActiveFolder)
+        ? visiblePurposeOptions.filter((id) => !folderOf(id))
+        : visiblePurposeOptions.filter((id) => folderOf(id) === effectiveActiveFolder)
 
   const visibleSet = new Set(visibleOptions)
   const validSelected = selectedList.filter((id) => item.options.includes(id))
   const hiddenOrOtherSelected = validSelected.filter((id) => !visibleSet.has(id))
+
+  // 按文件夹分组渲染；单分组时「全选/全不选」并入文件夹标题行，多分组时留在 section 头部，避免重复出现。
+  const shouldGroupByFolders = folders.length > 0
+  const groups: { key: string; label: string; isCustom: boolean; ids: string[] }[] = []
+  if (shouldGroupByFolders) {
+    if (effectiveActiveFolder === '__all__' || effectiveActiveFolder === DEFAULT_FOLDER_KEY) {
+      const defIds = visiblePurposeOptions.filter((id) => !folderOf(id))
+      if (defIds.length > 0 || effectiveActiveFolder === DEFAULT_FOLDER_KEY) {
+        groups.push({ key: DEFAULT_FOLDER_KEY, label: '默认（未分组）', isCustom: false, ids: defIds })
+      }
+    }
+    const targetFolders =
+      effectiveActiveFolder === '__all__'
+        ? folders
+        : effectiveActiveFolder === DEFAULT_FOLDER_KEY
+          ? []
+          : [effectiveActiveFolder]
+    for (const fname of targetFolders) {
+      groups.push({ key: fname, label: fname, isCustom: true, ids: visiblePurposeOptions.filter((id) => folderOf(id) === fname) })
+    }
+  }
+  const bulkActionsInGroupHeader = !locked && !following && groups.length === 1
 
   const handleCreateFolder = async () => {
     const clean = newFolderName.trim()
@@ -347,7 +332,7 @@ export function RouteList({ locked, following = false }: { locked: boolean; foll
   }
 
   const unhideAllInTab = () => {
-    const toRestore = new Set(hiddenTabOptions)
+    const toRestore = new Set(hiddenPurposeOptions)
     updateMapPrefs((prev) => ({
       ...prev,
       hidden: prev.hidden.filter((x) => !toRestore.has(x)),
@@ -357,158 +342,62 @@ export function RouteList({ locked, following = false }: { locked: boolean; foll
 
   return (
     <section className="mt-5 first:mt-0">
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <div className="inline-flex items-center gap-0.5 rounded-lg bg-muted/70 p-0.5 text-xs" role="tablist" aria-label="线路用途切换">
-          {([
-            ['patrol', `巡航 ${activeTabOptions.length === patrolOptions.length && purpose === 'patrol' ? patrolOptions.length : patrolOptions.filter((id) => !hiddenSet.has(id)).length}`],
-            ['gather', `采集 ${gatherOptions.filter((id) => !hiddenSet.has(id)).length}`],
-            ['farm', `刷怪/刷闪 ${farmOptions.filter((id) => !hiddenSet.has(id)).length}`],
-          ] as const).map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              role="tab"
-              aria-selected={purpose === key}
-              onClick={() => setPurpose(key)}
-              className={cn(
-                'rounded-md px-2.5 py-1 text-[11px] font-semibold transition-all outline-none focus-visible:ring-[3px] focus-visible:ring-ring',
-                purpose === key ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground',
-              )}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        <span
-          className={cn(
-            'rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums',
-            validSelected.length > 0
-              ? 'bg-primary/15 text-primary'
-              : 'bg-muted/70 text-muted-foreground',
-          )}
-        >
-          已勾选 {validSelected.length} 条
-        </span>
-      </div>
-
-      {!locked && !following && (
-        <div className="mb-2 flex items-center justify-between gap-2">
-          <span className="text-[11px] text-muted-foreground">
-            {purpose === 'patrol'
-              ? (quickScanOn ? '当前显示：78m 快扫航线（旧 50m 已隐藏）' : '当前显示：50m 标准航线（78m 快扫已隐藏）')
-              : purpose === 'farm'
-                ? '当前显示：刷怪 / 刷闪工作站线路（电子围栏 / 多点闭环）'
-                : '当前显示：采集航线'}
-          </span>
-          <div className="flex items-center gap-1">
-            <Button
-              size="sm"
-              variant="ghost"
-              className="h-6 px-2 text-[11px]"
-              disabled={!visibleOptions.length}
-              onClick={() => save(new Set([...selected, ...visibleOptions]))}
-            >
-              全选
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="h-6 px-2 text-[11px]"
-              disabled={!selected.size}
-              onClick={() => save(new Set())}
-            >
-              全不选
-            </Button>
-          </div>
+      {topSlot && <div className="mb-2.5 border-b border-border/50 pb-2.5">{topSlot}</div>}
+      {!locked && !following && !bulkActionsInGroupHeader && (
+        <div className="mb-2 flex items-center justify-end gap-1">
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-6 px-2 text-[11px]"
+            disabled={!visibleOptions.length}
+            onClick={() => save(new Set([...selected, ...visibleOptions]))}
+          >
+            全选
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-6 px-2 text-[11px]"
+            disabled={!selected.size}
+            onClick={() => save(new Set())}
+          >
+            全不选
+          </Button>
         </div>
       )}
 
-      <div className="mb-2 flex items-center gap-1 rounded-xl bg-muted/60 p-1 text-xs" role="group" aria-label="按类型筛选航线">
-        {([
-          ['all', `全部 ${activeTabOptions.length}`],
-          ['ordinary', `普通 ${ordinaryCount}`],
-          ['recorded', `录制 ${recordedCount}`],
-        ] as const).map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            onClick={() => setFilter(key)}
-            className={cn(
-              'flex-1 rounded-lg py-1 text-center text-[11px] font-medium transition-all outline-none focus-visible:ring-[3px] focus-visible:ring-ring',
-              filter === key ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground',
-            )}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-
-      {/* 文件夹筛选与新建栏 */}
-      <div className="mb-2.5 flex flex-wrap items-center gap-1" role="group" aria-label="按文件夹筛选航线">
-        <button
-          type="button"
-          onClick={() => setActiveFolder('__all__')}
-          className={cn(
-            'inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition-colors',
-            effectiveActiveFolder === '__all__'
-              ? 'border-primary/40 bg-primary/12 text-primary'
-              : 'border-border/50 bg-card/40 text-muted-foreground hover:text-foreground',
-          )}
-        >
-          <span>全部</span>
-          <span className="text-[10px] opacity-75">{typeFilteredOptions.length}</span>
-        </button>
-        {folders.length > 0 && (
-          <button
-            type="button"
-            onClick={() => setActiveFolder(DEFAULT_FOLDER_KEY)}
-            className={cn(
-              'inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition-colors',
-              effectiveActiveFolder === DEFAULT_FOLDER_KEY
-                ? 'border-primary/40 bg-primary/12 text-primary'
-                : 'border-border/50 bg-card/40 text-muted-foreground hover:text-foreground',
-            )}
-          >
-            <Folder className="size-3" />
-            <span>默认</span>
-            <span className="text-[10px] opacity-75">{defaultFolderCount}</span>
-          </button>
-        )}
-        {folders.map((fname) => {
-          const cnt = folderCounts.get(fname) ?? 0
-          const active = effectiveActiveFolder === fname
-          return (
-            <button
-              key={fname}
-              type="button"
-              onClick={() => setActiveFolder(fname)}
-              title={`仅查看文件夹：${fname}`}
-              className={cn(
-                'inline-flex max-w-[140px] items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition-colors',
-                active
-                  ? 'border-primary/40 bg-primary/12 text-primary'
-                  : 'border-border/50 bg-card/40 text-muted-foreground hover:text-foreground',
-              )}
-            >
-              {active ? <FolderOpen className="size-3 shrink-0" /> : <Folder className="size-3 shrink-0" />}
-              <span className="truncate">{fname}</span>
-              <span className="shrink-0 text-[10px] opacity-75">{cnt}</span>
-            </button>
-          )
-        })}
+      {/* 线路库选择与新建栏 */}
+      <div className="mb-2.5 flex items-center gap-2" role="group" aria-label="按文件夹筛选航线">
+        <span className="shrink-0 text-[11px] text-muted-foreground">线路库</span>
+        <Select
+          aria-label="选择线路库"
+          className="h-7 flex-1 text-xs"
+          value={effectiveActiveFolder}
+          onValueChange={setActiveFolder}
+          options={[
+            { value: '__all__', label: `全部（${visiblePurposeOptions.length}）` },
+            ...(folders.length > 0
+              ? [{ value: DEFAULT_FOLDER_KEY, label: `默认（${defaultFolderCount}）` }]
+              : []),
+            ...folders.map((fname) => ({
+              value: fname,
+              label: `${fname}（${folderCounts.get(fname) ?? 0}）`,
+            })),
+          ]}
+        />
         {!locked && !readonlyRoutes && (
           <Popover open={newFolderOpen} onOpenChange={setNewFolderOpen}>
             <PopoverTrigger asChild>
               <button
                 type="button"
-                title="新建线路文件夹"
-                className="inline-flex items-center gap-1 rounded-lg border border-dashed border-border/70 px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:border-primary/50 hover:text-primary"
+                title="新建线路库"
+                aria-label="新建线路库"
+                className="inline-flex size-[30px] shrink-0 items-center justify-center rounded-lg border border-dashed border-border/70 text-muted-foreground transition-colors hover:border-primary/50 hover:text-primary"
               >
-                <FolderPlus className="size-3" />
-                <span>新建文件夹</span>
+                <Plus className="size-4" />
               </button>
             </PopoverTrigger>
-            <PopoverContent align="start" className="w-60 space-y-2 p-2.5">
+            <PopoverContent align="end" className="w-60 space-y-2 p-2.5">
               <div className="text-xs font-medium">新建线路文件夹</div>
               <Input
                 value={newFolderName}
@@ -759,12 +648,11 @@ export function RouteList({ locked, following = false }: { locked: boolean; foll
           )
         }
 
-        const shouldGroupByFolders = folders.length > 0
         if (!shouldGroupByFolders) {
           if (!visibleOptions.length) {
             return (
               <p className="rounded-xl border border-dashed border-border/60 bg-muted/20 px-3 py-4 text-center text-xs text-muted-foreground">
-                {purpose === 'gather' ? '暂无采集线路' : '暂无符合筛选条件的线路'}
+                {purpose === 'farm' ? '暂无刷怪/刷闪线路' : '暂无符合筛选条件的线路'}
               </p>
             )
           }
@@ -776,28 +664,10 @@ export function RouteList({ locked, following = false }: { locked: boolean; foll
         }
 
         // 存在文件夹时按文件夹分组折叠展示（默认未分组 + 各自定义文件夹）
-        const groups: { key: string; label: string; isCustom: boolean; ids: string[] }[] = []
-        if (effectiveActiveFolder === '__all__' || effectiveActiveFolder === DEFAULT_FOLDER_KEY) {
-          const defIds = typeFilteredOptions.filter((id) => !folderOf(id))
-          if (defIds.length > 0 || effectiveActiveFolder === DEFAULT_FOLDER_KEY) {
-            groups.push({ key: DEFAULT_FOLDER_KEY, label: '默认（未分组）', isCustom: false, ids: defIds })
-          }
-        }
-        const targetFolders =
-          effectiveActiveFolder === '__all__'
-            ? folders
-            : effectiveActiveFolder === DEFAULT_FOLDER_KEY
-              ? []
-              : [effectiveActiveFolder]
-        for (const fname of targetFolders) {
-          const fids = typeFilteredOptions.filter((id) => folderOf(id) === fname)
-          groups.push({ key: fname, label: fname, isCustom: true, ids: fids })
-        }
-
         if (!groups.length) {
           return (
             <p className="rounded-xl border border-dashed border-border/60 bg-muted/20 px-3 py-4 text-center text-xs text-muted-foreground">
-              {purpose === 'gather' ? '暂无采集线路' : '暂无符合筛选条件的线路'}
+              {purpose === 'farm' ? '暂无刷怪/刷闪线路' : '暂无符合筛选条件的线路'}
             </p>
           )
         }
@@ -805,30 +675,15 @@ export function RouteList({ locked, following = false }: { locked: boolean; foll
         return (
           <div className="flex flex-col gap-2" onMouseLeave={() => setHoverRoute(null)}>
             {groups.map((grp) => {
-              const isCollapsed = collapsedSet.has(grp.key) && effectiveActiveFolder === '__all__'
               const selectedInGrp = grp.ids.filter((id) => selected.has(id)).length
-              const allInGrpSelected = grp.ids.length > 0 && selectedInGrp === grp.ids.length
               const isRenaming = grp.isCustom && renamingFolder === grp.label
               return (
                 <div key={grp.key} className="rounded-xl border border-border/60 bg-muted/15 p-1.5">
                   <div className="flex items-center gap-1 px-1 py-0.5">
-                    <button
-                      type="button"
-                      onClick={() => toggleCollapseFolder(grp.key)}
-                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-xs font-medium text-foreground"
-                    >
-                      {isCollapsed ? (
-                        <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
-                      ) : (
-                        <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
-                      )}
-                      {isCollapsed ? (
-                        <Folder className="size-3.5 shrink-0 text-primary/80" />
-                      ) : (
-                        <FolderOpen className="size-3.5 shrink-0 text-primary" />
-                      )}
+                    <div className="flex min-w-0 flex-1 items-center gap-1.5 text-xs font-medium text-foreground">
+                      <FolderOpen className="size-3.5 shrink-0 text-primary" />
                       {!isRenaming && <span className="truncate">{grp.label}</span>}
-                    </button>
+                    </div>
                     {isRenaming ? (
                       <div className="flex flex-1 items-center gap-1">
                         <Input
@@ -853,22 +708,27 @@ export function RouteList({ locked, following = false }: { locked: boolean; foll
                         <span className="shrink-0 rounded bg-muted/80 px-1.5 py-px text-[10px] text-muted-foreground tabular-nums">
                           {selectedInGrp}/{grp.ids.length}
                         </span>
-                        {!locked && grp.ids.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const next = new Set(selected)
-                              if (allInGrpSelected) {
-                                grp.ids.forEach((id) => next.delete(id))
-                              } else {
-                                grp.ids.forEach((id) => next.add(id))
-                              }
-                              save(next)
-                            }}
-                            className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium text-primary hover:bg-primary/10"
-                          >
-                            {allInGrpSelected ? '取消本夹' : '全选本夹'}
-                          </button>
+                        {bulkActionsInGroupHeader && (
+                          <>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-6 shrink-0 px-1.5 text-[10px]"
+                              disabled={!visibleOptions.length}
+                              onClick={() => save(new Set([...selected, ...visibleOptions]))}
+                            >
+                              全选
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-6 shrink-0 px-1.5 text-[10px]"
+                              disabled={!selected.size}
+                              onClick={() => save(new Set())}
+                            >
+                              全不选
+                            </Button>
+                          </>
                         )}
                         {grp.isCustom && !locked && !readonlyRoutes && (
                           <Popover>
@@ -918,17 +778,15 @@ export function RouteList({ locked, following = false }: { locked: boolean; foll
                       </>
                     )}
                   </div>
-                  {!isCollapsed && (
-                    <div className="mt-1.5 flex flex-col gap-1.5">
-                      {grp.ids.length === 0 ? (
-                        <p className="rounded-lg border border-dashed border-border/50 px-2.5 py-2 text-center text-[11px] text-muted-foreground">
-                          文件夹暂无匹配线路（可在线路右侧点击移动图标加入）
-                        </p>
-                      ) : (
-                        grp.ids.map((id, idx) => renderRouteCard(id, idx, grp.ids))
-                      )}
-                    </div>
-                  )}
+                  <div className="mt-1.5 flex flex-col gap-1.5">
+                    {grp.ids.length === 0 ? (
+                      <p className="rounded-lg border border-dashed border-border/50 px-2.5 py-2 text-center text-[11px] text-muted-foreground">
+                        文件夹暂无匹配线路（可在线路右侧点击移动图标加入）
+                      </p>
+                    ) : (
+                      grp.ids.map((id, idx) => renderRouteCard(id, idx, grp.ids))
+                    )}
+                  </div>
                 </div>
               )
             })}
@@ -936,7 +794,7 @@ export function RouteList({ locked, following = false }: { locked: boolean; foll
         )
       })()}
 
-      {hiddenTabOptions.length > 0 && (
+      {hiddenPurposeOptions.length > 0 && (
         <div className="mt-2.5 rounded-xl border border-border/50 bg-muted/20 px-2.5 py-2 text-xs">
           <div className="flex items-center justify-between gap-2">
             <button
@@ -945,7 +803,7 @@ export function RouteList({ locked, following = false }: { locked: boolean; foll
               className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground hover:text-foreground"
             >
               <Eye className="size-3" />
-              <span>已隐藏 {hiddenTabOptions.length} 条航线（{showHidden ? '收起' : '展开'}）</span>
+              <span>已隐藏 {hiddenPurposeOptions.length} 条航线（{showHidden ? '收起' : '展开'}）</span>
             </button>
             {!locked && (
               <button
@@ -959,7 +817,7 @@ export function RouteList({ locked, following = false }: { locked: boolean; foll
           </div>
           {showHidden && (
             <div className="mt-2 flex flex-col gap-1">
-              {hiddenTabOptions.map((id) => {
+              {hiddenPurposeOptions.map((id) => {
                 const route = byId.get(id)
                 const name = route?.name.replace(/^\d+\s*·\s*/, '') ?? id
                 return (
