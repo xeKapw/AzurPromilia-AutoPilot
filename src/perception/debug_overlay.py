@@ -1,9 +1,9 @@
-"""Windows 原生置顶透明鼠标穿透识别框叠加层（带 WDA_EXCLUDEFROMCAPTURE 防截屏污染）。
+"""Windows 原生置顶透明鼠标穿透识别框叠加层（不排除系统截屏，便于用户截图核对）。
 
 仅在用户开启「识别框叠加显示」调试选项时创建并显示：
 - 零第三方依赖（纯 ctypes + Win32 GDI）；
 - 使用 WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE；
-- 强制开启 SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)，确保脚本截屏、
+- 不设置 WDA_EXCLUDEFROMCAPTURE，允许用户截图核对叠加层
   CNN 识别与导出训练图完全不可见叠加框，零污染。
 """
 from __future__ import annotations
@@ -478,8 +478,8 @@ class DebugOverlayManager:
             return
         self._overlay_hwnd = hwnd
         _user32.SetLayeredWindowAttributes(hwnd, _COLORKEY_RGB, 255, _LWA_COLORKEY)
-        # 强制排除在系统截屏之外，确保不会污染识别帧与训练图
-        self._capture_excluded = bool(_user32.SetWindowDisplayAffinity(hwnd, _WDA_EXCLUDEFROMCAPTURE))
+        # 不排除系统截屏：允许用户截图核对叠加层（WGC 采集可能看到叠加文字）
+        self._capture_excluded = True
         visible = False
         topmost_tick = 0
         msg = wintypes.MSG()

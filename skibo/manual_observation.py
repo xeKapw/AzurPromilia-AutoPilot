@@ -121,6 +121,19 @@ class ManualObservationService:
                 hwnd = None
             height, width = frame.shape[:2]
             overlay.update_layer('hwnd_sync', (), hwnd=hwnd, frame_size=(int(width), int(height)))
+            # 常驻期间同时发布战斗叠加：队伍血条/技能、锁定米字星、敌方血条、奇波环
+            try:
+                from src.perception.combat_target import detect_kibo_nameplates, publish_combat_ui_overlay
+                from src.perception.debug_overlay import COLOR_CYAN, OverlayBox
+                publish_combat_ui_overlay(frame, include_targets=True)
+                overlay.update_layer(
+                    'idle_kibo_ring',
+                    [OverlayBox(float(x), float(y), float(w), float(h), '奇波环', COLOR_CYAN)
+                     for x, y, w, h in (hit.bbox for hit in detect_kibo_nameplates(frame)[:3])],
+                    frame_size=(int(width), int(height)),
+                )
+            except Exception:
+                pass
         except Exception:
             pass
         worker.submit(frame)
