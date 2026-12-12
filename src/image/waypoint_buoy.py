@@ -348,6 +348,33 @@ def detect(frame_bgr, *, with_distance: bool = True) -> dict:
             "ocr_ms": round(float(elapsed), 1), "timings": timings}
 
 
+# ── 叠加层面板（每条结果一个独立小面板）─────────────────────────
+
+BUOY_PANEL_X = 40
+BUOY_PANEL_TOP = 360          # 第一个面板距帧底的距离
+BUOY_PANEL_H = 34
+BUOY_PANEL_GAP = 6
+BUOY_PANEL_MIN_W, BUOY_PANEL_MAX_W = 140, 320
+BUOY_PANEL_EMPTY_W = 120
+
+
+def _panel_label(target) -> str:
+    """单条面板文案：``蛋 右后 86m``（不带「浮标」前缀）。"""
+    kind = target.get("type") or "未知"
+    direction = target.get("direction") or "?"
+    text = f"{kind} {direction}"
+    distance = target.get("distance")
+    if distance is not None:
+        text += f" {distance}m"
+    return text
+
+
+def _panel_width(label: str) -> int:
+    """按显示宽度估算面板宽度：中文 13px、ascii 7px，再留 20px 内边距。"""
+    text_w = sum(13 if ord(ch) > 127 else 7 for ch in str(label or ""))
+    return max(BUOY_PANEL_MIN_W, min(BUOY_PANEL_MAX_W, text_w + 20))
+
+
 def format_status(result, limit: int = 2) -> str:
     """叠加层单行文案：``无浮标`` / ``浮标 未知 前 161m | 浮标 未知 左 17m``。
 
@@ -492,8 +519,21 @@ class BuoyDisplayWorker:
         if not overlay.is_enabled():
             return
         height, width = frame.shape[:2]
-        overlay.update_layer("buoy_status", [OverlayBox(
-            x=40, y=height - 360, w=460, h=40,
-            label=format_status(result, limit=self.max_lines), color_bgr=COLOR_YELLOW,
-            filled=True,
-        )], frame_size=(width, height))
+        top = height - BUOY_PANEL_TOP
+        targets = result.get("targets") or []
+        boxes = []
+        if not targets:
+            boxes.append(OverlayBox(
+                x=BUOY_PANEL_X, y=top, w=BUOY_PANEL_EMPTY_W, h=BUOY_PANEL_H,
+                label="无浮标", color_bgr=COLOR_YELLOW, filled=True,
+            ))
+        else:
+            for index, target in enumerate(targets[:self.max_lines]):
+                label = _panel_label(target)
+                boxes.append(OverlayBox(
+                    x=BUOY_PANEL_X,
+                    y=top + index * (BUOY_PANEL_H + BUOY_PANEL_GAP),
+                    w=_panel_width(label), h=BUOY_PANEL_H, label=label,
+                    color_bgr=COLOR_YELLOW, filled=True,
+                ))
+        overlay.update_layer("buoy_status", boxes, frame_size=(width, height))

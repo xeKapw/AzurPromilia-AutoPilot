@@ -300,20 +300,47 @@ def test_format_status_limit_and_worker_display_settings():
     worker.close()
 
 
-def test_publish_places_label_above_persistent_hud_panel(monkeypatch):
+def _publish_boxes(monkeypatch, result, *, max_lines=2, height=1080):
     from src.perception import debug_overlay
     overlay = Mock()
     overlay.is_enabled.return_value = True
     monkeypatch.setattr(debug_overlay, "get_debug_overlay", lambda: overlay)
     worker = BuoyDisplayWorker(False)
-    worker.max_lines = 1
-    result = {"targets": [{"type": "蛋", "direction": "后", "distance": 24},
-                          {"type": "未知", "direction": "左", "distance": 9}]}
-    worker._publish(result, np.zeros((1080, 1920, 3), np.uint8))
-    boxes = overlay.update_layer.call_args.args[1]
-    assert (boxes[0].x, boxes[0].y, boxes[0].w, boxes[0].h) == (40, 720, 460, 40)
-    assert boxes[0].label == "浮标 蛋 后 24m"
-    assert boxes[0].filled is True
+    worker.max_lines = max_lines
+    worker._publish(result, np.zeros((height, 1920, 3), np.uint8))
+    return overlay, overlay.update_layer.call_args.args[1]
+
+
+def test_publish_one_panel_per_target(monkeypatch):
+    result = {"targets": [{"type": "蛋", "direction": "右后", "distance": 86},
+                          {"type": "未知", "direction": "前", "distance": 161}]}
+    overlay, boxes = _publish_boxes(monkeypatch, result)
+    # 每一条结果一个独立面板，垂直排列、互不重叠
+    assert len(boxes) == 2
+    assert [box.y for box in boxes] == [720, 760]
+    assert all(box.x == 40 for box in boxes)
+    assert [box.h for box in boxes] == [34, 34]
+    assert all(140 <= box.w <= 320 for box in boxes)
+    assert [box.label for box in boxes] == ["蛋 右后 86m", "未知 前 161m"]
+    assert all("浮标" not in box.label for box in boxes)
+    assert all(box.filled is True for box in boxes)
+    assert overlay.update_layer.call_args.kwargs["frame_size"] == (1920, 1080)
+
+
+def test_publish_respects_max_lines(monkeypatch):
+    targets = [{"type": "未知", "direction": "左", "distance": 9 + i} for i in range(3)]
+    _, boxes = _publish_boxes(monkeypatch, {"targets": targets}, max_lines=1)
+    assert len(boxes) == 1
+    assert boxes[0].label == "未知 左 9m"
+
+
+def test_publish_without_targets_shows_single_empty_panel(monkeypatch):
+    overlay, boxes = _publish_boxes(monkeypatch, {"targets": []})
+    assert len(boxes) == 1
+    box = boxes[0]
+    assert (box.x, box.y, box.w, box.h) == (40, 720, 120, 34)
+    assert box.label == "无浮标"
+    assert box.filled is True
     assert overlay.update_layer.call_args.kwargs["frame_size"] == (1920, 1080)
 
 
