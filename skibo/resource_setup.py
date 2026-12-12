@@ -85,7 +85,7 @@ def safe_path(root, relative):
 
 def install_path(relative):
     return (relative.startswith(('assets/map/', 'assets/images/', 'local-ocr/'))
-            or relative == 'assets/coco_annotations.json') and Path(relative).suffix.lower() in {'.json','.png','.jpg','.jpeg','.webp','.bin','.onnx','.txt'}
+            or relative == 'assets/coco_annotations.json') and Path(relative).suffix.lower() in {'.json','.png','.jpg','.jpeg','.webp','.bin','.onnx','.txt','.apgr'}
 
 
 MAP_DOWNLOAD_SOURCES = (
