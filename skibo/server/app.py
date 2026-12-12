@@ -314,7 +314,7 @@ def create_app(runtime, root: Path, *, token: str, readonly: bool | None = None,
         if game_map_overlay_url and not api.readonly and getattr(runtime, 'simulate', True) is False:
             from skibo.game_map_overlay import GameMapOverlay
             prefs_res = api.ui_preferences()
-            overlay_on = bool((prefs_res.get('preferences') or {}).get('game_map_overlay_enabled', True)) if prefs_res.get('ok') else True
+            overlay_on = bool((prefs_res.get('preferences') or {}).get('game_map_overlay_enabled', False)) if prefs_res.get('ok') else False
             overlay = GameMapOverlay(root, game_map_overlay_url, enabled=overlay_on)
             api.set_game_map_overlay(overlay)
             overlay.start()

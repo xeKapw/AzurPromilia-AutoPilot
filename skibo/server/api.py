@@ -233,7 +233,7 @@ class Api:
                     self._manual.rearm()
                 self._manual_next_try = 0.
                 if self._game_map_overlay is not None and 'game_map_overlay_enabled' in patch:
-                    self._game_map_overlay.set_enabled(bool(preferences.get('game_map_overlay_enabled', True)))
+                    self._game_map_overlay.set_enabled(bool(preferences.get('game_map_overlay_enabled', False)))
             return {'ok': True, 'readonly': self.readonly, 'preferences': preferences}
         except PreferencesError as exc:
             return {'ok': False, 'readonly': self.readonly, 'error': str(exc)}

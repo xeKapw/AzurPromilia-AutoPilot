@@ -24,7 +24,7 @@ def _defaults():
     return dict(last_map_id=_DEFAULT_MAP, last_routes={}, persistent_coordinates=False,
                 persistent_scan=False, persistent_auto_refresh=False, persistent_coverage='60m',
                 special_icon_model='existing',
-                game_map_overlay_enabled=True)
+                game_map_overlay_enabled=False)
 
 
 def _identifier(value, *, run=False):
