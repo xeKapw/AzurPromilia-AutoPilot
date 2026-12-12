@@ -107,6 +107,12 @@ if sys.platform == "win32":
     _gdi32.SetTextColor.restype = wintypes.COLORREF
     _gdi32.Rectangle.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
     _gdi32.Rectangle.restype = wintypes.BOOL
+    _gdi32.RoundRect.argtypes = [
+        wintypes.HDC,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        ctypes.c_int, ctypes.c_int,
+    ]
+    _gdi32.RoundRect.restype = wintypes.BOOL
 else:
     ctypes = None
     wintypes = None
@@ -145,6 +151,11 @@ _DT_NOPREFIX = 0x00000800
 _COLORKEY_RGB = 0x00FF00FF  # 纯品红作为透明色键
 _LABEL_BG_RGB = 0x00181414  # 深灰黑底条
 _LABEL_FG_RGB = 0x00FFFFFF  # 白色文字
+_PANEL_BG_RGB = 0x00FFFFFF  # filled 面板：白色实心
+_PANEL_BORDER_RGB = 0x00C8C8C8  # filled 面板：浅灰 1px 描边
+_PANEL_FG_RGB = 0x00202020  # filled 面板：深灰文字
+_PANEL_RADIUS = 9  # filled 面板圆角半径（px）
+_PANEL_PAD_X = 10  # filled 面板左内边距（px）
 
 COLOR_RED = 0x002A2AFF      # 特殊奇波（红框）
 COLOR_ORANGE = 0x000098FF   # 疑似特殊奇波（橙框）
@@ -162,6 +173,7 @@ class OverlayBox:
     h: float
     label: str
     color_bgr: int = COLOR_RED
+    filled: bool = False
 
 
 def _find_game_hwnd() -> int | None:
@@ -365,6 +377,7 @@ class DebugOverlayManager:
         )
         bg_brush = _gdi32.CreateSolidBrush(_COLORKEY_RGB)
         label_brush = _gdi32.CreateSolidBrush(_LABEL_BG_RGB)
+        panel_brush = _gdi32.CreateSolidBrush(_PANEL_BG_RGB)
 
         def paint_window(hwnd_val: int) -> None:
             ps = PAINTSTRUCT()
@@ -387,6 +400,30 @@ class DebugOverlayManager:
                     y1 = int(round(box.y * sy))
                     x2 = int(round((box.x + box.w) * sx))
                     y2 = int(round((box.y + box.h) * sy))
+                    if box.filled:
+                        # 常驻 HUD 风格：白色圆角面板 + 浅灰 1px 描边 + 深色文字
+                        _gdi32.SetTextColor(hdc, _PANEL_FG_RGB)
+                        panel_pen = _gdi32.CreatePen(_PS_SOLID, 1, _PANEL_BORDER_RGB)
+                        old_pen = _gdi32.SelectObject(hdc, panel_pen)
+                        old_panel_brush = _gdi32.SelectObject(hdc, panel_brush)
+                        _gdi32.RoundRect(
+                            hdc, x1, y1, x2, y2,
+                            _PANEL_RADIUS * 2, _PANEL_RADIUS * 2,
+                        )
+                        _gdi32.SelectObject(hdc, old_panel_brush)
+                        _gdi32.SelectObject(hdc, old_pen)
+                        _gdi32.DeleteObject(panel_pen)
+                        if box.label:
+                            trc = wintypes.RECT(
+                                x1 + _PANEL_PAD_X, y1,
+                                max(x1 + _PANEL_PAD_X, x2 - 6), y2,
+                            )
+                            _user32.DrawTextW(
+                                hdc, str(box.label), -1, ctypes.byref(trc),
+                                _DT_LEFT | _DT_SINGLELINE | _DT_VCENTER | _DT_NOPREFIX,
+                            )
+                        _gdi32.SetTextColor(hdc, _LABEL_FG_RGB)
+                        continue
                     pen = _gdi32.CreatePen(_PS_SOLID, 2, int(box.color_bgr))
                     old_pen = _gdi32.SelectObject(hdc, pen)
                     _gdi32.Rectangle(hdc, x1, y1, x2, y2)
@@ -501,6 +538,8 @@ class DebugOverlayManager:
                 _gdi32.DeleteObject(bg_brush)
             if label_brush:
                 _gdi32.DeleteObject(label_brush)
+            if panel_brush:
+                _gdi32.DeleteObject(panel_brush)
             self._overlay_hwnd = None
 
 

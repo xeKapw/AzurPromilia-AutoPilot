@@ -313,6 +313,7 @@ def test_publish_places_label_above_persistent_hud_panel(monkeypatch):
     boxes = overlay.update_layer.call_args.args[1]
     assert (boxes[0].x, boxes[0].y, boxes[0].w, boxes[0].h) == (40, 720, 460, 40)
     assert boxes[0].label == "浮标 蛋 后 24m"
+    assert boxes[0].filled is True
     assert overlay.update_layer.call_args.kwargs["frame_size"] == (1920, 1080)
 
 

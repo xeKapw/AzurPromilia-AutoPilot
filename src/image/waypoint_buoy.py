@@ -495,4 +495,5 @@ class BuoyDisplayWorker:
         overlay.update_layer("buoy_status", [OverlayBox(
             x=40, y=height - 360, w=460, h=40,
             label=format_status(result, limit=self.max_lines), color_bgr=COLOR_YELLOW,
+            filled=True,
         )], frame_size=(width, height))
