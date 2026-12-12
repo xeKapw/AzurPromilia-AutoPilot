@@ -5,7 +5,7 @@ import { useHealth, useUiPreferences, useUiPreferencesSet } from '@/lib/queries'
 import { useEngine } from '@/stores/engine'
 import { useUi } from '@/stores/ui'
 
-/** 巡航设置气泡里的常驻YOLO开关与识别参数；未开启时只显示开关一行。 */
+/** 巡航设置气泡里的常驻浮标识别开关与识别参数；未开启时只显示开关一行。 */
 export function BuoySettings() {
   const query = useUiPreferences()
   const write = useUiPreferencesSet()
@@ -17,17 +17,17 @@ export function BuoySettings() {
   const connected = useEngine((s) => s.connected)
   const disabled = active || write.isPending || !connected || !health.data || !query.data
   return (
-    <div className="flex min-w-0 flex-col gap-3" aria-label="常驻YOLO设置">
+    <div className="flex min-w-0 flex-col gap-3" aria-label="常驻浮标识别设置">
       <div className="flex items-center justify-between gap-3">
         <Tip
           content="不跑线路时也持续识别 3D 浮标（距离文字锚点法）并在游戏画面左下角显示；只显示，不参与移动"
           side="top"
         >
-          <span className="cursor-default whitespace-nowrap text-xs font-medium text-foreground">常驻YOLO</span>
+          <span className="cursor-default whitespace-nowrap text-xs font-medium text-foreground">常驻浮标识别</span>
         </Tip>
         <button
           type="button"
-          aria-label="常驻YOLO"
+          aria-label="常驻浮标识别"
           aria-pressed={on}
           disabled={disabled}
           onClick={() => write.mutate({ persistent_buoy: !on })}
@@ -43,11 +43,11 @@ export function BuoySettings() {
       {on && (
         <>
           <div className="flex items-center justify-between gap-3">
-            <Tip content="常驻YOLO 多久识别一次，越短越费 CPU" side="top">
+            <Tip content="常驻浮标识别 多久识别一次，越短越费 CPU" side="top">
               <span className="cursor-default whitespace-nowrap text-xs font-medium text-foreground">识别间隔</span>
             </Tip>
             <Select
-              aria-label="常驻YOLO识别间隔"
+              aria-label="常驻浮标识别间隔"
               className="h-8 w-32 shrink-0 text-xs"
               value={String(interval)}
               disabled={disabled}
@@ -64,7 +64,7 @@ export function BuoySettings() {
               <span className="cursor-default whitespace-nowrap text-xs font-medium text-foreground">显示条数</span>
             </Tip>
             <Select
-              aria-label="常驻YOLO显示条数"
+              aria-label="常驻浮标识别显示条数"
               className="h-8 w-32 shrink-0 text-xs"
               value={String(maxLines)}
               disabled={disabled}

@@ -46,13 +46,13 @@ def _validated(value):
     if type(result['persistent_auto_refresh']) is not bool:
         raise PreferencesError('自动刷新偏好必须是布尔值，原文件保持不变。')
     if type(result['persistent_buoy']) is not bool:
-        raise PreferencesError('常驻YOLO（浮标显示）偏好必须是布尔值，原文件保持不变。')
+        raise PreferencesError('常驻浮标识别（浮标显示）偏好必须是布尔值，原文件保持不变。')
     if type(result['persistent_buoy_interval']) not in (int, float) or \
             result['persistent_buoy_interval'] not in (0.5, 1.0, 2.0):
-        raise PreferencesError('常驻YOLO识别间隔必须是 0.5、1 或 2 秒，原文件保持不变。')
+        raise PreferencesError('常驻浮标识别间隔必须是 0.5、1 或 2 秒，原文件保持不变。')
     if type(result['persistent_buoy_max_lines']) is not int or \
             result['persistent_buoy_max_lines'] not in (1, 2, 3):
-        raise PreferencesError('常驻YOLO显示条数必须是 1、2 或 3，原文件保持不变。')
+        raise PreferencesError('常驻浮标识别显示条数必须是 1、2 或 3，原文件保持不变。')
     if result['persistent_coverage'] not in ('off', '60m', '90m'):
         raise PreferencesError('常驻覆盖范围偏好无效，原文件保持不变。')
     if type(result['game_map_overlay_enabled']) is not bool:
@@ -123,7 +123,7 @@ class UiPreferences:
 
     def patch(self, patch):
         if not isinstance(patch, dict) or set(patch) - {'last_map_id', 'persistent_coordinates', 'persistent_scan', 'persistent_auto_refresh', 'persistent_buoy', 'persistent_buoy_interval', 'persistent_buoy_max_lines', 'persistent_coverage', 'special_icon_model', 'game_map_overlay_enabled'}:
-            raise PreferencesError('仅可修改最近地图、常驻HUD、常驻YOLO及其间隔/条数、常驻扫描、自动刷新、常驻覆盖范围和识别模型；最近航线由实际执行事件记录。')
+            raise PreferencesError('仅可修改最近地图、常驻HUD、常驻浮标识别及其间隔/条数、常驻扫描、自动刷新、常驻覆盖范围和识别模型；最近航线由实际执行事件记录。')
         with _LOCK:
             stored = _read(self.path)
             updated = _validated({**stored, **self._override, **patch})

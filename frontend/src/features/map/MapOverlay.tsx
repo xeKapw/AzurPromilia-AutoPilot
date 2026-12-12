@@ -166,10 +166,10 @@ export function CoordinatesPreference({ embedded = false }: { embedded?: boolean
           content="不跑线路时也持续识别 3D 浮标（距离文字锚点法）并在游戏画面左下角显示；只显示，不参与移动"
           side="top"
         >
-          <span className="cursor-default">常驻YOLO</span>
+          <span className="cursor-default">常驻浮标识别</span>
         </Tip>
         <Segmented
-          aria-label="常驻YOLO"
+          aria-label="常驻浮标识别"
           className="w-32 shrink-0"
           value={buoyChecked ? 'on' : 'off'}
           options={offOn}
@@ -240,11 +240,11 @@ export function CoordinatesPreference({ embedded = false }: { embedded?: boolean
       </div>
       {buoyChecked && <>
         <div className="flex items-center justify-between gap-3">
-          <Tip content="常驻YOLO 多久识别一次，越短越费 CPU" side="top">
+          <Tip content="常驻浮标识别 多久识别一次，越短越费 CPU" side="top">
             <span className="cursor-default">识别间隔</span>
           </Tip>
           <Segmented
-            aria-label="常驻YOLO识别间隔"
+            aria-label="常驻浮标识别间隔"
             className="w-32 shrink-0"
             value={String(buoyInterval)}
             options={[
@@ -260,7 +260,7 @@ export function CoordinatesPreference({ embedded = false }: { embedded?: boolean
             <span className="cursor-default">显示条数</span>
           </Tip>
           <Segmented
-            aria-label="常驻YOLO显示条数"
+            aria-label="常驻浮标识别显示条数"
             className="w-32 shrink-0"
             value={String(buoyMaxLines)}
             options={[
@@ -288,7 +288,7 @@ export function CoordinatesPreference({ embedded = false }: { embedded?: boolean
         onClick={() => handleToggleBuoy(!buoyChecked)}
         className={toggleBtnCls(buoyChecked)}
       >
-        常驻YOLO
+        常驻浮标识别
       </button>
     </Tip>
     <Tip content="显示坐标并自动锁定地图跟随当前位置" side="top">

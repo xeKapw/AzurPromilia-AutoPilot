@@ -345,7 +345,7 @@ class Api:
         return service.window() if service is not None else None
 
     def reconcile_manual_observation(self):
-        """HUD 宿主低频协调；勾选常驻HUD、常驻扫描或常驻YOLO且引擎空闲时启动被动观察源。"""
+        """HUD 宿主低频协调；勾选常驻HUD、常驻扫描或常驻浮标识别且引擎空闲时启动被动观察源。"""
         if getattr(self, '_manual', None) is None:
             return
         if not self._manual_reconcile_lock.acquire(blocking=False):

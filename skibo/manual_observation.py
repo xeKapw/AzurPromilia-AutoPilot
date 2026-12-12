@@ -53,7 +53,7 @@ class ManualObservationService:
                 self._scan_trail = []
 
     def set_buoy_enabled(self, enabled: bool):
-        """常驻YOLO：开启时建独立浮标显示线程；关闭时只停自己的线程和叠加层文字。"""
+        """常驻浮标识别：开启时建独立浮标显示线程；关闭时只停自己的线程和叠加层文字。"""
         with self.lock:
             enabled = bool(enabled)
             previous = self._buoy_display
@@ -69,7 +69,7 @@ class ManualObservationService:
             self._clear_buoy_layer()
 
     def set_buoy_interval(self, interval_s: float):
-        """常驻YOLO识别间隔（0.5/1/2 秒）；对正在运行的显示线程即时生效。"""
+        """常驻浮标识别间隔（0.5/1/2 秒）；对正在运行的显示线程即时生效。"""
         with self.lock:
             self._buoy_interval = float(interval_s) if interval_s in (0.5, 1.0, 2.0) else 1.0
             worker = self._buoy_display
@@ -77,7 +77,7 @@ class ManualObservationService:
             worker.set_interval(self._buoy_interval)
 
     def set_buoy_max_lines(self, max_lines: int):
-        """常驻YOLO同时显示条数（1/2/3）；对正在运行的显示线程即时生效。"""
+        """常驻浮标识别同时显示条数（1/2/3）；对正在运行的显示线程即时生效。"""
         with self.lock:
             self._buoy_max_lines = int(max_lines) if max_lines in (1, 2, 3) else 2
             worker = self._buoy_display
