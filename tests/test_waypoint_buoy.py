@@ -3,7 +3,9 @@
 全部用例走脚本化 OCR 替身，不依赖本地模型；真实整帧/裁剪的实测数字见
 任务报告（用 ``src.core.ocr`` 的 PP-OCRv5 单独跑）。
 """
+import inspect
 import time
+from unittest.mock import Mock
 
 import cv2
 import numpy as np
@@ -281,6 +283,39 @@ def test_format_status_without_distance_and_caps_two():
     assert text.count(" | ") == 1
 
 
+def test_format_status_limit_and_worker_display_settings():
+    targets = [{"type": "未知", "direction": "左", "distance": 9 + i} for i in range(3)]
+    result = {"targets": targets}
+    assert format_status(result, limit=1) == "浮标 未知 左 9m"
+    assert format_status(result, limit=3) == ("浮标 未知 左 9m | 浮标 未知 左 10m"
+                                             " | 浮标 未知 左 11m")
+    worker = BuoyDisplayWorker(False)
+    assert worker.interval_s == 1.0 and worker.max_lines == 2
+    worker.set_interval(0.5)
+    worker.set_max_lines(3)
+    assert worker.interval_s == 0.5 and worker.max_lines == 3
+    worker.set_interval(0.1)     # 下限 0.5s，避免把 OCR 线程压到满负荷
+    worker.set_max_lines(9)
+    assert worker.interval_s == 0.5 and worker.max_lines == 3
+    worker.close()
+
+
+def test_publish_places_label_above_persistent_hud_panel(monkeypatch):
+    from src.perception import debug_overlay
+    overlay = Mock()
+    overlay.is_enabled.return_value = True
+    monkeypatch.setattr(debug_overlay, "get_debug_overlay", lambda: overlay)
+    worker = BuoyDisplayWorker(False)
+    worker.max_lines = 1
+    result = {"targets": [{"type": "蛋", "direction": "后", "distance": 24},
+                          {"type": "未知", "direction": "左", "distance": 9}]}
+    worker._publish(result, np.zeros((1080, 1920, 3), np.uint8))
+    boxes = overlay.update_layer.call_args.args[1]
+    assert (boxes[0].x, boxes[0].y, boxes[0].w, boxes[0].h) == (40, 720, 460, 40)
+    assert boxes[0].label == "浮标 蛋 后 24m"
+    assert overlay.update_layer.call_args.kwargs["frame_size"] == (1920, 1080)
+
+
 # ── 默认关闭：零线程、零 OCR ────────────────────────────────────
 
 def test_disabled_worker_has_no_thread_and_never_submits():
@@ -293,3 +328,30 @@ def test_disabled_worker_has_no_thread_and_never_submits():
     assert time.monotonic() - started < 0.05
     worker.close()
     assert worker._thread is None
+
+
+# ── 接线守卫：farm 执行器（静态断言，不真跑农场）────────────────
+
+def test_farm_route_runner_wires_buoy_display():
+    """接线守卫：farm 执行器创建/投递/关闭显示线程，overlay 认浮标开关。
+
+    刻意不跑 run_farm_route：它依赖 task/localizer/实时帧，成本与副作用过高。
+    本测试只锁接线文本；默认关闭零开销的行为由上面的 disabled worker 用例覆盖。
+    """
+    from src.tasks import farm_route_runner
+
+    source = inspect.getsource(farm_route_runner)
+    assert ("BuoyDisplayWorker(bool(getattr(task, 'config', {}).get('浮标识别显示', False)))"
+            in source)
+
+    wrapper = source.split("def run_farm_route(", 1)[1].split("def _run_farm_route_impl(", 1)[0]
+    assert "try:" in wrapper and "finally:" in wrapper
+    assert "buoy_display.close()" in wrapper
+
+    grab = source.split("def _grab_world():", 1)[1].split("heading_reader =", 1)[0]
+    assert 'getattr(task, "config", {}).get("识别框叠加显示", False)' in grab
+    assert 'getattr(task, "config", {}).get("浮标识别显示", False)' in grab
+
+    pose = source.split("def _update_pose(frame):", 1)[1].split("def _sync_takeoff_mode", 1)[0]
+    assert "buoy_display.submit(frame)" in pose
+    assert pose.index("buoy_display.submit(frame)") < pose.index("localizer.locate(")

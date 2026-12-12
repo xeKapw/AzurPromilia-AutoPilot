@@ -55,6 +55,9 @@ interface UiState {
   gameMapOverlayEnabled: boolean
   persistentScan: boolean
   persistentAutoRefresh: boolean
+  persistentBuoy: boolean
+  persistentBuoyInterval: 0.5 | 1 | 2
+  persistentBuoyMaxLines: 1 | 2 | 3
   persistentCoverage: 'off' | '60m' | '90m'
   setPersistentCoverage: (mode: 'off' | '60m' | '90m') => void
   lastRoutes: UiPreferences['last_routes']
@@ -141,6 +144,9 @@ export const useUi = create<UiState>()(
       gameMapOverlayEnabled: false,
       persistentScan: false,
       persistentAutoRefresh: false,
+      persistentBuoy: false,
+      persistentBuoyInterval: 1,
+      persistentBuoyMaxLines: 2,
       persistentCoverage: '60m',
       setPersistentCoverage: persistentCoverage => set({ persistentCoverage }),
       lastRoutes: {},
@@ -156,6 +162,11 @@ export const useUi = create<UiState>()(
           gameMapOverlayEnabled: preferences.game_map_overlay_enabled === true,
           persistentScan: preferences.persistent_scan === true,
           persistentAutoRefresh: preferences.persistent_auto_refresh === true,
+          persistentBuoy: preferences.persistent_buoy === true,
+          persistentBuoyInterval: preferences.persistent_buoy_interval === 0.5 || preferences.persistent_buoy_interval === 2
+            ? preferences.persistent_buoy_interval : 1,
+          persistentBuoyMaxLines: preferences.persistent_buoy_max_lines === 1 || preferences.persistent_buoy_max_lines === 3
+            ? preferences.persistent_buoy_max_lines : 2,
           persistentCoverage: validCov,
           lastRoutes: preferences.last_routes ?? {},
           ...(canRestoreMap && preferences.last_map_id ? { mapId: preferences.last_map_id } : {}) })

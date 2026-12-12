@@ -558,6 +558,9 @@ export interface UiPreferences {
   persistent_coordinates: boolean
   persistent_scan?: boolean
   persistent_auto_refresh?: boolean
+  persistent_buoy?: boolean
+  persistent_buoy_interval?: 0.5 | 1 | 2
+  persistent_buoy_max_lines?: 1 | 2 | 3
   persistent_coverage?: 'off' | '60m' | '90m'
   special_icon_model: 'existing' | 'experimental' | 'experimental_int8'
   game_map_overlay_enabled?: boolean
@@ -595,6 +598,9 @@ export interface ManualObservationResponse {
   enabled: boolean
   hud_enabled?: boolean
   scan_enabled?: boolean
+  buoy_enabled?: boolean
+  buoy_interval?: 0.5 | 1 | 2
+  buoy_max_lines?: 1 | 2 | 3
   observation: {
     status: 'observing' | 'idle'
     map_id: string | null
@@ -602,6 +608,9 @@ export interface ManualObservationResponse {
     stage: string
     current: ManualPose | null
     scan_enabled?: boolean
+    buoy_enabled?: boolean
+    buoy_interval?: 0.5 | 1 | 2
+    buoy_max_lines?: 1 | 2 | 3
     auto_refresh?: boolean
     scan_stats?: { visited: number; sightings: number; eggs: number; vanished_eggs: number }
     scan_trail?: [number, number, number?][]

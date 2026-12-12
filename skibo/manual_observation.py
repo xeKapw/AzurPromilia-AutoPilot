@@ -31,6 +31,10 @@ class ManualObservationService:
         self.generation = 0
         self.suspended = False
         self._scan_enabled = False
+        self._buoy_enabled = False
+        self._buoy_interval = 1.0
+        self._buoy_max_lines = 2
+        self._buoy_display = None
         self._auto_refresh = False
         self._coverage_mode = '60m'
         self._refresh_interval_s = 4.5
@@ -47,6 +51,79 @@ class ManualObservationService:
             if not self._scan_enabled:
                 self._scan_snapshot = None
                 self._scan_trail = []
+
+    def set_buoy_enabled(self, enabled: bool):
+        """常驻YOLO：开启时建独立浮标显示线程；关闭时只停自己的线程和叠加层文字。"""
+        with self.lock:
+            enabled = bool(enabled)
+            previous = self._buoy_display
+            self._buoy_enabled = enabled
+            if not enabled:
+                self._buoy_display = None
+            elif previous is None:
+                self._buoy_display = self._new_buoy_worker()
+        if enabled:
+            self._enable_buoy_overlay()
+        elif previous is not None:
+            previous.close(timeout=.75)
+            self._clear_buoy_layer()
+
+    def set_buoy_interval(self, interval_s: float):
+        """常驻YOLO识别间隔（0.5/1/2 秒）；对正在运行的显示线程即时生效。"""
+        with self.lock:
+            self._buoy_interval = float(interval_s) if interval_s in (0.5, 1.0, 2.0) else 1.0
+            worker = self._buoy_display
+        if worker is not None:
+            worker.set_interval(self._buoy_interval)
+
+    def set_buoy_max_lines(self, max_lines: int):
+        """常驻YOLO同时显示条数（1/2/3）；对正在运行的显示线程即时生效。"""
+        with self.lock:
+            self._buoy_max_lines = int(max_lines) if max_lines in (1, 2, 3) else 2
+            worker = self._buoy_display
+        if worker is not None:
+            worker.set_max_lines(self._buoy_max_lines)
+
+    def _new_buoy_worker(self):
+        from src.image.waypoint_buoy import BuoyDisplayWorker
+        return BuoyDisplayWorker(True, interval_s=self._buoy_interval,
+                                 max_lines=self._buoy_max_lines)
+
+    @staticmethod
+    def _enable_buoy_overlay():
+        """浮标文字复用调试叠加层；只负责打开，不关闭其他功能正在使用的叠加层。"""
+        try:
+            from src.perception.debug_overlay import get_debug_overlay
+            get_debug_overlay().set_enabled(True)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _clear_buoy_layer():
+        """只清 buoy_status 层；不 clear() 整个叠加层，其他功能的图层保持不动。"""
+        try:
+            from src.perception.debug_overlay import get_debug_overlay
+            get_debug_overlay().update_layer('buoy_status', ())
+        except Exception:
+            pass
+
+    def _submit_buoy_frame(self, binding, frame):
+        """把最新整帧交给浮标显示线程，并把叠加层窗口同步到游戏客户区。"""
+        worker = self._buoy_display
+        if worker is None or not worker.enabled:
+            return
+        try:
+            from src.perception.debug_overlay import get_debug_overlay
+            overlay = get_debug_overlay()
+            overlay.set_enabled(True)
+            hwnd = binding[0] if isinstance(binding, (tuple, list)) and binding else binding
+            if not (isinstance(hwnd, int) and hwnd > 0):
+                hwnd = None
+            height, width = frame.shape[:2]
+            overlay.update_layer('hwnd_sync', (), hwnd=hwnd, frame_size=(int(width), int(height)))
+        except Exception:
+            pass
+        worker.submit(frame)
 
     def set_auto_refresh(self, enabled: bool, *, interval_s: float | None = None,
                          party_keys: tuple[str, ...] | str | None = None):
@@ -79,6 +156,9 @@ class ManualObservationService:
                         observation_id=self.observation_id if active else None,
                         stage=self.stage, current=deepcopy(current),
                         scan_enabled=self._scan_enabled,
+                        buoy_enabled=self._buoy_enabled,
+                        buoy_interval=self._buoy_interval,
+                        buoy_max_lines=self._buoy_max_lines,
                         auto_refresh=self._auto_refresh,
                         scan_stats=dict(self._scan_stats),
                         scan_trail=list(self._scan_trail) if (active and self._scan_enabled) else [])
@@ -88,7 +168,8 @@ class ManualObservationService:
             return self.binding if self.worker is not None and not self.done.is_set() else None
 
     def start(self, map_id, source_factory, observer_factory, *, key=None,
-              scanner_factory=None, scan_enabled=False):
+              scanner_factory=None, scan_enabled=False, buoy_enabled=False,
+              buoy_interval=1.0, buoy_max_lines=2):
         with self.lock:
             if self.closed or self.suspended or self.worker is not None:
                 return False
@@ -99,6 +180,11 @@ class ManualObservationService:
             self.map_id, self.observation_id = map_id, uuid4().hex
             self.key, self.current, self.binding, self.seq = key, None, None, 0
             self._scan_enabled = bool(scan_enabled)
+            self._buoy_enabled = bool(buoy_enabled)
+            self._buoy_interval = float(buoy_interval) if buoy_interval in (0.5, 1.0, 2.0) else 1.0
+            self._buoy_max_lines = int(buoy_max_lines) if buoy_max_lines in (1, 2, 3) else 2
+            if self._buoy_enabled and self._buoy_display is None:
+                self._buoy_display = self._new_buoy_worker()
             self._scan_snapshot = None
             self._scan_stats = {'visited': 0, 'sightings': 0, 'eggs': 0, 'vanished_eggs': 0}
             self.stage = '正在准备小地图坐标观察'
@@ -134,8 +220,13 @@ class ManualObservationService:
             self.done.set()
             self.current = self.binding = self._scan_snapshot = None
             worker = self.worker
+            buoy = self._buoy_display
+            self._buoy_display = None
         if worker is not None and worker is not threading.current_thread():
             worker.join(max(0., min(float(timeout), 1.)))
+        if buoy is not None:
+            buoy.close(timeout=.75)
+            self._clear_buoy_layer()
         return worker is None or not worker.is_alive()
 
     def close(self, timeout=1.):
@@ -242,6 +333,8 @@ class ManualObservationService:
                             if _tap_digit_key_win32(_k):
                                 self._last_refresh_at = _now_mono
                     frame, stamp = source.frame(binding)
+                    if frame is not None:
+                        self._submit_buoy_frame(binding, frame)
                     checkpoint()
                     result = None
                     if (frame is not None and type(stamp) in (float, int) and math.isfinite(stamp)

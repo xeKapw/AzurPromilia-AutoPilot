@@ -348,10 +348,10 @@ def detect(frame_bgr, *, with_distance: bool = True) -> dict:
             "ocr_ms": round(float(elapsed), 1), "timings": timings}
 
 
-def format_status(result) -> str:
+def format_status(result, limit: int = 2) -> str:
     """叠加层单行文案：``无浮标`` / ``浮标 未知 前 161m | 浮标 未知 左 17m``。
 
-    最多显示 2 条（超长截断），只读不写。
+    最多显示 ``limit`` 条（超长截断），只读不写。
     """
     if isinstance(result, dict):
         targets = result.get("targets") or []
@@ -360,7 +360,7 @@ def format_status(result) -> str:
     if not targets:
         return "无浮标"
     parts = []
-    for target in targets[:2]:
+    for target in targets[:max(1, int(limit))]:
         kind = target.get("type") or "未知"
         direction = target.get("direction") or "?"
         text = f"浮标 {kind} {direction}"
@@ -380,9 +380,10 @@ class BuoyDisplayWorker:
     - 只调用 :func:`detect` 和叠加层更新，不触碰 pose/report/control。
     """
 
-    def __init__(self, enabled: bool, *, interval_s: float = 1.0):
+    def __init__(self, enabled: bool, *, interval_s: float = 1.0, max_lines: int = 2):
         self.enabled = bool(enabled)
-        self.interval_s = max(1.0, float(interval_s))
+        self.interval_s = max(0.5, float(interval_s))
+        self.max_lines = max(1, min(3, int(max_lines)))
         self._queue = None
         self._thread = None
         self._stop = threading.Event()
@@ -424,6 +425,13 @@ class BuoyDisplayWorker:
         with self._lock:
             return {"processed": self._processed, "errors": self._errors,
                     "last_error": self._last_error}
+
+    def set_interval(self, interval_s: float) -> None:
+        """运行时更新识别间隔；不打断已经开始的等待，下一轮生效。"""
+        self.interval_s = max(0.5, float(interval_s))
+
+    def set_max_lines(self, max_lines: int) -> None:
+        self.max_lines = max(1, min(3, int(max_lines)))
 
     def close(self, timeout: float = 2.0) -> None:
         if not self.enabled:
@@ -478,14 +486,13 @@ class BuoyDisplayWorker:
                     self._errors += 1
                     self._last_error = f"{type(exc).__name__}: {exc}"[:200]
 
-    @staticmethod
-    def _publish(result: dict, frame) -> None:
+    def _publish(self, result: dict, frame) -> None:
         from src.perception.debug_overlay import COLOR_YELLOW, OverlayBox, get_debug_overlay
         overlay = get_debug_overlay()
         if not overlay.is_enabled():
             return
         height, width = frame.shape[:2]
         overlay.update_layer("buoy_status", [OverlayBox(
-            x=40, y=height - 160, w=420, h=40,
-            label=format_status(result), color_bgr=COLOR_YELLOW,
+            x=40, y=height - 360, w=460, h=40,
+            label=format_status(result, limit=self.max_lines), color_bgr=COLOR_YELLOW,
         )], frame_size=(width, height))

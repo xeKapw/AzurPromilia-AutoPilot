@@ -23,7 +23,9 @@ class PreferencesTests(unittest.TestCase):
     def test_read_is_independent_and_does_not_create_seed(self):
         self.assertEqual(self.store.read(), dict(last_map_id='sprout_valley', last_routes={},
                          persistent_coordinates=False, persistent_scan=False, persistent_auto_refresh=False,
-                         persistent_coverage='60m', special_icon_model='existing'))
+                         persistent_buoy=False, persistent_buoy_interval=1.0, persistent_buoy_max_lines=2,
+                         persistent_coverage='60m', special_icon_model='existing',
+                         game_map_overlay_enabled=False))
         self.assertEqual(list(self.root.iterdir()), [])
         prefs = self.store.patch({'last_map_id': 'forest', 'persistent_coordinates': True})
         self.assertTrue(prefs['persistent_coordinates'])
@@ -46,6 +48,34 @@ class PreferencesTests(unittest.TestCase):
                 self.store.patch({'special_icon_model': value})
         stored = json.loads(self.store.path.read_text(encoding='utf-8'))
         self.assertEqual(stored['special_icon_model'], 'existing')
+
+    def test_persistent_buoy_defaults_validates_and_patches(self):
+        self.assertFalse(self.store.read()['persistent_buoy'])
+        self.assertTrue(self.store.patch({'persistent_buoy': True})['persistent_buoy'])
+        self.assertTrue(UiPreferences(self.root).read()['persistent_buoy'])
+        self.assertFalse(self.store.patch({'persistent_buoy': False})['persistent_buoy'])
+        for value in (1, 0, 'true', None, [], {}):
+            with self.subTest(value=value), self.assertRaises(PreferencesError):
+                self.store.patch({'persistent_buoy': value})
+        stored = json.loads(self.store.path.read_text(encoding='utf-8'))
+        self.assertFalse(stored['persistent_buoy'])
+
+    def test_buoy_interval_and_max_lines_defaults_validates_and_patches(self):
+        self.assertEqual(self.store.read()['persistent_buoy_interval'], 1.0)
+        self.assertEqual(self.store.read()['persistent_buoy_max_lines'], 2)
+        self.assertEqual(self.store.patch({'persistent_buoy_interval': 0.5})['persistent_buoy_interval'], 0.5)
+        self.assertEqual(self.store.patch({'persistent_buoy_interval': 2})['persistent_buoy_interval'], 2)
+        self.assertEqual(self.store.patch({'persistent_buoy_max_lines': 1})['persistent_buoy_max_lines'], 1)
+        self.assertEqual(self.store.patch({'persistent_buoy_max_lines': 3})['persistent_buoy_max_lines'], 3)
+        self.assertEqual(UiPreferences(self.root).read()['persistent_buoy_max_lines'], 3)
+        for value in (0, 0.25, 1.5, 3, '1', None, True):
+            with self.subTest(field='interval', value=value), self.assertRaises(PreferencesError):
+                self.store.patch({'persistent_buoy_interval': value})
+        for value in (0, 4, 2.0, '2', None, True):
+            with self.subTest(field='max_lines', value=value), self.assertRaises(PreferencesError):
+                self.store.patch({'persistent_buoy_max_lines': value})
+        stored = json.loads(self.store.path.read_text(encoding='utf-8'))
+        self.assertEqual((stored['persistent_buoy_interval'], stored['persistent_buoy_max_lines']), (2, 3))
 
     def test_stored_invalid_special_icon_model_is_not_replaced(self):
         self.store.path.parent.mkdir()

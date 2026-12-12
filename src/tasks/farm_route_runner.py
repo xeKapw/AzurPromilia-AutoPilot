@@ -629,6 +629,19 @@ def _build_station_plan(planned, route_entries: list[dict[str, Any]], fp: dict[s
 
 def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: dict[str, Any]) -> dict[str, Any]:
     """执行刷怪 / 刷闪线路（TP 已由上层完成，进入本函数时位于起点附近）。"""
+    from src.image.waypoint_buoy import BuoyDisplayWorker
+
+    # 浮标识别显示：只读 config 开关，默认关闭时零线程/零 OCR；只显示，不参与定位与控制。
+    buoy_display = BuoyDisplayWorker(bool(getattr(task, 'config', {}).get('浮标识别显示', False)))
+    try:
+        return _run_farm_route_impl(task, planned, route_entries, report, buoy_display)
+    finally:
+        buoy_display.close()   # close 自带超时并吞掉异常；正常/异常/disabled 退出都覆盖
+
+
+def _run_farm_route_impl(task, planned, route_entries: list[dict[str, Any]], report: dict[str, Any],
+                         buoy_display) -> dict[str, Any]:
+    """run_farm_route 的主体；buoy_display 由外层创建并负责关闭，这里只投递最新帧。"""
     from src.image.arrow_heading import heading_from_arrow_sprite
     from src.perception.combat_target import ComboHitTracker
     from src.tasks.combat_farm import _dispatch_lmb
@@ -889,7 +902,8 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
             return None
         try:
             from src.perception.debug_overlay import get_debug_overlay
-            ov_enabled = bool(getattr(task, "config", {}).get("识别框叠加显示", False))
+            ov_enabled = bool(getattr(task, "config", {}).get("识别框叠加显示", False)
+                              or getattr(task, "config", {}).get("浮标识别显示", False))
             ov = get_debug_overlay()
             ov.set_enabled(ov_enabled)
             if ov_enabled:
@@ -1042,6 +1056,11 @@ def run_farm_route(task, planned, route_entries: list[dict[str, Any]], report: d
 
     def _update_pose(frame):
         nonlocal cur_pos, cur_heading, last_pose_publish, first_fix_done, last_fix_ok_t, v89_dead_man_braking
+        # 浮标显示线程只收最新帧；默认关闭时 submit 立即返回，异常也只吞掉，绝不影响定位/控制。
+        try:
+            buoy_display.submit(frame)
+        except Exception:  # noqa: BLE001 - 显示失败绝不影响巡航
+            pass
         now = time.perf_counter()
         got_arrow_hdg = False
         # 停步刚转镜头后角色身体尚未起步，小地图箭头仍停在旧朝向，0.55s 内禁止用旧箭头覆盖已转好的镜头角
