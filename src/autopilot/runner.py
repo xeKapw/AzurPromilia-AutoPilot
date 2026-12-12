@@ -20,6 +20,7 @@ from dataclasses import asdict, dataclass, replace
 import cv2
 import numpy as np
 
+from src.image.waypoint_buoy import BuoyDisplayWorker
 from src.interaction.flight import game_input_allowed
 from src.map.geometry import Point
 from src.map.patrol_routes import consume_departure
@@ -33,6 +34,7 @@ from . import (SCHEME_B, SCHEME_C, SCHEME_DEFAULT, SCHEME_LEGACY, SCHEME_CONFIG_
 from .actuator import Actuator, ActuatorError
 from .arrow import ArrowReader
 from .brain import Brain, BrainConfig, Waypoint
+from .debug_frames import DebugFrameSaver
 from .estimator import EstimatorConfig, NavEstimator
 from .geometry import crop_minimap, minimap_px_per_unit, unit
 from .guidance import GuidanceConfig, project
@@ -314,6 +316,10 @@ class AutopilotPatrolRunner:
                  recorder_factory=None, flight_status=None, input_allowed=None, pointer_io=None,
                  tracked_anchor=None, tracked_anchor_key="", meters_per_unit=None):
         self.task, self.controller = task, controller
+        # 调试存帧：默认关闭；启用时按节拍异步保存客户区整帧，仅旁观不参与识别。
+        self._debug_frames = DebugFrameSaver(bool(task.config.get("调试存帧", False)))
+        # 浮标识别显示：默认关闭；只做左下角显示，绝不参与控制/导航/决策。
+        self._buoy_display = BuoyDisplayWorker(bool(task.config.get("浮标识别显示", False)))
         # 追踪资源点锚点：由扫描任务在跑线前选中；None 表示本线不启用距离 Z 校正。
         self._tracked_anchor = self._normalize_tracked_anchor(tracked_anchor)
         self._tracked_anchor_key = str(tracked_anchor_key or "")
@@ -1898,11 +1904,21 @@ class AutopilotPatrolRunner:
     def _discovery_job(self, frame, stamp, flight, pose, pose_error, source_context=None):
         """独立后台识别线程：运行叠加层、奇波/蛋检测、3D 浮标与 HUD 发布，与安全守卫彻底解耦。"""
         task = self.task
+        saver = getattr(self, "_debug_frames", None)
+        if saver is not None:
+            saver.submit(frame)
+        buoy = getattr(self, "_buoy_display", None)
+        if buoy is not None and buoy.enabled:
+            try:
+                buoy.submit(frame)
+            except Exception:  # noqa: BLE001 - 显示失败绝不影响识别/巡航
+                pass
         errors = []
         if True:
             try:
                 from src.perception.debug_overlay import get_debug_overlay
-                ov_enabled = bool(getattr(task, 'config', {}).get('识别框叠加显示', False))
+                ov_enabled = bool(getattr(task, 'config', {}).get('识别框叠加显示', False)
+                                  or getattr(task, 'config', {}).get('浮标识别显示', False))
                 ov = get_debug_overlay()
                 ov.set_enabled(ov_enabled)
                 if ov_enabled:
@@ -2896,6 +2912,19 @@ class AutopilotPatrolRunner:
             except Exception as exc:  # noqa: BLE001
                 rep["exit_drain_error"] = f"{type(exc).__name__}: {exc}"[:300]
         finally:
+            # 调试存帧器独立收尾：flush + 有超时 join，任何异常都不影响巡航退出。
+            saver = getattr(self, "_debug_frames", None)
+            if saver is not None:
+                try:
+                    saver.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            buoy = getattr(self, "_buoy_display", None)
+            if buoy is not None:
+                try:
+                    buoy.close()
+                except Exception:  # noqa: BLE001
+                    pass
             started_workers = []
             try:
                 if self.pipeline is not None:
