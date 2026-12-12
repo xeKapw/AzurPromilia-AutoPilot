@@ -239,7 +239,8 @@ class ManualObservationService:
                         if _keys and (_now_mono - self._last_refresh_at) >= _ar_iv:
                             _k = _keys[self._refresh_idx % len(_keys)]
                             self._refresh_idx = (self._refresh_idx + 1) % len(_keys)
-                            if _tap_digit_key_win32(_k):
+                            tap = getattr(source, 'tap_digit', _tap_digit_key_win32)
+                            if tap(_k):
                                 self._last_refresh_at = _now_mono
                     frame, stamp = source.frame(binding)
                     checkpoint()
