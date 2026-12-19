@@ -69,7 +69,7 @@ class StartupFailureTests(unittest.TestCase):
         task.sleep=Mock()
         with self.assertRaisesRegex(NavigationError,'2021×1138'):
             SpecialKiboScanTask._patrol_observe_with_retry(task,'ground_origin')
-        task._patrol_observe.assert_called_once_with('ground_origin',leave_map_open=False)
+        task._patrol_observe.assert_called_once_with('ground_origin',leave_map_open=False,defer_first_review=False)
         task.sleep.assert_not_called()
         self.assertNotIn('reacquisitions',task._first_report)
 

@@ -294,6 +294,19 @@ MUST_REACH_MAX_MICRO_STEPS = 8
 MUST_REACH_ENGAGE_SCALE = 3.0
 
 
+# 旧版把说明写进了开关默认值。即使今后修改界面文案，迁移仍应匹配当时保存的原文。
+_LEGACY_REVIEW_DEFAULTS = {
+    "首次疑似停车复检": "巡航首次发现疑似特殊奇波时停车 3 秒做同帧双标识复检（默认关闭）。",
+    "巡航小地图留图复检": "巡航中按设定间距保存小地图原图并在结束后自动复检与补扫（默认关闭）。",
+}
+
+
+def migrate_review_switch(config, key):
+    if key in _LEGACY_REVIEW_DEFAULTS and config.get(key) == _LEGACY_REVIEW_DEFAULTS[key]:
+        return False
+    return _NO_MIGRATION
+
+
 def migrate_calibration_strategy_value(config, key):
     """把旧校准策略值迁移为新三选值（供 config_value_migrations 使用）。
 
@@ -364,6 +377,8 @@ class SpecialKiboScanTask(BaseGameTask):
                                "运行模式": migrate_run_mode_value,
                                "扫描方式": migrate_scan_mode_value,
                                "地图": migrate_map_name_value,
+                               "首次疑似停车复检": migrate_review_switch,
+                               "巡航小地图留图复检": migrate_review_switch,
                                "起飞方式": migrate_takeoff_mode_value}
 
     def __init__(self, *args, navigation_map_name: str | None = None, **kwargs):
@@ -483,8 +498,6 @@ class SpecialKiboScanTask(BaseGameTask):
             "循环完成后自动关机": False,
             "首次疑似停车复检": False,
             "巡航小地图留图复检": False,
-            "首次疑似停车复检": "巡航首次发现疑似特殊奇波时停车 3 秒做同帧双标识复检（默认关闭）。",
-            "巡航小地图留图复检": "巡航中按设定间距保存小地图原图并在结束后自动复检与补扫（默认关闭）。",
             "小地图留图间距(米)": 50,
             DAILY_CLAIM_HOUR_KEY: f"{DAILY_CLAIM_DEFAULT_HOUR}点",
             "_全图巡航时长上限(秒)": 7200,
@@ -509,6 +522,8 @@ class SpecialKiboScanTask(BaseGameTask):
             "小地图朝向算法": "legacy",
         }
         self.config_description = {
+            "首次疑似停车复检": "巡航首次发现疑似特殊奇波时停车 3 秒做同帧双标识复检（默认关闭）。",
+            "巡航小地图留图复检": "巡航中按设定间距保存小地图原图并在结束后自动复检与补扫（默认关闭）。",
             "小地图留图间距(米)": "每段起点及累计移动指定距离后保存当前小地图原图和玩家坐标，巡航结束后逐图复检特殊奇波和奇波蛋。",
             GAME_LANGUAGE_KEY: "选择游戏客户端语言。繁体中文时，OCR 结果会先转成简体再匹配界面与地名，无需改动其他设置；命令行 --game-locale 优先于此处。",
             DAILY_CLAIM_HOUR_KEY: "按本机电脑时间整点前后 5 分钟内自动点击月卡/每日领取弹窗（默认 4点，即本机 03:55–04:05）；不同地区或区服可直接改为对应本机整点。",
@@ -3045,7 +3060,7 @@ class SpecialKiboScanTask(BaseGameTask):
                       last_retry_enabled=not moving)
         return saved
 
-    def _patrol_observe_with_retry(self, label, *, attempts=3, leave_map_open=False):
+    def _patrol_observe_with_retry(self, label, *, attempts=3, leave_map_open=False, defer_first_review=False):
         """Stationary localization retry: a rejected single-frame acquisition is
         an intermittent detection/affine failure, not a movement fault. Each
         attempt reopens the map fresh (up to ``attempts``); the character never
@@ -3054,7 +3069,7 @@ class SpecialKiboScanTask(BaseGameTask):
         for attempt in range(attempts):
             try:
                 return self._patrol_observe(f"{label}_{attempt}" if attempt else label,
-                                            leave_map_open=leave_map_open)
+                                            leave_map_open=leave_map_open, defer_first_review=defer_first_review)
             except NavigationError as exc:
                 if '分辨率不符合要求' in str(exc):
                     raise
@@ -3167,7 +3182,7 @@ class SpecialKiboScanTask(BaseGameTask):
                            self._wasd_context, verified=True), uncertainty
 
     @_without_patrol_hud
-    def _patrol_observe(self, label, *, leave_map_open=False):
+    def _patrol_observe(self, label, *, leave_map_open=False, defer_first_review=False):
         # One stationary snapshot, one affine, one actual-marker acquisition.
         preflight = (label == 'ground_origin' or label.startswith('ground_origin_')
                      and label[len('ground_origin_'):].isdigit())
@@ -3180,7 +3195,8 @@ class SpecialKiboScanTask(BaseGameTask):
         frame, _ = self._first_fresh_frame()
         if self._diagnostic_screen(frame) == "world":
             self._special_capture(frame, force=True)
-            if getattr(getattr(getattr(self, '_discoveries', None), 'sightings', None), 'review_requested', False) is True:
+            store = getattr(getattr(self, '_discoveries', None), 'sightings', None)
+            if not defer_first_review and getattr(store, 'review_requested', False) is True:
                 self._review_first_sightings(brake=True)
         self._special_flush()  # world evidence must survive the map transition
         self._first_transition("bigmap")

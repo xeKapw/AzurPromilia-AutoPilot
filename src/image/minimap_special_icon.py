@@ -20,6 +20,8 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from src.image.detection_assets import read_image
+
 MINIMAP_RADIUS_PX = 84.8
 CENTER = (144.5, 123)  # 1080p 基准；84.8px 为扣除8px渐隐环的有效半径
 
@@ -808,7 +810,7 @@ def _get_egg_template(scale: float):
         path = Path(__file__).resolve().parents[2] / "assets" / "icons" / "kibo_egg" / "egg_icon_rgba.png"
     if not path.exists():
         return None
-    raw = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+    raw = read_image(path, cv2.IMREAD_UNCHANGED)
     if raw is None or raw.ndim != 3 or raw.shape[2] < 4:
         return None
     th = max(8, round(raw.shape[0] * scale))
