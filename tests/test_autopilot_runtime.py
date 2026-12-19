@@ -304,7 +304,7 @@ class FakeTask:
         self.clock.sleep(abs(seconds))
         self._patrol_altitude_done.add(index)
 
-    def _patrol_observe_with_retry(self, label, *, attempts=3, leave_map_open=False):
+    def _patrol_observe_with_retry(self, label, *, attempts=3, leave_map_open=False, defer_first_review=False):
         self.clock.sleep(0.4)
         self.frames += 1
         position = Point(*self.world.position)

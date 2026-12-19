@@ -142,7 +142,8 @@ class FirstReviewTests(unittest.TestCase):
         r.task=self.task
         r.clock=self.clock
         r.est=Mock()
-        r.brain=Mock(phase='cruise',cursor=2)
+        r.route=[{}, {}, {}]
+        r.brain=NS(phase='cruise',cursor=2,resume=Mock())
         r._event=Mock()
         r._halt=lambda: events.append('halt')
         r._resume=lambda: events.append('resume')

@@ -32,7 +32,7 @@ from . import (SCHEME_B, SCHEME_C, SCHEME_DEFAULT, SCHEME_LEGACY, SCHEME_CONFIG_
                MINIMAP_MASK_CONFIG_KEY, config_label)
 from .actuator import Actuator, ActuatorError
 from .arrow import ArrowReader
-from .brain import Brain, BrainConfig, Waypoint
+from .brain import ALIGN, CRUISE, PIVOT, Brain, BrainConfig, Waypoint
 from .estimator import EstimatorConfig, NavEstimator
 from .geometry import crop_minimap, minimap_px_per_unit, unit
 from .guidance import GuidanceConfig, project
@@ -1084,7 +1084,6 @@ class AutopilotPatrolRunner:
                 self.clock.sleep(0.25)
 
         # 5. 重置对准与超时状态，从当前未完成航点原地续飞
-        from .brain import ALIGN
         now = self.clock.perf_counter()
         self.brain.cursor = self.cursor
         self.brain._set(ALIGN, now)
@@ -1473,13 +1472,28 @@ class AutopilotPatrolRunner:
         self.est.hold_in_place(settled if settled is not None else started, now)
         self._event(dict(event='first_sighting_review', at=now, cursor=self.brain.cursor,
                          brake_key=key, seconds=now-started))
-        if self.brain.phase in ('align', 'cruise', 'pivot'):
+        if self.brain.phase in (ALIGN, CRUISE, PIVOT):
             self.brain.resume(now, 'first_sighting_review')
         self._stage = None
         self._resume_after_first_review()
 
     def _resume_after_first_review(self):
         self._resume()
+
+    def _turn_in_progress(self):
+        # 转身失去定位后会暂时进入刹停、重锚等阶段，原来的对准或恢复期限仍有效。
+        return (self.brain.phase in (ALIGN, PIVOT)
+                or getattr(self.brain, '_alignment_deadline', None) is not None
+                or getattr(self.brain, '_recovery_deadline', None) is not None)
+
+    def _can_stop_for_first_review(self):
+        # 只延后停车，不清 pending。继续取帧和执行导航，让转身和恢复按原期限结束。
+        return (self.brain.phase == CRUISE and self.brain.cursor < len(self.route)
+                and not self._turn_in_progress() and not getattr(self, '_pending_brake_tap', False)
+                and getattr(self, '_altitude_resume', None) is None
+                and getattr(self, '_blind', None) is None
+                and getattr(self, '_rejoin_pending', None) is None
+                and getattr(self, '_rejoin_ready', None) is None)
 
     def _tick_control(self, now):
         self._tick_index += 1
@@ -1490,14 +1504,15 @@ class AutopilotPatrolRunner:
             return capped
         self._timed("drain", self._drain)
         self._sync_hold(now)
-        store = getattr(getattr(self.task, '_discoveries', None), 'sightings', None)
-        if (getattr(store, 'review_requested', False) is True
-                and getattr(store, 'defer_first_review', lambda: False)() is not True):
-            self._stop_for_first_review()
-            return None
         if self.brain.cursor < len(self.route) and self.route[self.brain.cursor].get('ground_arrival'):
             self.cursor = self.brain.cursor
             return self._ground_handoff()
+        store = getattr(getattr(self.task, '_discoveries', None), 'sightings', None)
+        if (getattr(store, 'review_requested', False) is True
+                and self._can_stop_for_first_review()
+                and getattr(store, 'defer_first_review', lambda: False)() is not True):
+            self._stop_for_first_review()
+            return None
         self._pre_capture_heartbeat(now)
         frame, stamp = self._timed("capture", self._capture, now)
         self._control_frame_stamp = stamp if frame is not None else None
@@ -3161,14 +3176,14 @@ class AutopilotPatrolRunner:
         task.log_info(f"{self.scheme_label} 大地图重锚：{REASONS.get(reason, reason)}（第 {self._reanchors} 次）")
         task._camera_bigmap_heading = None
         started = self.clock.perf_counter()
-        first, _ = task._patrol_observe_with_retry(label, leave_map_open=True)
+        options = dict(leave_map_open=True, defer_first_review=self._turn_in_progress())
+        first, _ = task._patrol_observe_with_retry(label, **options)
         self.clock.sleep(0.25)
-        measurement, error = task._patrol_observe_with_retry(label + "_verify", leave_map_open=True)
+        measurement, error = task._patrol_observe_with_retry(label + "_verify", **options)
         frames = 2
         if self.clock.perf_counter() - measurement.captured_at > 8.0:
             first = measurement
-            measurement, error = task._patrol_observe_with_retry(label + "_verify_fresh", attempts=1,
-                                                                 leave_map_open=True)
+            measurement, error = task._patrol_observe_with_retry(label + "_verify_fresh", attempts=1, **options)
             frames += 1
         self._check_context()
         if (measurement.context != task._wasd_context or first.context != measurement.context
