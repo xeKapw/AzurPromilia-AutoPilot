@@ -7,7 +7,7 @@ public sealed partial class AppUpdate
 {
     private static async Task<AppRelease?> FindReleaseAsync(HttpClient client, Version current, bool preview, CancellationToken token)
     {
-        const string api = "https://api.github.com/repos/xeKapw/APAP-NEXT/releases";
+        const string api = "https://api.github.com/repos/" + RepositoryPath + "/releases";
         using var primary = CancellationTokenSource.CreateLinkedTokenSource(token);
         primary.CancelAfter(TimeSpan.FromSeconds(9));
         AppRelease? best = null;
