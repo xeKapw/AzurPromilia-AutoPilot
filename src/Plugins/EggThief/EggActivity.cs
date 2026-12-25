@@ -16,6 +16,7 @@ public sealed class EggActivity : IActivity
         job.Targets.Distinct().Count() == job.Targets.Length);
 
     private enum Stage { Depart, Travel, Center, Hover, Land, Ground, Reward }
+    private const int MaxInteractions = 6, MaxScrolls = 5;
     private readonly GameSession _game;
     private readonly AtlasInfo _atlas;
     private volatile EggStop[] _plan;
@@ -28,7 +29,7 @@ public sealed class EggActivity : IActivity
     private int _index, _waypoint, _retries, _steps, _landings, _interactions;
     private bool _connect, _assigned, _jumped, _alternate, _closing;
     private long _until, _deadline, _lastFrame = -1, _nextRead;
-    private int _discontinuity, _turns;
+    private int _discontinuity, _turns, _scrolls;
     private bool _groundChecked;
     private Stage _stage;
     private IRouteTravel? _travel;
@@ -36,7 +37,7 @@ public sealed class EggActivity : IActivity
     private FineApproach _fine = null!;
     private WorldPoint? _hint, _measured;
     private EggReceipt? _before;
-    private long _interactedAt;
+    private long _interactedAt, _menuUntil;
     private sealed record PendingCard(long SeenMs, EggResult Result);
     private PendingCard? _card;
     private sealed record Skip(long Run, string Id);
@@ -79,7 +80,8 @@ public sealed class EggActivity : IActivity
         _leg = _connect ? stop.Preferred : _alternate ? stop.Alternate ?? stop.Direct : stop.Direct;
         _game.Spatial.Attach(null);
         _travel = RouteMovement.Depart(_game, _atlas, _leg.Route, _leg.OriginZ);
-        _waypoint = _landings = _steps = 0;
+        _waypoint = _landings = _steps = _scrolls = 0;
+        _menuUntil = 0;
         _assigned = _jumped = false;
         _hint = _leg.Route.Points[0].Teleport == null ? _measured : null;
         _measured = null;
@@ -141,7 +143,7 @@ public sealed class EggActivity : IActivity
 
     private StepResult Retry(RunContext run, string reason)
     {
-        if (_retries >= 1 || _interactions >= 3) return Miss(run, reason);
+        if (_retries >= 1 || _interactions >= MaxInteractions) return Miss(run, reason);
         run.Release();
         double? error = (run.Live.Pose ?? _hint) is { } location ? _atlas.DistanceMeters(location, Current.At) : null;
         int point = _stage == Stage.Travel ? _waypoint + 1 : _waypoint;
@@ -202,7 +204,7 @@ public sealed class EggActivity : IActivity
         if (_stage == Stage.Reward && run.NowMs > _deadline)
         {
             run.Stage("egg.check", $"{Current.Id} attempt={_interactions} noRewardMs={run.NowMs - _interactedAt}");
-            if (_interactions >= 3) return Miss(run, "egg.unverified");
+            if (_interactions >= MaxInteractions) return Miss(run, "egg.unverified");
             Settle(Stage.Ground, run, 12000);
         }
         if (run.NowMs > _deadline) return Retry(run, _stage == Stage.Ground ? "egg.noPrompt" : "egg.unstable");
@@ -313,8 +315,8 @@ public sealed class EggActivity : IActivity
         if (stable is not { } here) return StepResult.Continue;
         _measured = here;
         double distance = _atlas.DistanceMeters(here, Aim);
-        if (ground && _interactions >= 3) return Miss(run, "egg.unverified");
-        bool prompt = ground && distance <= 6 && await _reader.Prompt(frame, token).ConfigureAwait(false);
+        if (ground && _interactions >= MaxInteractions) return Miss(run, "egg.unverified");
+        var prompt = ground && distance <= 6 ? _reader.Prompt(frame) : default;
         var cone = _game.Locator.ReadCamera(frame, scene, p, fix.Score);
         double? camera = cone is { Reliable: true } seen ? seen.Angle : scene.CameraDeg ?? cone?.Angle;
         double bearing = Geometry.Bearing(here, offset ? Current.At : Aim);
@@ -323,30 +325,36 @@ public sealed class EggActivity : IActivity
         {
             _groundChecked = true;
             run.Stage("egg.search", $"{Current.Id} d={distance:F2} bearing={bearing:F0} camera={camera:F0} " +
-                $"heading={scene.HeadingDeg:F0} yaw={yaw:F0} prompt={prompt}");
+                $"heading={scene.HeadingDeg:F0} yaw={yaw:F0} rows={prompt.Rows} selected={prompt.Selected}");
             // The prompt can appear a few frames after the mount icon disappears.
-            if (!prompt && distance <= 1.5)
+            if (prompt.Rows == 0 && distance <= 1.5)
             {
                 _nextRead = frame.CapturedMs + 240;
                 return StepResult.Continue;
             }
         }
-        if (prompt)
+        if (!Usable(frame, run)) return StepResult.Continue;
+        if (prompt.Selected)
         {
             _before = await _reader.Reward(frame, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             if (!Usable(frame, run)) return StepResult.Continue;
-            _interactions++;
-            _game.Act(run, scene, new(InputKind.Tap, _game.Settings.Bindings["interact"], 800), 850);
-            _stage = Stage.Reward;
-            _interactedAt = run.NowMs;
-            _until = _interactedAt + 850;
-            // Real cards first read at 3.4–3.9 s. Only a missing reward uses the full window.
-            _deadline = _interactedAt + 4700;
-            run.Status("egg.check");
+            Interact(scene, run, prompt);
             return StepResult.Continue;
         }
-        if (!Usable(frame, run)) return StepResult.Continue;
+        if (prompt.Wheel != 0)
+        {
+            if (_scrolls >= MaxScrolls) return Retry(run, "egg.noPrompt");
+            token.ThrowIfCancellationRequested();
+            Scroll(frame, scene, run, prompt);
+            return StepResult.Continue;
+        }
+        // Keep still while the list animates after a wheel notch.
+        if (ground && frame.CapturedMs < _menuUntil)
+        {
+            _nextRead = frame.CapturedMs + 200;
+            return StepResult.Continue;
+        }
         if (_stage == Stage.Center && distance <= (offsetDescent ? .4 : _leg.Narrow || _leg.SideEntry ? .65 : 1.1))
         {
             _stage = Stage.Travel;
@@ -411,12 +419,47 @@ public sealed class EggActivity : IActivity
         run.Status("egg.land");
     }
 
+    private void Scroll(Frame frame, Scene scene, RunContext run, EggPrompt prompt)
+    {
+        _game.Act(run, scene, new(InputKind.Scroll, From: frame.Content.Center, Value: prompt.Wheel), 350);
+        _until = run.NowMs + 350;
+        _menuUntil = _until + 900;
+        _scrolls++;
+        run.Stage("egg.search", $"{Current.Id} rows={prompt.Rows} offset={prompt.Offset} wheel={prompt.Wheel} scroll={_scrolls}");
+    }
+
+    private void Interact(Scene scene, RunContext run, EggPrompt prompt)
+    {
+        _interactions++;
+        _game.Act(run, scene, new(InputKind.Tap, _game.Settings.Bindings["interact"], 800), 850);
+        _stage = Stage.Reward;
+        _interactedAt = run.NowMs;
+        _until = _interactedAt + 850;
+        // Real cards can take 3.4–3.9 s. A disappearing prompt must get the full reward window.
+        _deadline = _interactedAt + 4700;
+        run.Status("egg.check");
+        run.Stage("egg.check", $"{Current.Id} interact={_interactions} rows={prompt.Rows} scrolls={_scrolls}");
+    }
+
     private async ValueTask<StepResult> CheckReward(Frame frame, RunContext run, CancellationToken token)
     {
         _nextRead = frame.CapturedMs + 250;
         var receipt = await _reader.Reward(frame, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
-        if (!Usable(frame, run) || receipt.ChangedFrom(_before!) is not { } area) return StepResult.Continue;
+        if (!Usable(frame, run)) return StepResult.Continue;
+        if (receipt.ChangedFrom(_before!) is not { } area)
+        {
+            if (_interactions >= MaxInteractions || frame.CapturedMs - _interactedAt < 1050) return StepResult.Continue;
+            // Herbs share the pickup icon. Keep the original reward baseline across the whole list.
+            var prompt = _reader.Prompt(frame);
+            if (prompt.Rows == 0 || (!prompt.Selected && _scrolls >= MaxScrolls)) return StepResult.Continue;
+            if (await _game.ReadWorldAsync(frame, token).ConfigureAwait(false) is not
+                { InCombat: false, Mounted: false } scene || !Usable(frame, run)) return StepResult.Continue;
+            token.ThrowIfCancellationRequested();
+            if (prompt.Selected) Interact(scene, run, prompt);
+            else Scroll(frame, scene, run, prompt);
+            return StepResult.Continue;
+        }
         var confirmed = DateTimeOffset.UtcNow;
         run.Stage("egg.check", $"{Current.Id} attempt={_interactions} rewardMs={frame.CapturedMs - _interactedAt} " +
             $"center={area == receipt.Center}");

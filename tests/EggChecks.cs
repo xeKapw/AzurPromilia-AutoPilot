@@ -15,6 +15,19 @@ internal static partial class Program
         Check(EggTargets.Match(nests, nestMap, new(14, 5)) == null &&
             EggTargets.Match(nests, nestMap, new(30, 5)) == null, "egg.receiptNoGuess");
         var vocabulary = new EggWords(["Egg"], ["Found", "x1"], ["Sell"]);
+        Check(EggPrompt.FromScores([0, .81, .80, 0, 0, 0]) is { Rows: 2, Selected: true, Wheel: 0 },
+            "egg.currentRowWinsOverStrongerIcon");
+        Check(EggPrompt.FromScores([.8, .8, .8, .8, 0, 0]) is { Rows: 4, Selected: true } &&
+            EggPrompt.FromScores([0, 0, .8, .8, .8, .8]) is { Rows: 4, Selected: true }, "egg.fourPickups");
+        Check(EggPrompt.FromScores([.8, 0, 0, 0, 0, 0]) is { Offset: -2, Wheel: 120, Selected: false } &&
+            EggPrompt.FromScores([0, 0, 0, 0, 0, .8]) is { Offset: 3, Wheel: -120, Selected: false },
+            "egg.outerRowsOneNotch");
+        Check(EggPrompt.FromScores([.91, 0, 0, .75, 0, 0]) is { Rows: 2, Offset: 1, Wheel: -120 },
+            "egg.nearestPickupAcrossGaps");
+        Check(EggPrompt.FromScores([0, .4, .65, 0, 0, 0]) is { Rows: 0, Selected: false, Wheel: 0 },
+            "egg.noPickupNoInput");
+        Check(vocabulary.Match([new("Found Herb", new(20, 10, 60, 15))], new(0, 0, 100, 60), true) == null,
+            "egg.herbIsNotReward");
         Check(vocabulary.Name("Found: [Blue Egg] x1") == "BlueEgg", "egg.lootName");
         Check(vocabulary.Name("Egg") == null && vocabulary.Name("Sell Blue Egg") == null &&
             vocabulary.Name("Rare Egg") == "RareEgg", "egg.noInventedName");

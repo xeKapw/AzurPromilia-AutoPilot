@@ -2,6 +2,27 @@ using Apap.Core;
 
 namespace Apap.Games.AzurPromilia.Vision;
 
+public readonly record struct EggPrompt(int Rows, int Offset)
+{
+    internal const int Above = 2, Below = 3;
+    public bool Selected => Rows > 0 && Offset == 0;
+    public int Wheel => -120 * Math.Sign(Offset);
+
+    // The highlighted row stays put while the options move through it.
+    internal static EggPrompt FromScores(ReadOnlySpan<double> scores)
+    {
+        int rows = 0, nearest = 0;
+        for (int i = 0; i < scores.Length; i++)
+        {
+            if (!(scores[i] >= .66)) continue;
+            int offset = i - Above;
+            if (rows == 0 || Math.Abs(offset) < Math.Abs(nearest)) nearest = offset;
+            rows++;
+        }
+        return new(rows, nearest);
+    }
+}
+
 public sealed record EggReceipt(string Card, string Loot, PixelRect Center, PixelRect Side)
 {
     public PixelRect? ChangedFrom(EggReceipt before) =>
