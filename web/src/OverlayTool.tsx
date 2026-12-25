@@ -90,11 +90,20 @@ function Resources({ options, close, custom }: { options: OverlayOptions; close:
   return <div className="hud-resources"><Dialog title={t(custom ? 'hud.customTargets' : 'hud.resources')} close={close} busy={busy} footer={<>
     <button className="button" disabled={busy} onClick={close}>{t('common.cancel')}</button>
     <button className="button primary" disabled={busy || (!custom && !wiki)} onClick={() => void run(async () => {
-      receive(await request('mapOverlay', custom ? { ...options, targetMode: 'custom', customTargets: draft.customTargets } : draft)); close()
+      receive(await request('mapOverlay', custom ? { ...options, targetMode: 'custom', customTargets: draft.customTargets,
+        customMini: draft.customMini, customLarge: draft.customLarge } : draft)); close()
     })}>{t('common.apply')}</button>
   </>}>
     {custom ? <>
-      <fieldset disabled={busy}><TargetSlots custom draft={draft} set={set} updated={wiki?.updated}/></fieldset>
+      <fieldset disabled={busy}>
+        <TargetSlots custom draft={draft} set={set} updated={wiki?.updated}/>
+        <div className="hud-mark-counts">
+          {(['customMini', 'customLarge'] as const).map(key => <label className="check" key={key}>
+            <input type="checkbox" checked={draft[key] ?? false} onChange={e => set({ ...draft, [key]: e.target.checked })}/>
+            {t('hud.' + key)}
+          </label>)}
+        </div>
+      </fieldset>
       {!wiki && <small>{t('hud.customOffline')}</small>}
       <small>{t('hud.customShortcut')}</small>
     </> : <>
@@ -265,7 +274,7 @@ export default function OverlayTool() {
     </fieldset>}
     </div>
     <fieldset className="plugin-options hud-options hud-shortcuts" disabled={busy || !desktop}>
-      {(['captureKey', 'cycleTargetKey'] as const).map(key => <label className="field" key={key}>
+      {(['toggleKey', 'captureKey', 'cycleTargetKey'] as const).map(key => <label className="field" key={key}>
         <span>{t('hud.' + key)}</span>
         <KeyCapture combination value={options[key]} onChange={value => save({ [key]: value })}/>
       </label>)}

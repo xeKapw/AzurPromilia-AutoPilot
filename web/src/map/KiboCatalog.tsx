@@ -3,7 +3,7 @@ import { heightAt } from './relief'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Map as LeafletMap } from 'leaflet'
 import { Crosshair, Search } from 'lucide-react'
-import { desktop, request } from '../bridge'
+import { desktop, request, useTakenNests } from '../bridge'
 import { localImage, type KiboCatalog, type KiboSite, type KiboSpecies } from '../kibo'
 import { message, pointLabel, t } from '../text'
 import { IconButton } from '../ui'
@@ -28,6 +28,7 @@ export function useKibo(mapId?: string, field?: ReturnType<typeof useRelief>) {
   const [catalog, setCatalog] = useState<KiboCatalog>()
   const [failure, setFailure] = useState('')
   const [version, setVersion] = useState(0)
+  const taken = useTakenNests(mapId)
   useEffect(() => {
     if (!desktop || !mapId) return
     let live = true
@@ -39,10 +40,12 @@ export function useKibo(mapId?: string, field?: ReturnType<typeof useRelief>) {
   }, [mapId, version])
 
   const sites = useMemo(() => {
-    const base = catalog?.mapId === mapId ? catalog?.sites ?? none : none
+    const raw = catalog?.mapId === mapId ? catalog?.sites ?? none : none
+    const ids = new Set(taken?.split('\n'))
+    const base = ids.size ? raw.map(site => site.kind === 'egg' && ids.has(site.id) ? { ...site, taken: true } : site) : raw
     if (!relief || !mapId) return base
     return [...base.map(site => ({ ...site, z: heightAt(site, relief), tier: relief.tiers[site.id] })), ...relief.teleports]
-  }, [catalog, mapId, relief])
+  }, [catalog, mapId, relief, taken])
   const species = useMemo(() => {
     const byId = new Map<string, KiboSpecies>()
     for (const site of sites) for (const item of site.species) byId.set(item.id, item)
@@ -121,6 +124,7 @@ export function siteGlyph(site: KiboSite, chosen?: Set<string>) {
   const species = site.species.find(item => chosen?.has(item.id))
   const node = document.createElement('i')
   node.className = siteClass(site)
+  if (site.taken) node.classList.add('collected')
   if (species) {
     node.classList.add('with-portrait')
     node.textContent = species.name.slice(0, 1)

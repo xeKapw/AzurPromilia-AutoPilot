@@ -79,6 +79,9 @@ export function useSnapshot() {
 export function useDiscoveryRevision() {
   return useSyncExternalStore(subscribe, () => last?.discoveryRevision)
 }
+export function useTakenNests(mapId?: string) {
+  return useSyncExternalStore(subscribe, () => mapId && last?.takenNests?.[mapId]?.join('\n'))
+}
 export function useRetentionRevision() {
   return useSyncExternalStore(subscribe, () => last?.retentionRevision)
 }
@@ -99,7 +102,7 @@ export function useRunId() {
   return useSyncExternalStore(subscribe, () => last?.runId ?? 0)
 }
 export function useChestProgress(enabled: boolean) {
-  return useSyncExternalStore(subscribe, () => enabled && last?.plugin === 'daily-chests' ? last.goalIndex : undefined)
+  return useSyncExternalStore(subscribe, () => enabled ? last?.chestRevision : undefined)
 }
 export function useRouteInUse(id?: string) {
   // 只订阅运行中的执行队列，待启动的草稿仍允许用户编辑。

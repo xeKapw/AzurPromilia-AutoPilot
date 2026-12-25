@@ -322,8 +322,10 @@ internal sealed partial class Workbench : IAsyncDisposable
             }
             cleared = pins.ToArray();
         }
+        var collected = Collected;
         return new
         {
+            TakenNests = _takenNests, ChestRevision = _chestLedger.Revision,
             Cleared = cleared, Screenshot = _shot, FeedbackMark = _feedbackMark, ScreenshotKeyReady = _device.ScreenshotKeyReady,
             live.ActiveLine, DiscoveryRevision,
             RetentionRevision = _journal.RetentionRevision,
@@ -331,7 +333,7 @@ internal sealed partial class Workbench : IAsyncDisposable
             FlightSpeed = _flightSpeed.Estimate == null ? (double?)null : _flightSpeed.Effective(Environment.TickCount64),
             Nests = _homeSchedule.Index.Nests ?? [], HatchVisit = hatchVisit,
             OverlayOptions = _overlayOptions, OverlayStatus = _overlayStatus,
-            Wiki = _wiki is { } wiki ? new { wiki.Version, wiki.Updated, Count = wiki.Points.Length, Done = Collected.Count } : null,
+            Wiki = _wiki is { } wiki ? new { wiki.Version, wiki.Updated, Count = wiki.Points.Length, Done = collected.Count } : null,
             state.RunId, state.State, state.Workflow, StoppedFlow = withPreview && !fullLogs ? null : state.StoppedFlow,
             state.Plugin, state.RouteId, MapId = state.Plugin == EggActivity.Spec.Id ? CurrentEggs?.MapId ?? "" : chest?.Map ?? _runMaps.GetValueOrDefault(state.RouteId, ""),
             Explore = options, Coverage = coverage == priorCoverage ? null : coverage,
@@ -756,7 +758,7 @@ internal sealed partial class Workbench : IAsyncDisposable
         if (next.GameExe.Length > 0 && next.GameExe.Equals(next.LauncherExe, StringComparison.OrdinalIgnoreCase))
             throw new DataError("settings.sameExe");
         if ((next.GameLocale == JapaneseClient.Locale) != IsJapanese) throw new DataError("settings.locale");
-        if (_overlayOptions.Enabled) GameDevice.CheckShortcuts([_overlayOptions.CaptureKey, _overlayOptions.CycleTargetKey], next.Device.StopKey);
+        if (!_child) GameDevice.CheckShortcuts(_overlayOptions.Shortcuts, next.Device.StopKey);
         if (next.AutoRestart && !GameDevice.IsClientPath(next.GameExe))
             throw new DataError("settings.exe");
         var library = _library;

@@ -75,6 +75,14 @@ public sealed class DailyChestLedger : IDailyChestLedger
     private readonly Lock _gate = new();
     private readonly Dictionary<DateOnly, Dictionary<string, ChestLedgerEntry>> _byCycle = new();
     private readonly Dictionary<DateOnly, long> _dirty = new();
+    private long _revision;
+    public long Revision => Volatile.Read(ref _revision);
+
+    private void Changed(DateOnly cycle)
+    {
+        _dirty[cycle] = _dirty.GetValueOrDefault(cycle) + 1;
+        Interlocked.Increment(ref _revision);
+    }
 
     public DailyChestLedgerConfig Config { get; }
 
@@ -128,7 +136,7 @@ public sealed class DailyChestLedger : IDailyChestLedger
             }
 
             map.TryGetValue(chestId, out var existing);
-            _dirty[cycleDate] = _dirty.GetValueOrDefault(cycleDate) + 1;
+            Changed(cycleDate);
             int attempts = (existing?.Attempts ?? 0) + 1;
 
             if (existing is not null && IsCollectedStatus(existing.Status) && !outcome.IsCollected)
@@ -151,7 +159,9 @@ public sealed class DailyChestLedger : IDailyChestLedger
         }
     }
 
-    public IReadOnlyCollection<string> CompletedChestIds(DateOnly cycleDate)
+    public IReadOnlyCollection<string> CompletedChestIds(DateOnly cycleDate) => CompletedChestIds(cycleDate, collectedOnly: false);
+
+    public IReadOnlyCollection<string> CompletedChestIds(DateOnly cycleDate, bool collectedOnly)
     {
         lock (_gate)
         {
@@ -161,7 +171,7 @@ public sealed class DailyChestLedger : IDailyChestLedger
             var result = new List<string>();
             foreach (var kv in map)
             {
-                if (IsCompletedStatus(kv.Value.Status))
+                if (collectedOnly ? IsCollectedStatus(kv.Value.Status) : IsCompletedStatus(kv.Value.Status))
                     result.Add(kv.Key);
             }
             result.Sort(StringComparer.Ordinal);
@@ -187,7 +197,7 @@ public sealed class DailyChestLedger : IDailyChestLedger
         {
             if (!_byCycle.TryGetValue(cycleDate, out var map)) return 0;
             int count = chestIds.Count(map.Remove);
-            if (count > 0) _dirty[cycleDate] = _dirty.GetValueOrDefault(cycleDate) + 1;
+            if (count > 0) Changed(cycleDate);
             return count;
         }
     }
@@ -214,7 +224,7 @@ public sealed class DailyChestLedger : IDailyChestLedger
         lock (_gate)
         {
             if (_byCycle.Remove(cycleDate))
-                _dirty[cycleDate] = _dirty.GetValueOrDefault(cycleDate) + 1;
+                Changed(cycleDate);
         }
     }
 
@@ -306,13 +316,14 @@ public sealed class DailyChestLedger : IDailyChestLedger
                     ? MergeEntries(existing, entry)
                     : entry;
             }
+            Interlocked.Increment(ref _revision);
         }
     }
 
     private static bool IsCompletedStatus(ChestOutcomeStatus status) =>
         status is ChestOutcomeStatus.Empty or ChestOutcomeStatus.CollectedNormal or ChestOutcomeStatus.CollectedMimic;
 
-    private static bool IsCollectedStatus(ChestOutcomeStatus status) =>
+    public static bool IsCollectedStatus(ChestOutcomeStatus status) =>
         status is ChestOutcomeStatus.CollectedNormal or ChestOutcomeStatus.CollectedMimic;
 
     private static ChestLedgerEntry MergeEntries(ChestLedgerEntry existing, ChestLedgerEntry incoming)

@@ -11,6 +11,11 @@ internal sealed partial class Workbench
     private string? _wikiPath;
     private volatile HashSet<string> _wikiActive = [];
     private long _wikiNext = long.MaxValue;
+    private long _wikiRevision;
+    private long PickupRevision => Volatile.Read(ref _receiptRevision) + _chestLedger.Revision;
+    private HashSet<string> _automaticMarks = [];
+    private Dictionary<string, string[]> _takenNests = [];
+    private const string Restored = "restore:";
     private string ProgressFile => ProfileFile(_root, IsJapanese, "wiki-progress.json");
 
     // Keep the same set instance between deadlines so the overlay can reuse its pin cache.
@@ -19,18 +24,38 @@ internal sealed partial class Workbench
         get
         {
             long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            if (now >= Volatile.Read(ref _wikiNext))
+            if (now >= Volatile.Read(ref _wikiNext) || PickupRevision != Volatile.Read(ref _wikiRevision))
                 lock (_control)
-                    if (now >= _wikiNext) RefreshWikiMarks(now);
+                    if (now >= _wikiNext || PickupRevision != _wikiRevision) RefreshWikiMarks(now);
             return _wikiActive;
         }
     }
 
     private void RefreshWikiMarks(long now)
     {
+        var day = GameDay.Of(DateTimeOffset.FromUnixTimeMilliseconds(now));
+        lock (_progress) LoadChestLedger(day);
+        long revision = PickupRevision;
+        var history = DiscoveryReceipts(IsJapanese, out _);
+        var eggs = history.Where(r => r.Reason == "egg.taken" && GameDay.Of(r.Time) == day)
+            .Select(r => (r.Map, r.Id)).ToHashSet();
+        _takenNests = eggs.GroupBy(e => e.Map).ToDictionary(g => g.Key, g => g.Select(e => e.Id).ToArray());
+        var chests = _chestLedger.CompletedChestIds(day, collectedOnly: true).ToHashSet();
         var (active, next) = _wiki?.ActiveMarks(_wikiMarks, now) ?? (new HashSet<string>(_wikiMarks.Keys), long.MaxValue);
+        active.RemoveWhere(id => id.StartsWith(Restored, StringComparison.Ordinal));
+        long start = GameDay.Start(day).ToUnixTimeMilliseconds();
+        _automaticMarks = [];
+        if (_wiki != null && (eggs.Count != 0 || chests.Count != 0))
+            foreach (var point in _wiki.Points)
+            {
+                if (point.PickupId() is not { } id || !(point.Layer == "daily_chest" ? chests.Contains(id) : eggs.Contains((point.Map, id)))) continue;
+                _automaticMarks.Add(point.Id);
+                if (!_wikiMarks.TryGetValue(Restored + point.Id, out long restored) || restored < start)
+                    active.Add(point.Id);
+            }
         _wikiActive = active;
-        Volatile.Write(ref _wikiNext, next);
+        Volatile.Write(ref _wikiRevision, revision);
+        Volatile.Write(ref _wikiNext, Math.Min(next, GameDay.Start(day.AddDays(1)).ToUnixTimeMilliseconds()));
         _wikiPlan = null;
     }
 
@@ -72,10 +97,21 @@ internal sealed partial class Workbench
     private void SaveWikiMarks(HashSet<string> active, IEnumerable<string> remove, string? add = null)
     {
         if (_child || _wikiPath != ProgressFile) throw new DataError("storage.changed");
-        var next = active.ToDictionary(id => id, id => _wikiMarks[id]);
-        foreach (var id in remove) next.Remove(id);
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        if (add != null) next[add] = now;
+        long start = DiscoverySnapshot.ScanStartMs(DateTimeOffset.FromUnixTimeMilliseconds(now));
+        // Undo hides a receipt for this game day only. Never persist automatic eggs as permanent manual marks.
+        var next = _wikiMarks.Where(m => active.Contains(m.Key) ||
+            m.Key.StartsWith(Restored, StringComparison.Ordinal) && m.Value >= start).ToDictionary();
+        foreach (var id in remove)
+        {
+            next.Remove(id);
+            if (_automaticMarks.Contains(id)) next[Restored + id] = now;
+        }
+        if (add != null)
+        {
+            next.Remove(Restored + add);
+            next[add] = now;
+        }
         string json = JsonSerializer.Serialize(next, JsonFile.Options);
         JsonFile.SaveSerialized(_wikiPath, json, _wikiOriginal);
         _wikiOriginal = json;

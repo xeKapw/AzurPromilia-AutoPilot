@@ -40,7 +40,7 @@ export function UpdatePanel() {
   const locked = !status || busy || state === 'checking' || state === 'downloading' || state === 'installing'
   const release = status?.release
   const version = release?.preview ? `${release.tag} (${t('update.preview')})` : release?.version
-  const mirrors = status?.sources?.filter(host => host !== 'github.com') ?? []
+  const mirrors = status?.sources?.filter(host => host !== 'github.com' && host !== 'cnb.cool') ?? []
   const source = mode === 'custom' ? custom.trim() : mode === 'builtin' ? mirror || mirrors[0] : mode
   const invalid = mode === 'custom' && !validMirror(custom.trim())
   const blocked = active || !!settingsEdits || savingSettings
@@ -138,6 +138,7 @@ export function UpdatePanel() {
       <Field label={t('update.line')}>
         <select value={mode} onChange={event => setMode(event.target.value)} disabled={!status?.sources || locked}>
           <option value="auto">{t('update.auto')}</option>
+          <option value="cnb.cool">{t('update.cnb')}</option>
           <option value="github.com">{t('update.official')}</option>
           <option value="builtin">{t('update.builtin')}</option>
           <option value="custom">{t('update.custom')}</option>

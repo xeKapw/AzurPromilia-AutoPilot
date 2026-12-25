@@ -88,3 +88,11 @@
 .measured-point { margin: 8px 0; }
 .measured-point .finding-position { margin-top: 4px; background: transparent; border: 1px dashed var(--edge); }
 .match-reason { display: block; line-height: 1.5; margin: 6px 0; }
+.map-symbol .site-symbol.egg.collected {
+  position: relative; background: #87ac9f; border-color: #24493f;
+}
+.map-symbol .site-symbol.egg.collected::after {
+  content: '✓'; position: absolute; top: -7px; right: -7px; border-radius: 50%;
+  width: 12px; text-align: center; font: bold 10px/12px system-ui; color: white; background: #126449;
+  box-shadow: 0 0 0 1px white;
+}
