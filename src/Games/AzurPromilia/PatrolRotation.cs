@@ -43,6 +43,60 @@ public sealed class PatrolRotation(bool enabled, double interval, string partyKe
     public bool FlightGrace(long capturedMs) => Within(capturedMs, 1200);
     public bool Settling(long now) => Within(now, 850);
 
+    private int _arrivalSlot, _seenSlot;
+    private long _arrivalStarted, _arrivalCapture, _changedAt;
+    private long? _arrivalTap;
+
+    internal void BeginTeleport(long confirmedAt)
+    {
+        CancelPending();
+        ResetGround();
+        _arrivalSlot = _seenSlot = 0;
+        _arrivalStarted = confirmedAt;
+        _arrivalTap = null;
+        _arrivalCapture = -1;
+    }
+
+    // The movement timeout and permission to scan are independent. A timeout can
+    // release travel, but only two fresh observations of a changed slot unlock review.
+    internal RefreshState RefreshArrival(long now, long captured, long frame, int active, out InputAction? tap,
+        bool foreground = true, bool maxHealthChanged = false)
+    {
+        tap = null;
+        bool expired = now - (_arrivalTap ?? _arrivalStarted) >= 3000;
+        var waiting = expired ? RefreshState.Deferred : RefreshState.Wait;
+        if (captured <= _arrivalCapture) return waiting;
+        _arrivalCapture = captured;
+        if (enabled && !_arrivalTap.HasValue && !expired)
+        {
+            if (active > 0) _arrivalSlot = active;
+            // A mounted player can have three dim badges. Still try once, using the
+            // configured rotation. Do not interpret sending the key as a switch.
+            if (foreground && now - _arrivalStarted >= 1000 && captured - _arrivalStarted >= 1000 &&
+                Next(now, frame, _arrivalSlot) is { } next)
+            {
+                _arrivalTap = now;
+                tap = next with { ForegroundOnly = true };
+            }
+            return RefreshState.Wait;
+        }
+        if (active == 0 || _arrivalTap is long sent && captured - sent < 150) return waiting;
+        if (_arrivalSlot == 0 && !maxHealthChanged) _arrivalSlot = active;
+        if (active == _arrivalSlot)
+        {
+            _seenSlot = 0;
+            return waiting;
+        }
+        if (_seenSlot != active)
+        {
+            _seenSlot = active;
+            _changedAt = captured;
+            return waiting;
+        }
+        if (captured - _changedAt <= 750 || LightEffect(captured) || (!enabled && !expired)) return waiting;
+        return RefreshState.Ready;
+    }
+
     internal bool SprintWindow(long now, bool flying, WorldPoint here, double speed)
     {
         if (Checking || Finishing || Within(now, 900)) return false;
@@ -205,6 +259,8 @@ public sealed class PatrolRotation(bool enabled, double interval, string partyKe
         return new(InputKind.Tap, key, 35);
     }
 }
+
+internal enum RefreshState { Wait, Ready, Deferred }
 
 internal enum ChangeResult { Wait, Confirmed, Missed, Unknown }
 
