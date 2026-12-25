@@ -145,7 +145,7 @@
       "Apap.Games.AzurPromilia": {
         "type": "Project",
         "dependencies": {
-          "Apap.Core": "[0.2.2, )",
+          "Apap.Core": "[0.2.3, )",
           "Microsoft.ML.OnnxRuntime": "[1.32.0, )",
           "OpenCvSharp4": "[4.14.0.20261127, )",
           "OpenCvSharp4.runtime.win.slim": "[4.14.0.20261127, )"
@@ -154,63 +154,63 @@
       "Apap.Plugins.DailyChests": {
         "type": "Project",
         "dependencies": {
-          "Apap.Core": "[0.2.2, )",
-          "Apap.Games.AzurPromilia": "[0.2.2, )"
+          "Apap.Core": "[0.2.3, )",
+          "Apap.Games.AzurPromilia": "[0.2.3, )"
         }
       },
       "Apap.Plugins.EggThief": {
         "type": "Project",
         "dependencies": {
-          "Apap.Core": "[0.2.2, )",
-          "Apap.Games.AzurPromilia": "[0.2.2, )"
+          "Apap.Core": "[0.2.3, )",
+          "Apap.Games.AzurPromilia": "[0.2.3, )"
         }
       },
       "Apap.Plugins.Farm": {
         "type": "Project",
         "dependencies": {
-          "Apap.Core": "[0.2.2, )",
-          "Apap.Games.AzurPromilia": "[0.2.2, )"
+          "Apap.Core": "[0.2.3, )",
+          "Apap.Games.AzurPromilia": "[0.2.3, )"
         }
       },
       "Apap.Plugins.Home": {
         "type": "Project",
         "dependencies": {
-          "Apap.Core": "[0.2.2, )",
-          "Apap.Games.AzurPromilia": "[0.2.2, )"
+          "Apap.Core": "[0.2.3, )",
+          "Apap.Games.AzurPromilia": "[0.2.3, )"
         }
       },
       "Apap.Plugins.JapaneseClient": {
         "type": "Project",
         "dependencies": {
-          "Apap.Core": "[0.2.2, )",
-          "Apap.Games.AzurPromilia": "[0.2.2, )"
+          "Apap.Core": "[0.2.3, )",
+          "Apap.Games.AzurPromilia": "[0.2.3, )"
         }
       },
       "Apap.Plugins.Patrol": {
         "type": "Project",
         "dependencies": {
-          "Apap.Core": "[0.2.2, )",
-          "Apap.Games.AzurPromilia": "[0.2.2, )"
+          "Apap.Core": "[0.2.3, )",
+          "Apap.Games.AzurPromilia": "[0.2.3, )"
         }
       },
       "Apap.Plugins.Rewards": {
         "type": "Project",
         "dependencies": {
-          "Apap.Core": "[0.2.2, )",
-          "Apap.Games.AzurPromilia": "[0.2.2, )"
+          "Apap.Core": "[0.2.3, )",
+          "Apap.Games.AzurPromilia": "[0.2.3, )"
         }
       },
       "Apap.Plugins.ShinyFarm": {
         "type": "Project",
         "dependencies": {
-          "Apap.Core": "[0.2.2, )",
-          "Apap.Games.AzurPromilia": "[0.2.2, )"
+          "Apap.Core": "[0.2.3, )",
+          "Apap.Games.AzurPromilia": "[0.2.3, )"
         }
       },
       "Apap.Windows": {
         "type": "Project",
         "dependencies": {
-          "Apap.Core": "[0.2.2, )",
+          "Apap.Core": "[0.2.3, )",
           "Vortice.Direct3D11": "[3.9.0, )"
         }
       }
