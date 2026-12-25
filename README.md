@@ -115,7 +115,13 @@
 
 本仓库的 `NEXT-main` 是主线，`NEXT-dev` 用于日常开发。提交功能或修复时，请以 `NEXT-dev` 为目标分支。旧版 APAP 的历史代码保留在 [`past/*` 分支](https://github.com/xeKapw/AzurPromilia-AutoPilot/branches/all?query=past%2F)。
 
-感谢提供线路、标定数据、适配资料和实测反馈的玩家。地图点位由[星原档案室／普罗米利亚星图](https://promilia.wiki/map)整理，按 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/) 使用，项目对点位做了分类筛选、去重和坐标转换。
+**致谢**
+
+感谢提供线路、标定数据、适配资料和实测反馈的玩家。
+
+- 感谢 [星原档案室／普罗米利亚星图](https://promilia.wiki/map) 整理地图点位。点位按 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/) 使用，项目对点位做了分类筛选、去重和坐标转换。
+- 感谢 [BWIKI - 蓝色星原：旅谣](https://wiki.biligame.com/ap) 的编辑们整理和分享游戏资料。
+- 感谢群友 **@柚子乌** 和 **@悠米** 为 APAP NEXT 制作图标。
 
 <details>
 <summary>从源码启动、检查与打包</summary>
