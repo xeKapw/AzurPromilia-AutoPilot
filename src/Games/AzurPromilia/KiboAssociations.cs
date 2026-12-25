@@ -71,10 +71,13 @@ public sealed record MappedDiscovery(long Id, DateTimeOffset Time, string Kind, 
     bool Farm = false, bool Encounter = false, bool Unlocated = false, bool EggThief = false,
     string? EggNestId = null, DateTimeOffset? EggTakenAt = null)
 {
+    public string? PreviewKind { get; init; }
+
     public static MappedDiscovery From(Discovery item, DiscoverySnapshot snapshot, KiboAssociation match) =>
         new(item.Id, item.Time, item.Kind, item.Position, item.MapId, item.Source,
             item.Detail, match.Habitat, match.Association, DiscoveryCounts.Read(item), item.Review,
-            KiboResources.FarmSource(item), KiboResources.Encounter(item), snapshot.Unlocated(item));
+            KiboResources.FarmSource(item), KiboResources.Encounter(item), snapshot.Unlocated(item))
+            { PreviewKind = KiboResources.PreviewKind(item) };
 }
 
 public sealed partial class KiboResources

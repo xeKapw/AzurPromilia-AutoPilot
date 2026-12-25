@@ -157,10 +157,11 @@ export function usePointAnchor(map: L.Map, point: Point, found: boolean, close: 
 export function PointCard({ map, card, items, close, locate }: {
   map: L.Map; card: Card; items: Discovery[]; close: () => void; locate: (point: Point) => void
 }) {
-  const { item, expanded } = card
+  const { item: original, expanded } = card
+  const mark = 'position' in original ? items.find(d => d.id === original.id) : undefined
+  const item = mark ?? original
   const found = 'position' in item
-  const mark = found ? items.find(d => d.id === item.id) : undefined
-  const point = found ? displayPoint(mark ?? item) : item
+  const point = found ? displayPoint(item) : item
   const box = usePointAnchor(map, point, found, close)
   if (found && !mark) return null
   const title = found ? t(item.kind) : item.category || t('kibo.' + item.kind)
@@ -174,7 +175,7 @@ export function PointCard({ map, card, items, close, locate }: {
           <span className="tag">{t(mark.eggThief ? 'find.eggThief' : 'find.' + mark.review)}</span>)}
         {expanded && <IconButton icon={X} label={t('common.close')} onClick={close}/>}
       </div>
-      {found ? <DiscoveryPreview item={mark!} expanded={expanded}/> : <SiteDetail site={item} expanded={expanded} locate={locate}/>}
+      {found ? <DiscoveryPreview item={item} expanded={expanded}/> : <SiteDetail site={item} expanded={expanded} locate={locate}/>}
     </section>
   </aside>
 }

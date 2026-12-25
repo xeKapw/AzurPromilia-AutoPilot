@@ -794,7 +794,7 @@
   "kibo.distance": "定距采样",
   "kibo.reviewOnly": "仅在小地图截图复核时检出，未经世界标识确认",
   "discovery.moving": "奇波最近一次近场实测 · 小地图 {mini} 帧 · 世界标识 {world} 帧",
-  "discovery.patrolPreview": "巡航中暂估 · 小地图 {mini} 帧 · 世界标识 {world} 帧",
+  "discovery.patrolPreview": "巡航观测 · 小地图 {mini} 帧 · 世界标识 {world} 帧",
   "discovery.patrolUncertain": "方位不足，保留疑似 · 小地图 {mini} 帧 · 世界标识 {world} 帧",
   "discovery.patrolSite": "方位匹配唯一参考点 · 小地图 {mini} 帧 · 世界标识 {world} 帧",
   "discovery.near": "近场定位 · 小地图 {mini} 帧 · 世界标识 {world} 帧",

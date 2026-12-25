@@ -62,6 +62,18 @@ internal static partial class Program
         Check(hints.Rows.Count == 2 && !hints.IsFirstSighting(2) && DiscoveryCounts.Read(hint.Item) is { World: 0 } &&
             hints.OverlayPins(new("felis"), true, true, DiscoverySnapshot.ScanDay(noon)).Length == 0,
             "replay candidates deduplicate within type without confirmation or alerts");
+        var liveHints = service.Group(new[] { hint, eggHint }.Select(h => h with
+            { Item = h.Item with { Detail = "discovery.patrolPreview|2|1" } }).ToArray());
+        var day = DiscoverySnapshot.ScanDay(noon);
+        var livePage = service.MapPage(liveHints, 1, 10, id => new(id, "v1", []));
+        Check(livePage.Items is [{ Kind: KiboResources.SuspectEgg, PreviewKind: "discovery.egg" },
+            { Kind: KiboResources.SuspectSpecial, PreviewKind: "discovery.special" }] &&
+            !liveHints.IsFirstSighting(2) && !liveHints.IsFirstSighting(3) &&
+            liveHints.OverlayPins(new("felis"), true, true, day).Length == 0, "preview leaves stored kinds and alerts unchanged");
+        Check(liveHints.PatrolPreviews(new("felis"), day, 7).ToArray() is
+            [{ Layer: "discovery.egg", Capturable: false }, { Layer: "discovery.special", Capturable: false }] &&
+            !liveHints.PatrolPreviews(new("felis"), day, 8).Any() && !hints.PatrolPreviews(new("felis"), day, 7).Any(),
+            "preview icons are display only and expire on review or route change");
         Check(Ids(a, hint, eggHint).SequenceEqual([3L, 1]) && Ids(hint, a).SequenceEqual([1L]) &&
             Ids(left, hint with { Proof = hint.Proof! with { Peers = ["l"] } }).Length == 2,
             "confirmed match suppresses a hint in either order, never a co-visible peer");

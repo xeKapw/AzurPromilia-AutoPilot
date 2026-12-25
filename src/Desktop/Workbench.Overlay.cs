@@ -379,6 +379,7 @@ internal sealed partial class Workbench
                     var id = daily ? chest?.Map : active ? _runMaps.GetValueOrDefault(line) : null;
                     if (patrol != wasPatrol || lastLine != line || lastRun != run.RunId || !ReferenceEquals(lastChest, chest))
                     {
+                        revision = -1;
                         lastChest = chest;
                         reader?.ResetPose();
                         lastLine = line;
@@ -464,13 +465,15 @@ internal sealed partial class Workbench
                         capturePins = rows.Select(d => new OverlayPin(d.Position, d.Kind, d, Done: d.Review == "caught")).ToArray();
                         bool eggs = large ? options.LargeEgg ?? options.Egg : options.Egg;
                         bool special = large ? options.LargeSpecial ?? options.Special : options.Special;
-                        var scans = capturePins.Where(p => !p.Done && (p.Egg ? eggs : special));
+                        IEnumerable<OverlayPin> scans = capturePins;
+                        if (active && run.Plugin == "patrol" && run.RunId > 0)
+                            scans = scans.Concat(discoveries.PatrolPreviews(display.Atlas, scanDay, run.RunId));
                         if (!large && options.TargetMode == "custom")
                             capturePins = OverlayPin.CustomPins(capturePins, map, display.Atlas, options.CustomTargets ?? [], done);
                         var layers = (large ? options.LargeLayers : options.MiniLayers) ?? [];
                         var resources = layers.Length == 0 ? [] : map?.Select(display.Atlas, layers, options.ShowAllSpecies ? null : options.SpeciesSlots ?? [], done, options.HideCollected)
                             .Where(p => icons?.ContainsKey(WikiMap.Icon(p.Layer)) == true) ?? [];
-                        pins = [.. scans,
+                        pins = [.. scans.Where(p => !p.Done && (p.Egg ? eggs : special)),
                             .. resources.Select(p => new OverlayPin(p.Position(display.Atlas), p.Layer, null, p, done.Contains(p.Id)))];
                         pinRegion = display.Atlas.Id;
                         pinSource = source;

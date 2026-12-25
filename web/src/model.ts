@@ -358,6 +358,7 @@ export type HabitatMatch = {
 }
 export type ReviewState = '' | 'falsePositive' | 'caught'
 export type Discovery = HabitatMatch & {
+  previewKind?: 'discovery.egg' | 'discovery.special' | null
   farm?: boolean
   encounter?: boolean
   unlocated?: boolean
