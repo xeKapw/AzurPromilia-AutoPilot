@@ -535,6 +535,7 @@
   "discovery.mapReviewed": "全图复核完成（地图、采样帧、截图、交会定位、合并疑似、跳过）",
   "discovery.mapReviewMissing": "本批没有可用的巡航复核缓存",
   "discovery.mapReviewFailed": "全图复核未完成，已保留各路线的复核结果",
+  "storage.patrolCleared": "已清空巡航记录和关联发现",
   "discovery.archive": "本轮小地图复核完成（成功读取 / 已保存）",
   "discovery.reviewOnly": "小地图复核额外命中次数，去重后可在「发现」的「疑似」中查看",
   "discovery.reviewPending": "本轮复核的坐标更新仍在等待写入",

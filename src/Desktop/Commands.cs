@@ -639,6 +639,7 @@ internal sealed partial class Workbench
                 case "previewStorage":
                 case "cleanStorage":
                     if (_engine.Active) throw new DataError("settings.running");
+                    await _engine.WhenStopped().WaitAsync(cancel).ConfigureAwait(false);
                     return await ManageStorage(command, body, cancel).ConfigureAwait(false);
                 case "reviewDiscovery":
                     return _journal.ReviewDiscovery(body.GetProperty("id").GetInt64(), ReadString(body, "mapId"),

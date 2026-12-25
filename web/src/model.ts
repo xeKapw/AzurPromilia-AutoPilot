@@ -403,6 +403,7 @@ export type WorkflowResult = 'ok' | 'memoryOnly' | 'failed' | 'wf.badFile' | 'wf
 type EggImageScope = 'eggImages' | 'eggJaImages'
 type StorageTool = { japanese: boolean; pack: string; tool: string }
 type StorageQuery =
+  | { scope: 'allPatrol'; days: 0 }
   | { scope: 'history' | 'images' | 'legacy' | 'logs' | 'exports' | 'shots' | 'cache' | EggImageScope; days: number }
   | (StorageTool & { scope: 'toolCache'; days: number })
 
