@@ -107,11 +107,14 @@ public static class UpdateInstaller
         $log = $env:APAP_LOG
         $src = Join-Path $env:APAP_STAGE 'APAP-NEXT'
         $backup = Join-Path $env:APAP_STAGE 'backup'
+        $modified = $env:APAP_STAGE + '-modified'
         $dst = $env:APAP_DEST
         $undo = [Collections.Stack]::new()
         $restart = $false
         $child = $null
         $keep = $false
+        $phase = 'prepare'
+        $name = ''
 
         function Read-Manifest($root) {
             $files = @{ 'SHA256SUMS.txt' = $null }
@@ -159,8 +162,11 @@ public static class UpdateInstaller
             $start.UseShellExecute = $false
             $restart = $true
             Set-Content -LiteralPath $log -Encoding UTF8 -Value (Get-Date -Format s)
+            $phase = 'installed manifest'
             $previous = Read-Manifest $dst
+            $phase = 'incoming manifest'
             $next = Read-Manifest $src
+            $phase = 'preflight'
             [void][IO.Directory]::CreateDirectory($backup)
             foreach ($name in 'APAP-NEXT.exe','APAP-NEXT.dll','release-tag.txt') {
                 if (!$next.ContainsKey($name)) { throw 'Incomplete release' }
@@ -168,22 +174,35 @@ public static class UpdateInstaller
             foreach ($name in $next.Keys) {
                 $path = Checked-Path $dst $name
                 if ([IO.Directory]::Exists($path)) { throw 'Directory conflict' }
+                if (!$previous.ContainsKey($name) -and [IO.File]::Exists($path)) { throw 'Untracked file conflict' }
                 while (($path = [IO.Path]::GetDirectoryName($path)) -ne $dst -and $path) {
                     if ([IO.Directory]::Exists($path)) { break }
                     if ([IO.File]::Exists($path)) { throw 'File conflict' }
                 }
             }
-            # Only move intact package files. A modified or untracked collision blocks deployment.
+            # Keep edited files outside the disposable staging tree, on the same undo stack.
+            $phase = 'backup'
             foreach ($name in $previous.Keys) {
                 $path = Checked-Path $dst $name
                 if (![IO.File]::Exists($path)) { continue }
-                if ($previous[$name] -and (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $previous[$name]) { continue }
-                Move-File $dst $backup $name
+                $target = $backup
+                if ($previous[$name] -and (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $previous[$name]) {
+                    if (!$next.ContainsKey($name)) { continue }
+                    [void][IO.Directory]::CreateDirectory($modified)
+                    $target = $modified
+                }
+                Move-File $dst $target $name
+                if ($target -eq $modified) {
+                    Add-Content -LiteralPath $log -Encoding UTF8 -Value "Modified file backup: $modified\$name"
+                }
             }
+            $phase = 'deploy'
             foreach ($name in $next.Keys) {
                 Move-File $src $dst $name
             }
 
+            $phase = 'startup'
+            $name = 'APAP-NEXT.exe'
             $token = [Guid]::NewGuid().ToString('N')
             $ready = [Threading.EventWaitHandle]::new($false, 'ManualReset', ('Local\APAP-' + $token))
             $start.EnvironmentVariables['APAP_UPDATE_READY'] = $token
@@ -195,7 +214,8 @@ public static class UpdateInstaller
             if ($child.HasExited) { throw 'Early exit' }
             Add-Content -LiteralPath $log -Encoding UTF8 -Value 'Startup confirmed' -ErrorAction SilentlyContinue
         } catch {
-            $reason = $_.Exception.Message
+            $reason = "[$phase] $name : " + $_.Exception.Message
+            $changed = $undo.Count -gt 0
             try {
                 # Only the process handle returned by Start belongs to this transaction.
                 if ($child -and !$child.HasExited) {
@@ -205,14 +225,16 @@ public static class UpdateInstaller
                 while ($undo.Count) {
                     $pair = $undo.Pop()
                     try { [IO.File]::Move((Checked-Path $pair[0] $pair[2]), (Checked-Path $pair[1] $pair[2])) }
-                    catch { $keep = $true; $reason += '; ' + $_.Exception.Message }
+                    catch { $keep = $true; $reason += "; [rollback] $($pair[2]) : " + $_.Exception.Message }
                 }
                 if ($restart -and !$keep) {
                     $start.EnvironmentVariables.Remove('APAP_UPDATE_READY')
                     [void][Diagnostics.Process]::Start($start)
                 }
-            } catch { $keep = $true; $reason += '; ' + $_.Exception.Message }
-            if ($keep) { $reason += '; ' + $env:APAP_STAGE }
+            } catch { $keep = $true; $reason += '; [rollback/restart] ' + $_.Exception.Message }
+            if ($keep) { $reason += '; retained: ' + $env:APAP_STAGE }
+            elseif ($changed) { $reason += '; rollback complete' }
+            else { $reason += '; no files moved' }
             Add-Content -LiteralPath $log -Encoding UTF8 -Value $reason -ErrorAction SilentlyContinue
             Add-Type -AssemblyName PresentationFramework
             [System.Windows.MessageBox]::Show(($env:APAP_FAILURE + [Environment]::NewLine + $log), 'APAP NEXT')
