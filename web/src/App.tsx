@@ -9,7 +9,7 @@ import { mapName, t } from './text'
 import { emergencyStop, useWorkspace, useWorkspaceState, Workspace, type Page } from './workspace'
 import { IconButton, Loading, Notices, notify, report, useAction, ViewBoundary, type Icon } from './ui'
 import Dashboard from './Dashboard'
-import { appearanceKey, currentIcon, iconUrl, readAppearance, readColorMode, resolveTheme } from './appearance'
+import { appearanceKey, currentIcon, iconUrl, readAppearance, readColorMode, resolveTheme, skinFor } from './appearance'
 import { QuickAppearance, type AppearanceProps } from './AppearancePanel'
 import { OcrDialog } from './Readiness'
 import { SessionSwitch, SessionWindow } from './Session'
@@ -243,7 +243,7 @@ function Shell() {
       dataset.theme = resolveTheme(mode, media.matches)
       syncDialogTheme(icon)
     }
-    dataset.palette = appearance.palette
+    dataset.palette = skinFor(appearance.palette)
     const favicon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
     if (favicon) favicon.href = './brand/' + icon + '.ico'
     applyTheme()

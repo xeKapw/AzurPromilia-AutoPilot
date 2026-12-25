@@ -54,7 +54,7 @@
 .appearance-trigger:has(+ .appearance-popup:popover-open) { color: var(--green-text); background: var(--active); }
 .appearance-popup {
   position: fixed; inset: 62px 16px auto auto; margin: 0; padding: 13px 15px 15px;
-  width: min(320px, calc(100vw - 24px)); max-height: calc(100vh - 100px); overflow: auto;
+  width: min(388px, calc(100vw - 24px)); max-height: calc(100vh - 100px); overflow: auto;
   border-radius: 18px; border: 1px solid var(--stroke); background: var(--panel); color: var(--ink);
   box-shadow: var(--elevated);
 }
@@ -62,7 +62,7 @@
   .appearance-popup {
     position-anchor: --appearance-button;
     top: calc(anchor(bottom) + 9px);
-    right: clamp(12px, anchor(right), max(12px, 100vw - 332px));
+    right: clamp(12px, anchor(right), max(12px, 100vw - 400px));
   }
 }
 .appearance-popup header { display: flex; align-items: center; justify-content: space-between; }
@@ -72,7 +72,7 @@
   color: var(--green-text); border-radius: 8px; font-size: 12px;
 }
 .appearance-link:hover { background: var(--wash); }
-.quick-palettes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 10px 0 14px; }
+.quick-palettes { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin: 10px 0 14px; }
 .quick-palettes button {
   display: grid; position: relative; justify-items: center; gap: 6px; padding: 9px 0 7px;
   color: var(--sub); font-size: 12px; border-radius: 12px; border: 1px solid transparent;
@@ -85,7 +85,7 @@
 .appearance .segments { background: var(--muted); }
 .appearance .switch-field { gap: 9px; }
 .skin-options, .icon-options {
-  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-top: 18px;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(162px, 1fr)); gap: 14px; margin-top: 18px;
 }
 .skin-option, .icon-options button {
   position: relative; border-radius: 14px; border: 1px solid var(--stroke);

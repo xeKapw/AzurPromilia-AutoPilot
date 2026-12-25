@@ -593,6 +593,7 @@
   "settings.appearance": "外观",
   "palette.title": "界面主题",
   "palette.star": "星翼",
+  "palette.star-q": "星翼-Q版",
   "palette.sakura": "樱羽",
   "appearance.autoSave": "更改立即生效，自动保存在本机。",
   "appearance.mode": "明暗模式",

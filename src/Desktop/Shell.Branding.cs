@@ -42,7 +42,7 @@ internal sealed partial class Shell
 
     private void ApplyBranding(string? name, bool initial = false)
     {
-        if (name is not ("star" or "sakura" or "classic" or "chick")) return;
+        if (name is not ("star" or "sakura" or "classic" or "chick" or "star-q")) return;
         var file = Path.Combine(AppContext.BaseDirectory, "web", "brand", name + ".ico");
         if (_currentIcon != file)
         {
