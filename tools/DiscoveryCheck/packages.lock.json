@@ -133,7 +133,7 @@
       "Apap.Games.AzurPromilia": {
         "type": "Project",
         "dependencies": {
-          "Apap.Core": "[0.2.2, )",
+          "Apap.Core": "[0.2.3, )",
           "Microsoft.ML.OnnxRuntime": "[1.32.0, )",
           "OpenCvSharp4": "[4.14.0.20261127, )",
           "OpenCvSharp4.runtime.win.slim": "[4.14.0.20261127, )"
@@ -142,7 +142,7 @@
       "Apap.Windows": {
         "type": "Project",
         "dependencies": {
-          "Apap.Core": "[0.2.2, )",
+          "Apap.Core": "[0.2.3, )",
           "Vortice.Direct3D11": "[3.9.0, )"
         }
       }
