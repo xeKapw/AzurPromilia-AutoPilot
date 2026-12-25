@@ -116,7 +116,7 @@ public sealed partial class RunJournal : IAsyncDisposable
             if ((long)check.ExecuteScalar()! == 0)
                 Execute(db, $"ALTER TABLE runs ADD COLUMN {column} TEXT NOT NULL DEFAULT ''");
         }
-        foreach (var column in new[] { "pulse", "seq" })
+        foreach (var column in new[] { "pulse", "seq", "sample_day", "scan_m" })
         {
             using var check = Query(db, "SELECT count(*) FROM pragma_table_info('samples') WHERE name=$0", column);
             if ((long)check.ExecuteScalar()! == 0)
@@ -269,8 +269,32 @@ public sealed partial class RunJournal : IAsyncDisposable
         return samples.ToLookup(sample => sample.Key, sample => sample.Duration);
     }
 
-    public void Sample(long run, TrackPoint point, long sequence) => Enqueue(db =>
-        Execute(db, "INSERT INTO samples(run,x,y,pulse,seq) VALUES($0,$1,$2,$3,$4)", run, point.X, point.Y, point.Pulse ? 1 : 0, sequence), sample: true);
+    public void Sample(long run, TrackPoint point, long sequence, int scanMeters = 0)
+    {
+        int day = GameDay.Today.DayNumber;
+        Enqueue(db => Execute(db, "INSERT INTO samples(run,x,y,pulse,seq,sample_day,scan_m) VALUES($0,$1,$2,$3,$4,$5,$6)",
+            run, point.X, point.Y, point.Pulse ? 1 : 0, sequence, day, scanMeters), sample: true);
+    }
+
+    // Older samples have no day stamp. Only attribute those to the day their run started.
+    public IEnumerable<(long Id, long Run, string Plugin, TrackPoint Point, int ScanMeters)> DailySamples(
+        string map, string profile, DateOnly day, long after)
+    {
+        var start = GameDay.Start(day);
+        using var db = Open();
+        using var cmd = Query(db, """
+            SELECT s.id,s.run,r.plugin,s.x,s.y,s.pulse,s.scan_m FROM runs r
+            CROSS JOIN samples s ON s.run=r.id
+            WHERE r.map_id=$0 AND r.profile=$1 AND r.started<$2
+              AND (r.started+r.duration >= $3 OR r.status='task.running')
+              AND s.id>$4 AND (s.sample_day=$5 OR (s.sample_day=0 AND r.started >= $3))
+            ORDER BY s.id
+            """, map, profile, start.AddDays(1).ToUnixTimeMilliseconds(), start.ToUnixTimeMilliseconds(), after, day.DayNumber);
+        using var rows = cmd.ExecuteReader();
+        while (rows.Read())
+            yield return (rows.GetInt64(0), rows.GetInt64(1), rows.GetString(2),
+                new(rows.GetDouble(3), rows.GetDouble(4), rows.GetBoolean(5)), rows.GetInt32(6));
+    }
 
     // The route badges and resume switch share the latest finished attempt in the same game day.
     public Dictionary<string, bool> RouteResults(string plugin)

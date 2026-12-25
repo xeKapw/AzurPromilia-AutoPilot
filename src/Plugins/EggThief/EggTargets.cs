@@ -116,19 +116,27 @@ public static class EggTargets
         return nearest[0].Site;
     }
 
-    public static Nest[] Today(KiboMap map, AtlasInfo atlas, DiscoverySnapshot discoveries, DateTime day)
+    public static (Nest[] Pending, HashSet<string> Marked) Today(KiboMap map, AtlasInfo atlas, DiscoverySnapshot discoveries, DateTime day)
     {
         var sites = Sites(map);
         Dictionary<string, Nest> result = [];
+        HashSet<string> marked = [];
         foreach (var row in discoveries.Rows)
         {
             if (row.MapId != map.MapId || row.Kind is not ("discovery.egg" or "discovery.suspectEgg") ||
-                !string.IsNullOrEmpty(row.Review) || DiscoverySnapshot.ScanDay(row.Time) != day ||
+                row.Review is not (null or "" or "caught") || DiscoverySnapshot.ScanDay(row.Time) != day ||
                 discoveries.Unlocated(row)) continue;
             if (Match(sites, atlas, row.Position) is not { } site) continue;
+            if (row.Review == "caught")
+            {
+                marked.Add(site.Id);
+                continue;
+            }
             if (!result.TryGetValue(site.Id, out var prior) || prior.Suspect)
                 result[site.Id] = site with { Suspect = row.Kind == "discovery.suspectEgg" };
         }
-        return [.. result.Values];
+        // Several sightings may point to the same daily egg. Keep manual marks separate from receipts.
+        foreach (var id in marked) result.Remove(id);
+        return ([.. result.Values], marked);
     }
 }

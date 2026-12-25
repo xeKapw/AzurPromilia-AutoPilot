@@ -7,6 +7,7 @@ import { displayPoint } from '../kibo'
 import { pointLabel, t, time } from '../text'
 import { pin, symbol, useGroup } from './Drawing'
 import { bindPoint, type PointEvents } from './pointEvents'
+import { caughtShape } from './discoveryFilters'
 
 // 标记、图层开关和详情都读取用户本地的图标。无素材时保留形状和可访问名称。
 export function discoverySymbol(kind: Category, batch = false) {
@@ -42,21 +43,22 @@ export function DiscoveryPins({ map, items, selected, events, passive }: {
   useEffect(() => {
     for (const item of items) {
       const kind = markerType(item)
-      const taken = item.review === 'caught' && (kind === 'egg' || item.kind === 'discovery.suspectEgg')
-      const node = taken ? symbol('taken-egg') : discoverySymbol(kind, fromFarmShiny(item))
+      const shape = caughtShape(item)
+      const node = shape ? symbol(shape) : discoverySymbol(kind, fromFarmShiny(item))
       const estimated = estimatedDiscovery(item)
-      if (estimated) node.classList.add('estimated')
-      if (!taken && item.review) node.classList.add(item.review)
-      const order = kind === 'special' ? 920 : 900
+      if (!shape && estimated) node.classList.add('estimated')
+      if (item.review === 'falsePositive') node.classList.add(item.review)
+      const order = shape ? 700 : kind === 'special' ? 920 : 900
       const point = displayPoint(item)
       const destination = estimated ? ' · ' + t('find.estimate') : point !== item.position ? ' · ' + t('kibo.destination') : ''
-      const title = t(item.kind) + destination + ' · ' + pointLabel(point, relief) + ' · ' + time(item.time, true)
+      const title = t(item.kind) + (shape ? ' · ' + t('find.caught') : '') + destination +
+        ' · ' + pointLabel(point, relief) + ' · ' + time(item.time, true)
       const marker = pin(group, point, node, '', {
-        zIndexOffset: order,
-        interactive: !passive, keyboard: !passive, bubblingMouseEvents: false, riseOnHover: !passive,
-      }, taken ? 26 : kind === 'special' ? 32 : kind === 'egg' ? 26 : 20)
+        zIndexOffset: order, autoPanOnFocus: false,
+        interactive: !passive, keyboard: !passive, bubblingMouseEvents: false, riseOnHover: !passive && !shape,
+      }, shape ? 26 : kind === 'special' ? 32 : kind === 'egg' ? 26 : 20)
       toggle.current.set(item.id, focus => {
-        marker.setZIndexOffset(focus ? 2400 : order)
+        marker.setZIndexOffset(focus && !shape ? 2400 : order)
         node.classList.toggle('focused', focus)
       })
       if (!passive) bindPoint(marker, item, title, latest)

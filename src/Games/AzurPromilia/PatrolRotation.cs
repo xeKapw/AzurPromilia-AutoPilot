@@ -195,12 +195,12 @@ public sealed class PatrolRotation(bool enabled, double interval, string partyKe
         return NextFlight(now, scene.FrameId, active);
     }
 
-    public void Refresh(RunContext run, long frameId)
+    public void Refresh(RunContext run, long frameId, int scanMeters)
     {
         if (Next(run.NowMs, frameId) is { } tap)
         {
             run.Send(tap with { ForegroundOnly = true });
-            run.MarkPulse();
+            run.MarkPulse(scanMeters);
         }
     }
 

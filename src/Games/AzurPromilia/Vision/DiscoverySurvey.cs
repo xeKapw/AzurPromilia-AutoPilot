@@ -544,11 +544,11 @@ public sealed class PatrolScanner(AtlasInfo atlas, double miniMetersPerPixel, st
         }
     }
 
-    public bool Scan(Frame frame, Scene scene, WorldPoint position, RunContext run)
+    public bool Scan(Frame frame, Scene scene, WorldPoint position, RunContext run, double? confidence = null)
     {
         if (Disabled || _awaitingRefresh || scene.Page != "ap.world" || scene.Overlay != null || scene.InCombat ||
             scene.MiniMap is not { } region || frame.Sequence != scene.FrameId ||
-            run.Live.Confidence < .43 || !atlas.Contains(position))
+            (confidence ?? run.Live.Confidence) < .43 || !atlas.Contains(position))
         {
             _survey.CancelReview();
             return false;

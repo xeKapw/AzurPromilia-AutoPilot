@@ -25,6 +25,7 @@ export type KiboDetail = HabitatMatch & {
 declare module './model' {
   interface Commands {
     kiboCatalog: [{ mapId: string }, KiboCatalog]
+    visitedSites: [{ mapId: string }, string[]]
     kiboDetail: [{ mapId: string; id: number }, KiboDetail]
   }
 }

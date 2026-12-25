@@ -5,6 +5,33 @@ namespace Apap.Desktop;
 internal sealed partial class Workbench
 {
     private readonly KiboResources _kiboResources = new();
+    private readonly Dictionary<string, (KiboMap Map, DateOnly Day, string Profile, long Retention,
+        long Cursor, SiteCoverage Coverage)> _visits = [];
+
+    private string[] VisitedSites(string mapId, CancellationToken cancel)
+    {
+        var catalog = KiboCatalog(mapId);
+        if (catalog.Sites.Length == 0) return [];
+        var atlas = _library.AssetsFor(mapId).Atlas;
+        var profile = ProgressProfile;
+        var day = GameDay.Today;
+        var retention = _journal.RetentionRevision;
+        lock (_visits)
+        {
+            if (!_visits.TryGetValue(mapId, out var entry) || entry.Day != day || entry.Profile != profile ||
+                entry.Retention != retention || entry.Map != catalog)
+                entry = (catalog, day, profile, retention, 0, new SiteCoverage(catalog, atlas));
+            foreach (var sample in _journal.DailySamples(mapId, profile, day, entry.Cursor))
+            {
+                if (cancel.IsCancellationRequested) break;
+                entry.Coverage.Add(sample.Run, sample.Plugin, sample.Point, sample.ScanMeters);
+                entry.Cursor = sample.Id;
+            }
+            _visits[mapId] = entry;
+            cancel.ThrowIfCancellationRequested();
+            return [.. entry.Coverage.Visited];
+        }
+    }
 
     private string BundledGameContent => Path.Combine(_content, "games", GameLibrary.GameId);
 

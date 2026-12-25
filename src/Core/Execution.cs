@@ -181,37 +181,37 @@ public sealed class RunContext
     public void Measure(SpatialFix spatial, double score, HeightObservation? height = null) =>
         PublishMeasurement(spatial.Position, score, height == null ? null : Live with { Height = height }, spatial);
 
-    public void Measure(WorldPoint position, double score, ProgressView? observation = null) =>
-        PublishMeasurement(position, score, observation, null);
+    public void Measure(WorldPoint position, double score, ProgressView? observation = null, int scanMeters = 0) =>
+        PublishMeasurement(position, score, observation, null, scanMeters);
 
-    private void PublishMeasurement(WorldPoint position, double score, ProgressView? observation, SpatialFix? spatial)
+    private void PublishMeasurement(WorldPoint position, double score, ProgressView? observation, SpatialFix? spatial, int scanMeters = 0)
     {
         Update((observation ?? Live) with { Pose = position, PoseMs = CapturedMs, PoseCapture = CaptureId,
             Confidence = score, Spatial = spatial });
         _lastFixFrame = FrameSequence;
-        AddSample(position, false);
+        AddSample(position, false, scanMeters);
     }
 
     // A pulse marks a requested refresh at a measured position, never an input acknowledgement.
-    public void MarkPulse()
+    public void MarkPulse(int scanMeters = 0)
     {
-        if (_lastFixFrame == FrameSequence && Live.Pose is { } position) AddSample(position, true);
+        if (_lastFixFrame == FrameSequence && Live.Pose is { } position) AddSample(position, true, scanMeters);
     }
 
-    private void AddSample(WorldPoint position, bool pulse)
+    private void AddSample(WorldPoint position, bool pulse, int scanMeters)
     {
         var point = new TrackPoint(position.X, position.Y, pulse);
         lock (_gate)
         {
-            if (!pulse && _track.Count > 0 && _last is { } p && p.DistanceTo(position) < .75) return;
+            if (!pulse && scanMeters == 0 && _track.Count > 0 && _last is { } p && p.DistanceTo(position) < .75) return;
             if (_track.Count == 256) _track.Dequeue();
             _measuredCount++;
             _track.Enqueue(point);
             _last = position;
         }
-        if (pulse || _saved == null || _saved.Value.DistanceTo(position) >= 4)
+        if (pulse || scanMeters > 0 || _saved == null || _saved.Value.DistanceTo(position) >= 4)
         {
-            Journal.Sample(Id, point, _measuredCount);
+            Journal.Sample(Id, point, _measuredCount, scanMeters);
             _saved = position;
         }
     }

@@ -63,14 +63,6 @@
 .review-actions .falsePositive:hover, .review-actions .falsePositive[aria-pressed=true] { color: var(--red); background: var(--red-wash); }
 .review-actions button[aria-pressed=true] { box-shadow: inset 0 0 0 1px currentColor; font-weight: 600; }
 .map-symbol .discovery-pin.falsePositive { filter: grayscale(1); opacity: .65; }
-.map-symbol .discovery-pin.caught::after {
-  content: ''; position: absolute; bottom: -4px; right: -5px; width: 13px; height: 13px;
-  border-radius: 50%; background: #158461; border: 1.5px solid white;
-}
-.map-symbol .discovery-pin.caught::before {
-  content: ''; position: absolute; bottom: 1px; right: -1px; width: 6px; height: 3px;
-  border-left: 1.5px solid white; border-bottom: 1.5px solid white; z-index: 1; transform: rotate(-45deg);
-}
 @media (prefers-reduced-motion: no-preference) {
   .point-card { animation: point-appear .12s ease-out; }
   @keyframes point-appear { from { opacity: .25; } to { opacity: 1; } }

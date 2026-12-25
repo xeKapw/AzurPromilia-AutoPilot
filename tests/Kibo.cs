@@ -180,8 +180,46 @@ internal static partial class Program
             "do not join peers, overlapping tracks, long gaps, stationary views or separate runs");
     }
 
+    private static void CoverageChecks()
+    {
+        foreach (var atlas in new[] { new AtlasInfo(), new AtlasInfo("felis", MetersPerPixel: .305) })
+        {
+            double u = atlas.UnitsPerMeter;
+            var map = new KiboMap(atlas.Id, "", [
+                Site("band", 112, 100 + 78 * u - .01), Site("egg", 124, 100 + 85 * u - .01, "egg"),
+                Site("edge", 124, 100 + 85 * u + .01), Site("boss", 124, 100, "boss"),
+                Site("no-bridge", 300, 100), Site("no-wide-band", 100, 100 + 84 * u)
+            ]);
+            var sweep = new SiteCoverage(map, atlas);
+            sweep.Add(1, "patrol", new(100, 100), 0);
+            sweep.Add(1, "patrol", new(124, 100), 0);
+            Check(sweep.Visited.SetEquals(["band"]), "coverage.measuredCorridor");
+            sweep.Add(1, "patrol", new(124, 100, true), 0);
+            sweep.Add(1, "patrol", new(500, 100), 0);
+            Check(sweep.Visited.SetEquals(["band", "egg"]), "coverage.switchCircleAndTeleport");
+            foreach (string plugin in new[] { "farm_shiny", "farm" })
+            {
+                var farm = new SiteCoverage(map, atlas);
+                farm.Add(2, plugin, new(124, 100, true), 0);
+                Check(farm.Visited.Contains("egg") && !farm.Visited.Contains("edge"), "coverage.farmSwitch");
+            }
+            var manual = new SiteCoverage(map, atlas);
+            manual.Add(3, "explore", new(124, 100, true), 0);
+            manual.Add(4, "egg", new(124, 100), 0);
+            manual.Add(5, "explore", new(124, 100), 60);
+            Check(manual.Visited.Count == 0, "coverage.locationAloneIsNotAScan");
+            manual.Add(5, "explore", new(124, 100), 90);
+            Check(manual.Visited.Contains("edge") && !manual.Visited.Contains("boss"), "coverage.exploreRange");
+            var split = new SiteCoverage(map, atlas);
+            split.Add(6, "patrol", new(100, 100), 0);
+            split.Add(7, "patrol", new(124, 100), 0);
+            Check(!split.Visited.Contains("band"), "coverage.neverJoinRuns");
+        }
+    }
+
     private static void KiboAssociations(KiboResources service)
     {
+        CoverageChecks();
         const string mapId = "felis";
         DateTimeOffset time = new(2026, 12, 15, 12, 0, 0, TimeSpan.Zero);
         DiscoveryMeasurement Observed(long id, double x, int quality = 206, DiscoveryProof? proof = null) =>

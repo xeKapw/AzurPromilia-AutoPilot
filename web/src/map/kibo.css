@@ -55,6 +55,12 @@
 .map-symbol .site-symbol img { width: 24px; height: 24px; max-width: none; border-radius: 50%; object-fit: contain; }
 .map-symbol:hover .site-symbol, .map-symbol .site-symbol.picked-site { transform: scale(1.23); }
 .map-symbol .site-symbol.picked-site { box-shadow: 0 0 0 2px white, 0 0 0 4px #157d5b, 0 2px 8px #173c3b80; }
+.visited-key { display: flex; align-items: center; gap: 6px; padding: 4px 9px; font-size: 11px; color: var(--sub); }
+.site-symbol.special.visited { background: #38cf58; border-color: #124b26; }
+.site-symbol.egg.visited { background: #b4ed48; border-color: #395c0a; }
+.visited-key .site-symbol { width: 9px; height: 9px; border: 1px solid #24542a; border-radius: 50%; }
+.visited-key .egg { height: 11px; border-radius: 55% 55% 48% 48% / 63% 63% 40% 40%; }
+.site-symbol.visited.with-portrait { border: 2px solid #38cf58; }
 .kibo-species { display: grid; gap: 6px; }
 .kibo-species h3, .kibo-source h3, .related-sites h3, .kibo-evidence h3 { font-size: 12px; font-weight: 620; }
 .kibo-profile { display: flex; align-items: center; gap: 10px; background: var(--muted); border-radius: 10px; padding: 8px 10px; }

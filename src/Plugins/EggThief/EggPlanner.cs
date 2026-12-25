@@ -4,7 +4,8 @@ using Apap.Games.AzurPromilia;
 
 namespace Apap.Plugins.EggThief;
 
-public sealed record EggLeg(Route Route, double OriginZ, double Seconds, bool Narrow, bool SideEntry);
+public sealed record EggLeg(Route Route, double OriginZ, double Seconds, bool Narrow, bool SideEntry,
+    WorldPoint? WalkFrom = null, bool LevelFinish = false);
 public sealed record EggStop(Nest Nest, EggLeg Direct, EggLeg? Connection, EggLeg? Alternate = null)
 {
     public EggLeg Preferred => Connection ?? Direct;
@@ -13,7 +14,7 @@ public sealed record EggStop(Nest Nest, EggLeg Direct, EggLeg? Connection, EggLe
 public static class EggPlanner
 {
     private sealed record Approach(double[][] Via, double? Roof, Dictionary<string, double> Legs, bool Level = false,
-        double[]? LandingOffsetPx = null);
+        double[]? LandingOffsetPx = null, bool WalkIn = false, double? HoverMeters = null, bool LevelFinish = false);
     private static readonly Dictionary<string, Approach> Baked = Read();
 
     private static Dictionary<string, Approach> Read()
@@ -154,14 +155,26 @@ public static class EggPlanner
         // entered at its surveyed level and has no exterior drop.
         if (side && data?.Level != true) Add(exterior, height);
         foreach (var p in via) Add(At(p), p[2]);
-        double hover = nest.Z + (narrow ? 4 : 5);
-        if (data?.Roof is double roof) hover = Math.Min(hover, roof - 3);
-        // Stop horizontally before any long descent. The activity checks a precise stationary
-        // fix here, then hands the second point at the same XY back to the vertical controller.
-        Add(release, z);
-        Add(release, hover);
+        bool levelFinish = side && data?.LevelFinish == true;
+        if (levelFinish)
+        {
+            // Complete the entire drop at the outer lip. Even a zero-second XYZ target
+            // can trigger a residual correction under the cap, so omit it on the last leg.
+            seconds += atlas.DistanceMeters(points[^1].Position, release) / 12 + .6;
+            points.Add(new(release.X, release.Y, WaypointKind.Stop, Radius: 1.8, Travel: Travel.Air));
+        }
+        else
+        {
+            double hover = nest.Z + (data?.HoverMeters ?? (narrow ? 4 : 5));
+            if (data?.Roof is double roof) hover = Math.Min(hover, roof - 3);
+            // The duplicate XY requests a precise stationary fix before the vertical hold.
+            Add(release, z);
+            Add(release, hover);
+        }
         var route = new Route(nest.Id, nest.Name, atlas.Id, atlas.Version, 1, [.. points],
             Flight: true, SpatialVersion: 1) { FlightReference = FlightSpeed.ReferencePanel };
-        return new(route.Checked(atlas), originZ, seconds, narrow, side);
+        return new(route.Checked(atlas), originZ, seconds, narrow, side,
+            data?.WalkIn == true ? FineApproach.LandingPoint(atlas, nest.At, data.LandingOffsetPx) : null,
+            levelFinish);
     }
 }

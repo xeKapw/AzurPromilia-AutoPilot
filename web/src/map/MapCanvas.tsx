@@ -261,14 +261,14 @@ export function MapCanvas({ activeLine, station, records, atlas, visible, review
       <div ref={box} className="map-surface" aria-label={t('map.title')} />
       {map && atlas && active && <>
         {shiny ? <FarmShinyDrawing map={map} atlas={atlas} layers={layers} records={records} hovered={hovered} activeLine={activeLine}/> :
-          ed?.picker ? <SpawnSites map={map} picker={ed.picker}/> :
+          ed?.picker ? <SpawnSites map={map} picker={ed.picker} visited={catalog.visited}/> :
           <Drawing map={map} atlas={atlas} route={route} plan={preview.drawingPlan} ed={ed} layers={layers} />}
         {!ed?.picker && !marking && <KiboSites passive={drawing} map={map} data={catalog} events={events} selected={site?.id}/>}
         {!shiny && !ed?.picker && <PatrolDrawing hovered={hovered} map={map} atlas={atlas} layers={layers} route={route} farmEdit={ed?.group === 'shiny'}/>}
         {!ed?.picker && !marking && <DiscoveryPins map={map} items={marks} events={events} passive={drawing} selected={discovery?.id}/>}
         {!drawing && !marking && card && !menu && (!site || catalog.visible.includes(site)) &&
           (!discovery || marks.some(m => m.id === discovery.id)) &&
-          <PointCard key={card.item.id} map={map} card={card} items={marks} close={close} locate={locate}/>}
+          <PointCard key={card.item.id} map={map} card={card} items={marks} visited={catalog.visited} close={close} locate={locate}/>}
         {(!ed || layers.measured) && liveVisible && <RouteTrack map={map} layers={layers} mapId={atlas.id} plugin={shiny || ed?.group === 'shiny' ? 'farm_shiny' : page === 'farm' ? 'farm' : 'patrol'}/>}
         {taskActive && liveVisible && <LiveDrawing map={map} layers={layers} follow={follow} adaptive={autoFocus} />}
       </>}
