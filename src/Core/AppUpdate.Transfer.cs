@@ -7,7 +7,8 @@ namespace Apap.Core;
 public sealed partial class AppUpdate
 {
     private const string Official = "github.com";
-    private static readonly string[] Sources = [Official, "v4.gh-proxy.org", "gh-proxy.org",
+    private const string Cnb = "cnb.cool";
+    private static readonly string[] Sources = [Cnb, Official, "v4.gh-proxy.org", "gh-proxy.org",
         "cdn.gh-proxy.org", "xsadwsd.kdns.fr", "gh-proxy.com"];
     private string? _source;
     private long? _latency;
@@ -29,8 +30,12 @@ public sealed partial class AppUpdate
     private static string CheckedSource(string source) => source == "auto" || Sources.Contains(source)
         ? source : MirrorPrefix(source) ?? throw new DataError("update.badMirror");
 
-    private static string Address(string source, AppRelease release) => source == Official ? release.Url :
-        (Sources.Contains(source) ? $"https://{source}/" : source) + release.Url;
+    private static string Address(string source, AppRelease release) => source switch
+    {
+        Cnb => $"https://{Cnb}/APAPteam/AzurPromilia-AutoPilot/-/releases/download/{release.Tag}/{release.FileName}",
+        Official => release.Url,
+        _ => (Sources.Contains(source) ? $"https://{source}/" : source) + release.Url
+    };
 
     public static bool ValidRange(ContentRangeHeaderValue? range, long start, long end, long size) =>
         range is { Unit: "bytes" } && range.From == start && range.To == end && range.Length == size;
@@ -80,7 +85,7 @@ public sealed partial class AppUpdate
         lock (_gate)
         {
             proxy = _proxy;
-            release = _release ?? new("0.1.0", "", "", 168588294, "", "alpha-v0.1.0");
+            release = _release ?? new("0.2.3", "", "", 215484302, "", "beta-v0.2.3");
         }
         using var client = proxy.Open();
         var (results, failure) = await ProbeSourcesAsync(client, release, CheckedSource(source), token);

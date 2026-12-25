@@ -124,6 +124,13 @@ internal static partial class Program
         pose.Reset();
         Check(pose.Read(2150, 0, null).Point == null, "overlay clears on transition");
         var node = new WikiPoint("test", "felis", "kibo", "ABC", 3541.572, 6129.9524);
+        var nest = node with { Id = "felis/world_reborn_pos.json:150201", Layer = "refresh_egg" };
+        Check(nest.PickupId() == "promilia:101:egg:150201" &&
+            (node with { Id = "felis/worldmap_101.json:300031", Layer = "fixed_egg" }).PickupId() == "fixed:300031" &&
+            (node with { Map = "sprout-valley", Id = "sprout-valley/world_reborn_pos.json:100701", Layer = "daily_chest" }).PickupId() == "chest-100-100701",
+            "wiki pickups use scene and source ids");
+        Check((nest with { Map = "sprout-valley" }).PickupId() == null && (nest with { Layer = "fixed_egg" }).PickupId() == null &&
+            (nest with { Layer = "chest" }).PickupId() == null, "reject mismatched pickup map, table and permanent chest");
         var pos = node.Position(atlas);
         Check(Math.Abs(pos.X / atlas.MetersPerPixel - 3541.57) < .01 && Math.Abs(pos.Y / atlas.MetersPerPixel - 2062.05) < .01, "wiki to atlas orientation");
         var wiki = new WikiMap("1", default, [node, node with { Id = "2", Layer = "chest" }, node with { Map = "sprout-valley" }]);
@@ -142,6 +149,11 @@ internal static partial class Program
         Check(mixed.Select(atlas, ["kibo"], ["幻蝶"], [], true).Single().Pets is ["2"], "only selected portrait on shared spawn");
         var sites = mixed with { Points = [.. mixed.Points, node with { Id = "daily", Layer = "daily_chest" },
             node with { Id = "other", Map = "sprout-valley", Layer = "chest" }] };
+        Check(sites.Select(atlas, ["kibo"], ["小浮蝶"], [], true, ["kibo:幻蝶", "daily_chest"]).ToArray() is
+            [{ Id: "group", Pets: ["1", "2"] }, { Id: "daily" }], "extra targets merge shared portraits without duplicate pins");
+        Check(sites.Select(atlas, [], null, ["daily"], true, ["kibo:幻蝶", "daily_chest"]).Single().Pets is ["2"] &&
+            sites.Select(atlas, ["daily_chest"], null, ["daily"], false, ["daily_chest"]).Single().Id == "daily",
+            "custom visibility respects species, collected visibility and existing layers");
         long resetMs = reset.ToUnixTimeMilliseconds();
         var marks = new Dictionary<string, long>
         {

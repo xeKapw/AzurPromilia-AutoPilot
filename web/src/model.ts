@@ -218,8 +218,10 @@ export type Plugin = { outputs?: { key: string; type: string }[]; id: string; na
 export type ExploreOptions = { locate: boolean; scan: boolean; rotate: boolean }
 export type CombatDisplay = { enabled: boolean; regions: boolean; names: boolean; unpaired: boolean }
 export type OverlayOptions = {
-  captureKey: string; cycleTargetKey: string; targetMode: 'special' | 'egg' | 'both' | 'custom' | 'none'
+  toggleKey: string; captureKey: string; cycleTargetKey: string; targetMode: 'special' | 'egg' | 'both' | 'custom' | 'none'
   customTargets?: string[]
+  customMini?: boolean
+  customLarge?: boolean
   combat?: CombatDisplay | null
   miniLayers?: string[]; largeLayers?: string[]; speciesSlots?: string[]; showAllSpecies: boolean; hideCollected?: boolean
   planned: boolean; trail: boolean; largeSpecial?: boolean; largeEgg?: boolean; trackedLayers?: string[]
@@ -230,6 +232,8 @@ export type LogLine = { time: string; key: string; detail: string; level?: 'erro
 export type Snapshot = {
   activeLine?: string
   discoveryRevision?: number
+  takenNests?: Record<string, string[]>
+  chestRevision?: number
   retentionRevision?: number
   overlayOptions?: OverlayOptions
   wiki?: { version: string; updated: string; count: number; done: number }

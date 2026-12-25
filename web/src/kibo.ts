@@ -11,6 +11,7 @@ export type KiboSpecies = {
   portrait: string | null; probability: number | null; time: string
 }
 export type KiboSite = Point & {
+  taken?: boolean
   id: string; kind: 'special' | 'egg' | 'boss' | 'tp'; tier?: 'minor' | 'elite' | 'world'; label: string; category: string
   altitude: number | null; capacity: number; teleportable: boolean; species: KiboSpecies[]
 }

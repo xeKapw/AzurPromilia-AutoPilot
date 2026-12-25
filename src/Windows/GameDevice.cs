@@ -75,6 +75,12 @@ public sealed partial class GameDevice : IDisposable
 
     public static IReadOnlyList<WindowInfo> Windows() => WindowTarget.List();
 
+    public static bool IsGameForeground(DeviceOptions options)
+    {
+        var window = WindowTarget.Find(options);
+        return window != 0 && window == WindowTarget.GetForegroundWindow();
+    }
+
     public static void CheckBindings(string stopKey, IEnumerable<string> names)
     {
         int stop = NativeInput.Key(stopKey);
