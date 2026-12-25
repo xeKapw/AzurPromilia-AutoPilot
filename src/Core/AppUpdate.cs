@@ -11,7 +11,8 @@ public sealed record AppRelease(string Version, string Published, string Notes, 
 
 public sealed partial class AppUpdate
 {
-    public const string Repository = "https://github.com/xeKapw/APAP-NEXT";
+    private const string RepositoryPath = "xeKapw/AzurPromilia-AutoPilot";
+    public const string Repository = "https://github.com/" + RepositoryPath;
     private static readonly string[] Stages = ["alpha", "beta", "rc", "stable"];
     private static readonly string BuildStage = typeof(AppUpdate).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
         .Single(a => a.Key == "ReleaseStage").Value!;
