@@ -184,9 +184,9 @@ export type Job = {
 export type EggNest = { id: string; name: string; at: Point; z: number; suspect: boolean }
 export type EggPhoto = { image?: string; eggName?: string }
 export type EggPreview = {
-  mapId: string; day: string; profile: string; sites: EggNest[]; taken: EggNest[]
+  mapId: string; day: string; profile: string; sites: EggNest[]; taken: { id: string; at: Point; manual: boolean }[]
   todayCount: number; retryIds: string[]; unsaved: boolean; saving: boolean
-  stops: { id: string; seconds: number; narrow: boolean; sideEntry: boolean; connect: boolean; path: Point[] }[]
+  stops: { id: string; seconds: number; narrow: boolean; sideEntry: boolean; connect: boolean; path: Point[]; walk?: Point[] | null }[]
   history: { today: boolean; result: {
     time: string; name: string; id: string; reason: string; error?: number; evidence?: string; eggName?: string
     attempts: number; attemptId?: number | null; interactions?: number | null
@@ -215,11 +215,13 @@ export type LineEvent = {
   state: '' | 'caught' | 'false' | 'expired'
 }
 export type Plugin = { outputs?: { key: string; type: string }[]; id: string; nameKey: string; version: string }
-export type ExploreOptions = { locate: boolean; scan: boolean; rotate: boolean }
+export type ExploreOptions = { locate: boolean; scan: boolean; rotate: boolean; radius?: number }
 export type CombatDisplay = { enabled: boolean; regions: boolean; names: boolean; unpaired: boolean }
 export type OverlayOptions = {
-  captureKey: string; cycleTargetKey: string; targetMode: 'special' | 'egg' | 'both' | 'custom' | 'none'
+  toggleKey: string; captureKey: string; cycleTargetKey: string; targetMode: 'special' | 'egg' | 'both' | 'custom' | 'none'
   customTargets?: string[]
+  customMini?: boolean
+  customLarge?: boolean
   combat?: CombatDisplay | null
   miniLayers?: string[]; largeLayers?: string[]; speciesSlots?: string[]; showAllSpecies: boolean; hideCollected?: boolean
   planned: boolean; trail: boolean; largeSpecial?: boolean; largeEgg?: boolean; trackedLayers?: string[]
@@ -230,6 +232,8 @@ export type LogLine = { time: string; key: string; detail: string; level?: 'erro
 export type Snapshot = {
   activeLine?: string
   discoveryRevision?: number
+  takenNests?: Record<string, string[]>
+  chestRevision?: number
   retentionRevision?: number
   overlayOptions?: OverlayOptions
   wiki?: { version: string; updated: string; count: number; done: number }
@@ -358,6 +362,7 @@ export type HabitatMatch = {
 }
 export type ReviewState = '' | 'falsePositive' | 'caught'
 export type Discovery = HabitatMatch & {
+  previewKind?: 'discovery.egg' | 'discovery.special' | null
   farm?: boolean
   encounter?: boolean
   unlocated?: boolean
@@ -403,6 +408,7 @@ export type WorkflowResult = 'ok' | 'memoryOnly' | 'failed' | 'wf.badFile' | 'wf
 type EggImageScope = 'eggImages' | 'eggJaImages'
 type StorageTool = { japanese: boolean; pack: string; tool: string }
 type StorageQuery =
+  | { scope: 'allPatrol'; days: 0 }
   | { scope: 'history' | 'images' | 'legacy' | 'logs' | 'exports' | 'shots' | 'cache' | EggImageScope; days: number }
   | (StorageTool & { scope: 'toolCache'; days: number })
 

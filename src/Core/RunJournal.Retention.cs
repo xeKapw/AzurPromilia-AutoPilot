@@ -42,19 +42,20 @@ public sealed partial class RunJournal
     // Preview and confirmation share the journal writer. Reject intervening writes,
     // including review changes made on another connection.
     public Task<HistorySize> HistoryAsync(string plugin, IReadOnlyList<string> kinds, DateTimeOffset cutoff,
-        string profile, CancellationToken cancel, HistorySize? expected = null)
+        string profile, CancellationToken cancel, HistorySize? expected = null, bool allPatrol = false)
     {
         var result = new TaskCompletionSource<HistorySize>(TaskCreationOptions.RunContinuationsAsynchronously);
         if (!_pending.Writer.TryWrite(db =>
         {
-            try { result.SetResult(History(db, plugin, kinds, cutoff, expected != null, expected, profile, cancel)); }
+            try { result.SetResult(History(db, plugin, kinds, cutoff, expected != null, expected, profile, cancel, allPatrol)); }
             catch (Exception error) { result.SetException(error); }
         })) result.SetException(new DataError("storage.backlog"));
         return result.Task;
     }
 
     private HistorySize History(Microsoft.Data.Sqlite.SqliteConnection db, string plugin, IReadOnlyList<string> kinds,
-        DateTimeOffset cutoff, bool apply, HistorySize? expected, string? profile = null, CancellationToken cancel = default)
+        DateTimeOffset cutoff, bool apply, HistorySize? expected, string? profile = null, CancellationToken cancel = default,
+        bool allPatrol = false)
     {
         cancel.ThrowIfCancellationRequested();
         using var tx = db.BeginTransaction();
@@ -82,16 +83,19 @@ public sealed partial class RunJournal
                   AND (r.batch=0 OR r.batch IN expired_batches OR NOT EXISTS (
                     SELECT 1 FROM batches b WHERE b.id=r.batch AND b.plugin=r.plugin));
 
-                -- Keep observations of retained runs, including other scanner users.
-                -- Orphaned observations cannot be attributed to patrol with certainty.
+                -- Scheduled retention keeps orphaned rows. Only the explicit all-history
+                -- action includes legacy patrol IDs without a run, excluding battle alerts.
                 CREATE TEMP TABLE expired_discoveries(id INTEGER PRIMARY KEY);
                 INSERT INTO expired_discoveries SELECT id FROM discoveries
                 WHERE time<$1 AND kind IN (SELECT value FROM json_each($2))
                   AND origin=$0||':'||CAST(substr(origin,length($0)+2) AS INTEGER)
                   AND CAST(substr(origin,length($0)+2) AS INTEGER)>0
-                  AND CAST(substr(origin,length($0)+2) AS INTEGER) IN expired_runs;
+                  AND (CAST(substr(origin,length($0)+2) AS INTEGER) IN expired_runs OR
+                    ($3 AND note NOT LIKE 'encounter|%' AND NOT EXISTS (
+                      SELECT 1 FROM runs r WHERE r.id=CAST(substr(origin,length($0)+2) AS INTEGER))));
 
-                """, plugin, cutoff.ToUnixTimeMilliseconds(), JsonSerializer.Serialize(kinds));
+                """, plugin, allPatrol ? DateTimeOffset.MaxValue.ToUnixTimeMilliseconds() : cutoff.ToUnixTimeMilliseconds(),
+                JsonSerializer.Serialize(kinds), allPatrol);
         select.Transaction = tx;
         select.ExecuteNonQuery();
         // Preview rolls back the temp tables, but total_changes includes their inserts.
@@ -126,7 +130,8 @@ public sealed partial class RunJournal
         tx.Commit();
         Interlocked.Increment(ref _revision);
         Interlocked.Increment(ref _retentionRevision);
-        _log.Add("storage.historyExpired", $"{cutoff.LocalDateTime:yyyy-MM-dd HH:mm:ss}");
+        if (allPatrol) _log.Add("storage.patrolCleared", $"runs={size.Runs} discoveries={size.Discoveries}");
+        else _log.Add("storage.historyExpired", $"{cutoff.LocalDateTime:yyyy-MM-dd HH:mm:ss}");
         return size;
     }
 }

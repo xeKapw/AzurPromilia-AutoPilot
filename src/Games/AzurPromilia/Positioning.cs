@@ -376,6 +376,8 @@ public sealed class Positioning(GameSession game)
         if (Teleport?.Expired(run.NowMs) == true) return LocationState.Unavailable;
         if (check == PositionCheck.Accept)
         {
+            // The world HUD may return before the landing position is stable.
+            if (Teleport?.Locating == true) game.Scanner?.LandingConfirmed(run.NowMs);
             Teleport = null;
             if (Teleported && _node != null && _selectedScale > 0)
             {

@@ -7,6 +7,22 @@ namespace Apap.Games.AzurPromilia;
 
 public sealed record WikiPoint(string Id, string Map, string Layer, string Name, double X, double Y, string Hint = "", string[]? Pets = null)
 {
+    // Fixed nests use the scene table; respawning eggs and chests share the reborn table.
+    public string? PickupId()
+    {
+        if (Layer is not ("refresh_egg" or "fixed_egg" or "daily_chest") || NavMeshPack.SceneIdFor(Map) is not int scene) return null;
+        string prefix = Layer == "fixed_egg" ? $"{Map}/worldmap_{scene}.json:" : $"{Map}/world_reborn_pos.json:";
+        if (!Id.StartsWith(prefix, StringComparison.Ordinal)) return null;
+        string source = Id[prefix.Length..];
+        if (source.Length == 0 || !source.All(char.IsAsciiDigit)) return null;
+        return Layer switch
+        {
+            "fixed_egg" => $"fixed:{source}",
+            "refresh_egg" => $"promilia:{scene}:egg:{source}",
+            _ => $"chest-{scene}-{source}"
+        };
+    }
+
     public WorldPoint Position(AtlasInfo atlas) => new(X * atlas.Width * atlas.MetersPerPixel / 8192,
         (8192 - Y) * atlas.Height * atlas.MetersPerPixel / 8192);
 }
@@ -74,17 +90,29 @@ public sealed record WikiMap(string Version, DateTimeOffset Updated, WikiPoint[]
     public IEnumerable<WikiPoint> Targets(AtlasInfo atlas, string[] targets, HashSet<string> collected) =>
         FilterTargets(OnAtlas(atlas, collected, true), targets);
 
-    private static IEnumerable<WikiPoint> FilterTargets(IEnumerable<WikiPoint> points, string[] targets)
+    private static IEnumerable<WikiPoint> FilterTargets(IEnumerable<WikiPoint> points, string[] targets,
+        string[]? visible = null, string[]? slots = null)
     {
         var layers = targets.Where(t => t.Length > 0 && !t.Contains(':') && !t.StartsWith("discovery.", StringComparison.Ordinal)).ToList();
         var species = targets.Where(t => t.StartsWith("kibo:", StringComparison.Ordinal)).Select(t => t[5..]).ToArray();
         bool all = layers.Contains("kibo");
+        if (visible != null)
+        {
+            layers.AddRange(visible);
+            if (visible.Contains("kibo"))
+            {
+                if (slots == null) all = true;
+                else species = [.. species, .. slots];
+            }
+        }
         if (!all && species.Length > 0) layers.Add("kibo");
         return layers.Count == 0 ? [] : Filter(points, [.. layers], all ? null : species);
     }
 
-    public IEnumerable<WikiPoint> Select(AtlasInfo atlas, string[] layers, string[]? slots, HashSet<string> collected, bool hide) =>
-        Filter(OnAtlas(atlas, collected, hide), layers, slots);
+    public IEnumerable<WikiPoint> Select(AtlasInfo atlas, string[] layers, string[]? slots, HashSet<string> collected, bool hide,
+        string[]? extra = null) => extra is { Length: > 0 }
+        ? FilterTargets(OnAtlas(atlas, collected, hide), extra, layers, slots)
+        : layers.Length == 0 ? [] : Filter(OnAtlas(atlas, collected, hide), layers, slots);
 
     private static IEnumerable<WikiPoint> Filter(IEnumerable<WikiPoint> points, string[] layers, string[]? slots)
     {

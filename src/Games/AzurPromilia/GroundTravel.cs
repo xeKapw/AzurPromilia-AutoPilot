@@ -350,6 +350,8 @@ public sealed partial class GroundTravel : IRouteTravel
         if (Spatial && run.Live.Height is { } observation && observation.AtMs == frame.CapturedMs)
             run.Update(run.Live with { Height = observation with { TargetZ = _return?.Point != null ? null : _goalZ } });
         Measured = here;
+        if (!Mixed && !locateOnly && _game.Scanner?.WaitForRefresh(_rotation, frame, scene, run, _game) == true)
+            return Arrival.Approaching;
         if (_return != null && await RecoverFlight(frame, scene, here, run, token).ConfigureAwait(false) is { } recovery)
             return recovery;
         if (_route.Flight && _rotation.Checking)

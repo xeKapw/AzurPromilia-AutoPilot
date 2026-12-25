@@ -63,13 +63,62 @@ internal static partial class Program
             new PatrolSurvey(atlas, 1, [Site("e", 180, kind: "egg"), Site("sp", 210)])
                 .ReviewEggSite(new(100, 100), 69, 0) == null,
             "glow-only review requires a unique forward egg site and excludes competing special markers");
-        var live = new PatrolFix(egg, new(180, 100), 108, "", new("live", [], 100, 22200, null, null),
-            DateTimeOffset.UnixEpoch);
-        var weak = new DiscoveryProof("weak", [], 13100, 13100, null, null, Estimate: new(new(145, 100), new(272, 100)));
-        Check(PatrolSurvey.CoversEgg([live], weak) &&
-            !PatrolSurvey.CoversEgg([live], weak with { Peers = ["live"] }) &&
-            !PatrolSurvey.CoversEgg([live, live with { Position = new(210, 100) }], weak),
-            "only uniquely explained replay signals can be discarded before writing the journal");
+        var reverse = new PatrolSurvey(atlas, 1, []);
+        reverse.Add(At(0, 100, 200, Mark("early", 69, 3)));
+        reverse.Add(At(200, 100, 200));
+        reverse.Add(At(15000, 180, 200, Mark("live", 20, 0, world: true)));
+        var solved = reverse.Solve();
+        Check(solved is [{ Kind: egg, Proof.Aliases: ["early"] }] &&
+            reverse.Samples[0] is { Eggs: 1, ProjectedEggs: 1, ExplainedEggs: 1 } &&
+            reverse.Samples[1] is { Eggs: 0, ProjectedEggs: 1, ExplainedEggs: 0 },
+            "later egg explains the early bearing without changing the observed counts");
+        var extra = At(15200, 100, 200, Ray("early", 100, 200), Ray("jpeg", 100, 200));
+        Check(reverse.ProjectEggs(solved, extra).Keys.SequenceEqual(["early"]) && extra.ExplainedEggs == 1,
+            "a live alias reserves the egg and preserves a second simultaneous JPEG icon");
+        var only = solved.Single();
+        var two = only with { Position = new(230, 200), Proof = only.Proof with { Track = "other", Aliases = null } };
+        Check(reverse.ProjectEggs([only, two], At(16000, 100, 200, Mark("ambiguous", 69, 0))).Count == 0 &&
+            reverse.ProjectEggs([only], At(16200, 100, 200, Mark("short", 69, 0) with { Range = 70 })).Count == 0 &&
+            reverse.ProjectEggs([only], At(16400, 100, 200, Mark("wrong", -69, 0))).Count == 0 &&
+            reverse.ProjectEggs([only], At(16600, 100, 200, Mark("old", 69, 0)) with { Segment = 1 }).Count == 0,
+            "ambiguous, out-of-range, reversed and different-segment marks remain unclaimed");
+        var residual = new PatrolSurvey(atlas, 1, []);
+        for (int i = 0; i < 3; i++) residual.Add(At(i * 200, 100, 200, Ray("split", 100, 200)));
+        residual.Add(At(600, 100, 200, Mark("split", 68, 12)) with { Image = "keep" });
+        residual.Add(At(800, 180, 200, Mark("found", 20, 0, world: true)));
+        Check(residual.Solve().Single(f => f.Kind == KiboResources.SuspectEgg).Proof is
+            { FirstMs: 600, LastMs: 600, Image: "keep", EggRemainder: true },
+            "one unexplained frame survives a partial match with its own proof");
+        var mapPass = new PatrolSurvey(atlas, 1, []);
+        var confirmed = new DiscoveryMeasurement(
+            new(11, DateTimeOffset.UnixEpoch, egg, new(200, 200), atlas.Id, "patrol:10", ""), 202,
+            new("fixed", [], 10, 200, null, null));
+        var candidate = new DiscoveryMeasurement(
+            new(12, DateTimeOffset.UnixEpoch, KiboResources.SuspectEgg, new(210, 200), atlas.Id, "patrol:20", ""), 3,
+            new("hint", [], 500, 500, null, null) { EggRemainder = true });
+        var matches = new Dictionary<long, long>();
+        var single = At(500, 100, 200, Ray("hint", 100, 200));
+        mapPass.MatchMap([single], [candidate], [confirmed], matches, default);
+        Check(matches.Count == 1 && matches[12] == 11, "another route explains an isolated egg bearing");
+        matches.Clear();
+        mapPass.MatchMap([At(500, 100, 200, Ray("hint", 100, 200), Ray("fixed", 100, 200))],
+            [candidate], [confirmed], matches, default);
+        mapPass.MatchMap([single], [candidate], [confirmed with { Item = confirmed.Item with { MapId = "felis" } }], matches, default);
+        mapPass.MatchMap([single], [candidate], [confirmed with { Item = confirmed.Item with { Time = DateTimeOffset.UnixEpoch.AddDays(1) } }], matches, default);
+        mapPass.MatchMap([single, At(800, 100, 200, Mark("hint", -69, 0))],
+            [candidate with { Proof = candidate.Proof! with { LastMs = 800 } }], [confirmed], matches, default);
+        Check(matches.Count == 0, "map pass preserves co-visible, other-map, other-day and partially unexplained clues");
+        var joined = new PatrolSurvey(atlas, 1, [Site("nest", 200, 200, "egg")]);
+        var rays = new List<PatrolSurvey.MapRay>();
+        joined.MatchMap([single], [candidate], [], matches, default, rays);
+        var later = candidate with { Item = candidate.Item with { Id = 13, Source = "patrol:21" },
+            Proof = candidate.Proof! with { Track = "later", FirstMs = 1100, LastMs = 1500 } };
+        joined.MatchMap([At(1100, 120, 150, Ray("later", 120, 150)), At(1500, 180, 100, Ray("later", 180, 100))],
+            [later], [], matches, default, rays);
+        Check(!joined.CrossEggs(rays.Take(2), matches).Any() && matches.Count == 0 &&
+            joined.CrossEggs(rays, matches).Single().Item is { Kind: egg, Position: var fixedPoint } &&
+            fixedPoint.DistanceTo(new(200, 200)) < .01 && matches[13] == 12,
+            "three independent bearings from two patrols fix a unique egg, two alone leave the hint intact");
         var moving = new PatrolSurvey(atlas, 1, [Site("spawn", 120)]);
         moving.Add(At(0, 100, 100, Mark("roaming", 20, 0, special, true), Mark("egg", 20, 0, world: true)));
         moving.Add(At(1200, 101, 100, Mark("roaming", 21, 0, special, true), Mark("egg", 19.5, 0, world: true)));

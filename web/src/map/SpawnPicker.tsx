@@ -46,11 +46,12 @@ function SpawnPortraits({ site }: { site: KiboSite }) {
   </span>
 }
 
-export function SpawnSites({ map, picker }: { map: LeafletMap; picker: Picker }) {
+export function SpawnSites({ map, picker, visited }: { map: LeafletMap; picker: Picker; visited: ReadonlySet<string> }) {
   const [hover, setHover] = useState<KiboSite>()
   const group = useGroup(map)
   const selected = useGroup(map)
   const origins = useGroup(map)
+  const dots = useRef(new Map<string, HTMLElement>())
   const start = picker.starts.find(s => s.id === picker.start)
   const toggle = useRef(picker.toggleSpawn)
   toggle.current = picker.toggleSpawn
@@ -66,6 +67,7 @@ export function SpawnSites({ map, picker }: { map: LeafletMap; picker: Picker })
     for (const site of picker.spawns) {
       const boss = site.kind === 'boss'
       const dot = siteGlyph(boss && !site.tier ? { ...site, tier: site.teleportable ? 'elite' : 'minor' } : site)
+      dots.current.set(site.id, dot)
       const title = label(site) + ' · ' + pointLabel(site)
       const marker = pin(group, site, dot, '', { interactive: true, zIndexOffset: boss ? 1100 : 0,
         bubblingMouseEvents: false }, boss ? 20 : 16)
@@ -74,8 +76,11 @@ export function SpawnSites({ map, picker }: { map: LeafletMap; picker: Picker })
       marker.on('mouseover', () => setHover(site))
         .on('mouseout', () => setHover(current => current === site ? undefined : current))
     }
-    return () => { group.clearLayers() }
+    return () => { dots.current.clear(); group.clearLayers() }
   }, [group, picker.spawns])
+  useEffect(() => {
+    for (const [id, dot] of dots.current) dot.classList.toggle('visited', visited.has(id))
+  }, [group, picker.spawns, visited])
   // Keep selected sites visible across filter changes. The number is the selection order.
   useEffect(() => {
     picker.picks.forEach((site, i) => {

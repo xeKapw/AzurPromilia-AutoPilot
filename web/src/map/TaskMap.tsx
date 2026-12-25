@@ -33,7 +33,8 @@ export function useTaskMap(atlas: Atlas | undefined, page: 'egg' | 'chest') {
   return { ...view, prefs, atlas, menu, setMenu, card, close, events, dismiss }
 }
 
-export function TaskMapControls({ view, points, request, changeMap, mapLocked }: {
+export function TaskMapControls({ view, points, request, changeMap, mapLocked, visited }: {
+  visited?: ReadonlySet<string>
   view: ReturnType<typeof useTaskMap>; points: Point[]; request?: Point[]; changeMap: (id: string) => void; mapLocked?: boolean
 }) {
   const { prefs, map, atlas, follow, setFollow, menu, setMenu, card, close, events, dismiss } = view
@@ -54,7 +55,7 @@ export function TaskMapControls({ view, points, request, changeMap, mapLocked }:
     </div>}
     {map && prefs.layers.tpSites &&
       <TeleportSites map={map} events={events} selected={card && !menu ? String(card.item.id) : undefined}/>}
-    {map && card && !menu && <PointCard key={card.item.id} map={map} card={card} items={[]} close={close}
+    {map && card && !menu && <PointCard key={card.item.id} map={map} card={card} items={[]} close={close} visited={visited}
       locate={point => map.setView(latLng(point), Math.max(map.getZoom(), 2), { animate: false })}/>}
     {map && active && liveMap === atlas?.id && <LiveDrawing map={map} layers={prefs.layers} follow={follow}/>}
     <div className="map-info">

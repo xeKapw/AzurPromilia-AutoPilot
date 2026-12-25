@@ -181,37 +181,37 @@ public sealed class RunContext
     public void Measure(SpatialFix spatial, double score, HeightObservation? height = null) =>
         PublishMeasurement(spatial.Position, score, height == null ? null : Live with { Height = height }, spatial);
 
-    public void Measure(WorldPoint position, double score, ProgressView? observation = null) =>
-        PublishMeasurement(position, score, observation, null);
+    public void Measure(WorldPoint position, double score, ProgressView? observation = null, int scanMeters = 0) =>
+        PublishMeasurement(position, score, observation, null, scanMeters);
 
-    private void PublishMeasurement(WorldPoint position, double score, ProgressView? observation, SpatialFix? spatial)
+    private void PublishMeasurement(WorldPoint position, double score, ProgressView? observation, SpatialFix? spatial, int scanMeters = 0)
     {
         Update((observation ?? Live) with { Pose = position, PoseMs = CapturedMs, PoseCapture = CaptureId,
             Confidence = score, Spatial = spatial });
         _lastFixFrame = FrameSequence;
-        AddSample(position, false);
+        AddSample(position, false, scanMeters);
     }
 
     // A pulse marks a requested refresh at a measured position, never an input acknowledgement.
-    public void MarkPulse()
+    public void MarkPulse(int scanMeters = 0)
     {
-        if (_lastFixFrame == FrameSequence && Live.Pose is { } position) AddSample(position, true);
+        if (_lastFixFrame == FrameSequence && Live.Pose is { } position) AddSample(position, true, scanMeters);
     }
 
-    private void AddSample(WorldPoint position, bool pulse)
+    private void AddSample(WorldPoint position, bool pulse, int scanMeters)
     {
         var point = new TrackPoint(position.X, position.Y, pulse);
         lock (_gate)
         {
-            if (!pulse && _track.Count > 0 && _last is { } p && p.DistanceTo(position) < .75) return;
+            if (!pulse && scanMeters == 0 && _track.Count > 0 && _last is { } p && p.DistanceTo(position) < .75) return;
             if (_track.Count == 256) _track.Dequeue();
             _measuredCount++;
             _track.Enqueue(point);
             _last = position;
         }
-        if (pulse || _saved == null || _saved.Value.DistanceTo(position) >= 4)
+        if (pulse || scanMeters > 0 || _saved == null || _saved.Value.DistanceTo(position) >= 4)
         {
-            Journal.Sample(Id, point, _measuredCount);
+            Journal.Sample(Id, point, _measuredCount, scanMeters);
             _saved = position;
         }
     }
@@ -617,12 +617,17 @@ public sealed partial class Engine : IAsyncDisposable
                                 failure: (result is "task.unavailable" or "task.failed") && attempt.Reason.Length == 0);
                         }
                         lifetime.ThrowIfCancellationRequested();
+                        if (count != null && (result == "task.partial" ||
+                            retry >= limit && result is "task.failed" or "task.unavailable"))
+                        {
+                            if (job.Plan?.ReviewBatch is { } close) await close(batch, lifetime).ConfigureAwait(false);
+                            return (false, null);
+                        }
                         if (result is "task.failed" or "task.unavailable")
                         {
                             if (retry >= limit)
                             {
                                 partial = true;
-                                if (count != null) return (false, null);
                                 pending.Remove(index);
                                 if (limit > 0) run.Stage("task.exhausted", attempt.RouteName);
                                 break;
@@ -633,7 +638,6 @@ public sealed partial class Engine : IAsyncDisposable
                             continue;
                         }
                         completed = true;
-                        if (count != null && result == "task.partial") return (false, null);
                         partial |= result == "task.partial";
                         if (clock?.FirstEndedMs == null) clock = run;
                         break;
@@ -652,6 +656,12 @@ public sealed partial class Engine : IAsyncDisposable
                 }
                 if (leader.IntervalSec > 0) await RoundInterval(clock, leader.IntervalSec, lifetime).ConfigureAwait(false);
             }
+            // Activity disposal has drained the route's evidence and released the input lease.
+            // Finish the last selected line before a later module can read the journal.
+            if (leader.Plan?.ReviewBatch is { } review &&
+                !jobs[next..end].Any(job => job.Plan?.ReviewBatch != null &&
+                    job.Plugin == leader.Plugin && !job.SkipCompleted(results)))
+                await review(batch, lifetime).ConfigureAwait(false);
         }
         if (count != null) return (true, null);
         lock (_gate)

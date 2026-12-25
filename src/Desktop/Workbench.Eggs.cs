@@ -203,14 +203,15 @@ internal sealed partial class Workbench
         return true;
     }
 
-    private (Nest[] Sites, EggResult[] History, DateTime Day, HashSet<string> Done, HashSet<string> Failed) EggCandidates(GameAssets assets, string file)
+    private (Nest[] Sites, EggResult[] History, DateTime Day, HashSet<string> Done, HashSet<string> Failed,
+        HashSet<string> Marked) EggCandidates(GameAssets assets, string file)
     {
         var map = KiboCatalog(assets.Atlas.Id);
         var day = DiscoverySnapshot.ScanDay(DateTimeOffset.UtcNow);
         var history = HistoryFor(file).Where(r => r.Map == map.MapId).ToArray();
         var (done, failed) = EggTargets.Daily(history, day);
-        var sites = EggTargets.Today(map, assets.Atlas, Discoveries(), day);
-        return (sites.Where(s => !done.Contains(s.Id)).ToArray(), history, day, done, failed);
+        var (sites, marked) = EggTargets.Today(map, assets.Atlas, Discoveries(), day);
+        return (sites.Where(s => !done.Contains(s.Id)).ToArray(), history, day, done, failed, marked);
     }
 
     // Only rank the first transfer. A previous receipt cannot authorize flight or replace a fix.
@@ -258,7 +259,7 @@ internal sealed partial class Workbench
             unsaved = _unsavedEggs.Contains(file);
             saving = !_eggWriter.IsCompleted;
         }
-        var (sites, history, day, done, failed) = EggCandidates(target, file);
+        var (sites, history, day, done, failed, marked) = EggCandidates(target, file);
         var nest = body.TryGetProperty("nestId", out var nestId) ? nestId.GetString() : null;
         DateTimeOffset? takenAt = body.TryGetProperty("takenAt", out var time) && time.TryGetDateTimeOffset(out var at) ? at : null;
         var ids = body.TryGetProperty("targets", out var values) ? values.Deserialize<string[]>()?.ToHashSet() : null;
@@ -272,13 +273,15 @@ internal sealed partial class Workbench
         {
             mapId = id, day = day.ToString("yyyy-MM-dd"), sites, profile = IsJapanese ? JapaneseClient.Locale : "default",
             todayCount = done.Count, retryIds = sites.Where(n => failed.Contains(n.Id)).Select(n => n.Id), unsaved, saving,
-            taken = EggTargets.Sites(KiboCatalog(id)).Where(n => done.Contains(n.Id)),
+            taken = EggTargets.Sites(KiboCatalog(id)).Where(n => done.Contains(n.Id) || marked.Contains(n.Id))
+                .Select(n => new { n.Id, n.At, manual = !done.Contains(n.Id) }),
             history = EggTargets.PreviewHistory(history, day, nest, takenAt)
                 .Select(r => new { result = r, today = DiscoverySnapshot.ScanDay(r.Time) == day }),
             stops = plan.Select(p => new
             {
                 p.Nest.Id, p.Preferred.Seconds, p.Direct.Narrow, p.Direct.SideEntry, connect = p.Connection != null,
-                path = p.Preferred.Route.Points.Select(w => w.Position).Distinct()
+                path = p.Preferred.Route.Points.Select(w => w.Position).Distinct(),
+                walk = p.Preferred.WalkFrom is { } start ? new[] { start, p.Nest.At } : null
             })
         };
     }
@@ -286,7 +289,7 @@ internal sealed partial class Workbench
     private IActivity StartEggs(Job job, GameSession game, GameAssets target)
     {
         string file = EggFile;
-        var (sites, _, day, _, _) = EggCandidates(target, file);
+        var (sites, _, day, _, _, _) = EggCandidates(target, file);
         if (job.Targets != null && job.Targets.Except(EggTargets.Sites(KiboCatalog(job.Category)).Select(n => n.Id)).Any())
             throw new DataError("error.job");
         var selected = sites.Where(s => (!s.Suspect || job.Rescan) && (job.Targets == null || job.Targets.Contains(s.Id)));

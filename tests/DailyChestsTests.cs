@@ -280,8 +280,14 @@ internal static partial class Program
         var empty = new ChestOutcome(ChestOutcomeStatus.Empty, RecoveryHint.InPlaceMounted, "empty");
         restored.RecordOutcome("other", cycleCurr, empty, atReset);
         restored.RecordOutcome("chest-100-100701", cyclePrev, empty, atReset.AddDays(-1));
+        long beforeClear = restored.Revision;
+        Check(restored.CompletedChestIds(cycleCurr, collectedOnly: true).SequenceEqual(["chest-100-100701"]) &&
+            restored.CompletedChestIds(cyclePrev, collectedOnly: true).Count == 0 &&
+            DailyChestLedger.IsCollectedStatus(ChestOutcomeStatus.CollectedMimic), "only actual rewards mark daily map pins");
         Check(restored.ClearChests(cycleCurr, ["chest-100-100701", "missing", "chest-100-100701"]) == 1,
             "partial reset counts each existing chest once");
+        Check(restored.Revision > beforeClear && restored.CompletedChestIds(cycleCurr, collectedOnly: true).Count == 0,
+            "clearing a route invalidates pickup pins");
         var saved = new DailyChestLedger();
         saved.ImportJson(restored.ExportJson(cycleCurr));
         Check(saved.CompletedChestIds(cycleCurr).SequenceEqual(["other"]) &&

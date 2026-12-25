@@ -521,12 +521,24 @@ internal sealed partial class ScreenAnalysis(Frame frame, ScreenRules rules, Rea
         using var shapes = new Mat();
         Cv2.Threshold(gray, shapes, 185, 255, ThresholdTypes.Binary);
         Cv2.FindContours(shapes, out Point[][] contours, out _, RetrievalModes.External, ContourApproximationModes.ApproxSimple);
+        bool? hudVisible = null;
         return contours.Any(line =>
         {
             var rect = Cv2.BoundingRect(line);
             bool wide = rect.Width > 105 * scale && rect.Height > 34 * scale && rect.Width > 2 * rect.Height;
             bool card = allowCard && rect.Width > 180 * scale && rect.Height > 80 * scale;
-            return (wide || card) && Cv2.ContourArea(line) > rect.Width * rect.Height * .63;
+            if (!(wide || card) || Cv2.ContourArea(line) <= rect.Width * rect.Height * .63) return false;
+            // Small HUDs lose the gift's thin strokes. Only recheck for a right-hand pickup
+            // row, never for an actual central panel, a close control or a map card.
+            if (!allowCard && scale < 1 && !hits.ContainsKey("close") &&
+                (area.X + rect.X - content.Center.X) / scale is >= 174 and <= 206 &&
+                rect.Height <= 46 * scale && rules.Templates.TryGetValue("gift", out var gift))
+            {
+                hudVisible ??= Raster.Template(pixels, Area(gift.Rule.Area), gift.Pattern,
+                    gift.Rule with { HighlightFloor = 210 }, scale) != null;
+                return !hudVisible.Value;
+            }
+            return true;
         });
     }
 

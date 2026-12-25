@@ -390,6 +390,8 @@ internal sealed partial class Workbench
                 return data;
             }
             case "kiboCatalog": return KiboCatalog(ReadString(body, "mapId"));
+            case "visitedSites":
+                return await Task.Run(() => VisitedSites(ReadString(body, "mapId"), cancel), cancel).ConfigureAwait(false);
             case "cursorCatalog":
                 return await _kiboResources.CursorCatalog(_root, BundledGameContent, body.GetProperty("refresh").GetBoolean(), cancel);
             case "kiboDetail": return KiboDetail(ReadString(body, "mapId"), body.GetProperty("id").GetInt64());
@@ -639,6 +641,7 @@ internal sealed partial class Workbench
                 case "previewStorage":
                 case "cleanStorage":
                     if (_engine.Active) throw new DataError("settings.running");
+                    await _engine.WhenStopped().WaitAsync(cancel).ConfigureAwait(false);
                     return await ManageStorage(command, body, cancel).ConfigureAwait(false);
                 case "reviewDiscovery":
                     return _journal.ReviewDiscovery(body.GetProperty("id").GetInt64(), ReadString(body, "mapId"),

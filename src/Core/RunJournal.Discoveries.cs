@@ -9,7 +9,64 @@ public sealed partial class RunJournal
     private long _revision;
     public long DiscoveryRevision => Volatile.Read(ref _revision);
 
-    public IEnumerable<DiscoveryMeasurement> ReadDiscoveries()
+    public Dictionary<long, string> BatchMaps(long batch, string plugin)
+    {
+        using var db = Open();
+        using var cmd = Query(db, "SELECT id,map_id FROM runs WHERE batch=$0 AND plugin=$1 AND status<>'task.running'", batch, plugin);
+        using var rows = cmd.ExecuteReader();
+        var maps = new Dictionary<long, string>();
+        while (rows.Read()) maps.Add(rows.GetInt64(0), rows.GetString(1));
+        return maps;
+    }
+
+    // Preserve both original observations. Reviewing the hint or rejecting its
+    // anchor makes the hint visible again. Removing either run cascades the link.
+    public async Task MatchDiscoveriesAsync(IReadOnlyDictionary<long, long> matches,
+        IReadOnlyList<DiscoveryMeasurement> refinements, CancellationToken cancel)
+    {
+        if (matches.Count == 0 && refinements.Count == 0) return;
+        await EnqueueAsync(db =>
+        {
+            using var tx = db.BeginTransaction();
+            var unavailable = new HashSet<long>();
+            foreach (var fix in refinements)
+            {
+                if (cancel.IsCancellationRequested) return;
+                var d = fix.Item;
+                using var update = Query(db, """
+                    UPDATE discoveries SET kind=$0,x=$1,y=$2,note=$3 WHERE id=$4 AND map=$5 AND origin=$6
+                    AND NOT EXISTS (SELECT 1 FROM discovery_review WHERE id=$4)
+                    AND EXISTS (SELECT 1 FROM discovery_proof WHERE id=$4 AND track=$7)
+                    AND EXISTS (SELECT 1 FROM discovery_quality WHERE id=$4 AND rank<$8)
+                    """, d.Kind, d.Position.X, d.Position.Y, d.Detail, d.Id, d.MapId, d.Source, fix.Proof!.Track, fix.Quality);
+                update.Transaction = tx;
+                if (update.ExecuteNonQuery() != 1) { unavailable.Add(d.Id); continue; }
+                using var proof = Query(db, """
+                    UPDATE discovery_quality SET rank=$1 WHERE id=$0;
+                    UPDATE discovery_proof SET proof=$2 WHERE id=$0;
+                    """, d.Id, fix.Quality, System.Text.Json.JsonSerializer.Serialize(fix.Proof));
+                proof.Transaction = tx;
+                proof.ExecuteNonQuery();
+            }
+            foreach (var (hint, anchor) in matches)
+            {
+                if (cancel.IsCancellationRequested) return;
+                if (unavailable.Contains(anchor)) continue;
+                using var link = Query(db, """
+                    INSERT OR IGNORE INTO discovery_matches(hint,anchor)
+                    SELECT a.id,b.id FROM discoveries a JOIN discoveries b ON a.map=b.map
+                    WHERE a.id=$0 AND b.id=$1 AND a.id<>b.id
+                    """, hint, anchor);
+                link.Transaction = tx;
+                link.ExecuteNonQuery();
+            }
+            tx.Commit();
+            Interlocked.Increment(ref _revision);
+        }, cancel).ConfigureAwait(false);
+        await FlushAsync(cancel).ConfigureAwait(false);
+    }
+
+    public IEnumerable<DiscoveryMeasurement> ReadDiscoveries(long? batch = null)
     {
         using var db = Open();
         var caught = new HashSet<string>(StringComparer.Ordinal);
@@ -22,8 +79,11 @@ public sealed partial class RunJournal
               AND instr(d.origin,':')>0 AND (r.map_id=d.map OR r.map_id='')
             LEFT JOIN discovery_quality q ON q.id=d.id LEFT JOIN discovery_proof p ON p.id=d.id
             LEFT JOIN discovery_review v ON v.id=d.id
+            LEFT JOIN discovery_matches m ON m.hint=d.id
+            LEFT JOIN discovery_review a ON a.id=m.anchor
+            WHERE ($0 IS NULL OR r.batch=$0) AND (m.hint IS NULL OR v.id IS NOT NULL OR a.state='falsePositive')
             ORDER BY COALESCE(q.rank,0) DESC,d.id
-            """);
+            """, batch);
         using var r = cmd.ExecuteReader();
         while (r.Read())
         {

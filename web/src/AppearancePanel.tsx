@@ -1,6 +1,6 @@
 import { useId, useRef } from 'react'
 import { Check, ChevronRight, Monitor, Moon, Palette, Settings2, Sun } from 'lucide-react'
-import { currentIcon, iconUrl, palettes, type Appearance, type ColorMode } from './appearance'
+import { currentIcon, iconUrl, palettes, skinFor, type Appearance, type ColorMode } from './appearance'
 import { desktop, request } from './bridge'
 import { t } from './text'
 import { IconButton, notify, Segments, Switch, useAction } from './ui'
@@ -58,7 +58,7 @@ export default function AppearancePanel({ value, change, mode, setMode }: Appear
         <ColorModes mode={mode} setMode={setMode} />
       </header>
       <div className="skin-options" role="group" aria-label={t('palette.title')}>
-        {palettes.map(key => <button key={key} className={'skin-option skin-' + key}
+        {palettes.map(key => <button key={key} className={'skin-option skin-' + skinFor(key)}
           aria-pressed={palette === key} onClick={() => change({ palette: key, icon })}>
           <span className="skin-art"><img alt="" src={iconUrl(key)} /></span>
           <span className="skin-name">{t('palette.' + key)}

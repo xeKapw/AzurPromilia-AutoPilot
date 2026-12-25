@@ -383,7 +383,8 @@ internal sealed class InputLoop : IDisposable
             bool down = GetAsyncKeyState(key.Key) < 0;
             bool fire = down && !_shortcutsDown[i] && modifiers == key.Modifiers;
             _shortcutsDown[i] = down;
-            if (fire && target.Handle != 0 && target.Foreground) pressed?.Invoke(i, capture);
+            // The overlay toggle can start capture. Its handler checks the configured game on demand.
+            if (fire && (target.Handle == 0 ? i == 0 : target.Foreground)) pressed?.Invoke(i, capture);
         }
     }
 

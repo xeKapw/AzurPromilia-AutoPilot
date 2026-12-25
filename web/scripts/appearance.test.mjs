@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { currentIcon, palettes, readAppearance, readColorMode, resolveTheme } from '../src/appearance.ts'
+import { currentIcon, iconUrl, palettes, readAppearance, readColorMode, resolveTheme, skinFor } from '../src/appearance.ts'
 
 test('new, system and invalid preferences follow the active system color scheme', () => {
   for (const saved of [null, 'system', '', 'invalid']) {
@@ -32,6 +32,15 @@ test('each saved palette can follow the theme or keep a separate icon', () => {
       assert.equal(currentIcon({ ...saved, palette: 'sakura' }), icon ?? 'sakura')
     }
   }
+})
+
+test('Star Q keeps its own icon while sharing the Star skin', () => {
+  const saved = readAppearance('{"palette":"star-q","icon":null}')
+  assert.equal(saved.palette, 'star-q')
+  assert.equal(skinFor(saved.palette), skinFor('star'))
+  assert.equal(iconUrl(currentIcon(saved)), './brand/star-q.webp')
+  assert.equal(currentIcon({ ...saved, icon: 'sakura' }), 'sakura')
+  assert.equal(skinFor('sakura'), 'sakura')
 })
 
 test('invalid icon reverts to the saved palette', () => {

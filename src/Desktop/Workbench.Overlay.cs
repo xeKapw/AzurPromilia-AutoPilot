@@ -13,8 +13,12 @@ internal sealed record OverlayOptions(bool Enabled = false, bool Mini = true, bo
     bool Planned = true, bool Trail = true, bool? LargeSpecial = null, bool? LargeEgg = null,
     string[]? SpeciesSlots = null, bool ShowAllSpecies = true, string[]? TrackedLayers = null,
     string CaptureKey = "Alt+V", string CycleTargetKey = "Alt+O", string TargetMode = "special",
-    CombatDisplay? Combat = null, string[]? CustomTargets = null)
+    CombatDisplay? Combat = null, string[]? CustomTargets = null, bool CustomMini = false, bool CustomLarge = false,
+    string ToggleKey = "Alt+M")
 {
+    internal string[] Shortcuts => [ToggleKey, CaptureKey, CycleTargetKey];
+    internal string[] ActiveShortcuts => Enabled ? Shortcuts : [ToggleKey];
+
     public OverlayOptions Normalize() => this with { Size = Math.Clamp(Size, 160, 640), Range = Math.Clamp(Range, 100, 1200),
         Icon = Math.Clamp(Icon, 16, 48), Opacity = Math.Clamp(Opacity, 30, 100), Species = "", SpeciesSlots = WikiMap.Slots(SpeciesSlots),
         CustomTargets = OverlayPin.NormalizeTargets(CustomTargets),
@@ -147,20 +151,27 @@ internal sealed partial class Workbench
     {
         long pressedAt = Environment.TickCount64;
         var sample = _sample;
-        if (!_overlayOptions.Enabled || sample?.Capture != capture ||
-            sample.View is not { Large: false, Player: not null, Located: true, Dim: false }) return;
         _ = Task.Run(() =>
         {
             try
             {
                 lock (_control)
                 {
+                    if (_closed || _child) return;
+                    if (action == 0)
+                    {
+                        if (GameDevice.IsGameForeground(_settings.Device))
+                            SaveOverlay(_overlayOptions with { Enabled = !_overlayOptions.Enabled });
+                        return;
+                    }
+                    if (sample?.Capture != capture ||
+                        sample.View is not { Large: false, Player: not null, Located: true, Dim: false }) return;
                     var state = _device.Status;
                     var current = _sample;
-                    if (_closed || !_overlayOptions.Enabled || !state.Foreground || state.CaptureId != capture ||
+                    if (!_overlayOptions.Enabled || !state.Foreground || state.CaptureId != capture ||
                         current?.Capture != capture || current.MapId != sample.MapId || sample.Japanese != IsJapanese ||
                         current.View is not { Large: false, Player: not null, Located: true, Dim: false }) return;
-                    if (action == 1) SaveOverlay(_overlayOptions with { TargetMode = OverlayPin.NextMode(_overlayOptions.TargetMode,
+                    if (action == 2) SaveOverlay(_overlayOptions with { TargetMode = OverlayPin.NextMode(_overlayOptions.TargetMode,
                         _overlayOptions.CustomTargets?.Any(t => t.Length > 0) == true) });
                     else if (current.Options != _overlayOptions || sample.Options != current.Options) return;
                     else if (current.Options.TargetMode == "custom") MarkCustom(sample, current.View.Player.Value, pressedAt);
@@ -226,9 +237,10 @@ internal sealed partial class Workbench
         }
         catch (Exception e) when (e is IOException or DataError or JsonException or UnauthorizedAccessException or OpenCvSharp.OpenCVException) { NoteFault(e); }
         LoadWikiMarks();
+        if (_child) { BindIdle(); return; }
         try
         {
-            if (!_child && File.Exists(OverlayFile))
+            if (File.Exists(OverlayFile))
             {
                 var saved = JsonFile.Read<OverlayOptions>(OverlayFile);
                 if (saved.SpeciesSlots == null && !string.IsNullOrWhiteSpace(saved.Species))
@@ -236,14 +248,13 @@ internal sealed partial class Workbench
                     var names = WikiMap.Suggestions(SpeciesNames(), saved.Species, []).Take(WikiMap.SlotCount).ToArray();
                     saved = saved with { ShowAllSpecies = false, SpeciesSlots = names.Length > 0 ? names : [saved.Species] };
                 }
-                var normalized = saved.Normalize();
-                if (normalized.Enabled) GameDevice.CheckShortcuts([normalized.CaptureKey, normalized.CycleTargetKey], _settings.Device.StopKey);
-                _overlayOptions = normalized;
+                _overlayOptions = saved.Normalize();
             }
+            GameDevice.CheckShortcuts(_overlayOptions.Shortcuts, _settings.Device.StopKey);
+            _device.ConfigureShortcuts(_overlayOptions.ActiveShortcuts, OverlayShortcut);
         }
         catch (Exception e) when (e is IOException or DataError or JsonException or UnauthorizedAccessException) { NoteFault(e); }
         BindIdle();
-        _device.ConfigureShortcuts(_overlayOptions.Enabled ? [_overlayOptions.CaptureKey, _overlayOptions.CycleTargetKey] : [], OverlayShortcut);
         if (_overlayOptions.Enabled) _overlayTask = Task.Run(ObserveOverlay);
         if (_overlayOptions.Combat?.Enabled == true) _combatTask = Task.Run(ObserveCombat);
     }
@@ -258,12 +269,12 @@ internal sealed partial class Workbench
             if (offset.HasValue || combat != null) options = old;
             var next = options.Normalize() with { Left = reset ? 20 : offset?.X ?? old.Left,
                 Bottom = reset ? 20 : offset?.Y ?? old.Bottom, Combat = combat ?? old.Combat };
-            if (next.Enabled) GameDevice.CheckShortcuts([next.CaptureKey, next.CycleTargetKey], _settings.Device.StopKey);
+            GameDevice.CheckShortcuts(next.Shortcuts, _settings.Device.StopKey);
             JsonFile.Save(OverlayFile, next);
             if (!next.Enabled || next.TargetMode != "custom" || !(old.CustomTargets ?? []).SequenceEqual(next.CustomTargets ?? []))
                 _customUndo = null;
             _overlayOptions = next;
-            _device.ConfigureShortcuts(next.Enabled ? [next.CaptureKey, next.CycleTargetKey] : [], OverlayShortcut);
+            _device.ConfigureShortcuts(next.ActiveShortcuts, OverlayShortcut);
             if (!_engine.Active) BindIdle();
             if (next.Enabled && _overlayTask.IsCompleted) _overlayTask = Task.Run(ObserveOverlay);
             else if (old.Enabled != next.Enabled)
@@ -274,6 +285,7 @@ internal sealed partial class Workbench
 
     private static bool SameLayers(OverlayOptions a, OverlayOptions b, bool large) =>
         ReferenceEquals(a, b) || a.TargetMode == b.TargetMode && a.CustomTargets == b.CustomTargets &&
+        (large ? a.CustomLarge == b.CustomLarge : a.CustomMini == b.CustomMini) &&
         a.TrackedLayers == b.TrackedLayers && a.ShowAllSpecies == b.ShowAllSpecies && a.SpeciesSlots == b.SpeciesSlots && a.HideCollected == b.HideCollected &&
         (large ? (a.LargeEgg ?? a.Egg) == (b.LargeEgg ?? b.Egg) && (a.LargeSpecial ?? a.Special) == (b.LargeSpecial ?? b.Special) &&
             a.LargeLayers == b.LargeLayers : a.Egg == b.Egg && a.Special == b.Special && a.MiniLayers == b.MiniLayers);
@@ -379,6 +391,7 @@ internal sealed partial class Workbench
                     var id = daily ? chest?.Map : active ? _runMaps.GetValueOrDefault(line) : null;
                     if (patrol != wasPatrol || lastLine != line || lastRun != run.RunId || !ReferenceEquals(lastChest, chest))
                     {
+                        revision = -1;
                         lastChest = chest;
                         reader?.ResetPose();
                         lastLine = line;
@@ -464,13 +477,17 @@ internal sealed partial class Workbench
                         capturePins = rows.Select(d => new OverlayPin(d.Position, d.Kind, d, Done: d.Review == "caught")).ToArray();
                         bool eggs = large ? options.LargeEgg ?? options.Egg : options.Egg;
                         bool special = large ? options.LargeSpecial ?? options.Special : options.Special;
-                        var scans = capturePins.Where(p => !p.Done && (p.Egg ? eggs : special));
+                        IEnumerable<OverlayPin> scans = capturePins;
+                        if (active && run.Plugin == "patrol" && run.RunId > 0)
+                            scans = scans.Concat(discoveries.PatrolPreviews(display.Atlas, scanDay, run.RunId));
+                        var extra = options.TargetMode == "custom" && (large ? options.CustomLarge : options.CustomMini)
+                            ? options.CustomTargets ?? [] : [];
                         if (!large && options.TargetMode == "custom")
                             capturePins = OverlayPin.CustomPins(capturePins, map, display.Atlas, options.CustomTargets ?? [], done);
                         var layers = (large ? options.LargeLayers : options.MiniLayers) ?? [];
-                        var resources = layers.Length == 0 ? [] : map?.Select(display.Atlas, layers, options.ShowAllSpecies ? null : options.SpeciesSlots ?? [], done, options.HideCollected)
+                        var resources = map?.Select(display.Atlas, layers, options.ShowAllSpecies ? null : options.SpeciesSlots ?? [], done, options.HideCollected, extra)
                             .Where(p => icons?.ContainsKey(WikiMap.Icon(p.Layer)) == true) ?? [];
-                        pins = [.. scans,
+                        pins = [.. scans.Where(p => !p.Done && ((p.Egg ? eggs : special) || extra.Contains(p.Layer))),
                             .. resources.Select(p => new OverlayPin(p.Position(display.Atlas), p.Layer, null, p, done.Contains(p.Id)))];
                         pinRegion = display.Atlas.Id;
                         pinSource = source;
