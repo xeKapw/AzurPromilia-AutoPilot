@@ -22,6 +22,9 @@ public sealed record DiscoveryProof(string Track, string[] Peers, long FirstMs, 
     DiscoverySpan? Estimate = null)
 {
     public string[]? Aliases { get; init; }
+    // A second proximity-only pass must not erase an unmatched icon from a counted frame.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool EggRemainder { get; init; }
     internal static DiscoveryProof? Decode(string json)
     {
         if (json.Length == 0) return null;
@@ -80,6 +83,9 @@ public sealed partial class RunJournal : IAsyncDisposable
             CREATE TABLE IF NOT EXISTS discovery_proof (
                 id INTEGER PRIMARY KEY REFERENCES discoveries(id) ON DELETE CASCADE, track TEXT NOT NULL, proof TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS proof_track ON discovery_proof(track);
+            CREATE TABLE IF NOT EXISTS discovery_matches (
+                hint INTEGER PRIMARY KEY REFERENCES discoveries(id) ON DELETE CASCADE,
+                anchor INTEGER NOT NULL REFERENCES discoveries(id) ON DELETE CASCADE);
             CREATE TABLE IF NOT EXISTS cycles (
                 name TEXT NOT NULL, day TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(name,day));
             CREATE TABLE IF NOT EXISTS line_events (

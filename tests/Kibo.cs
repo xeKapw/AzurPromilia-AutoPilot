@@ -73,6 +73,7 @@ internal static partial class Program
         var during = eggHint with { Item = eggHint.Item with { Position = new(158, 100) },
             Proof = Track("replay") with { FirstMs = 13100, LastMs = 13100, Estimate = new(new(90, 100), new(226, 100)) } };
         Check(Ids(knownEgg, during).SequenceEqual([1L]) &&
+            Ids(knownEgg, during with { Proof = during.Proof! with { EggRemainder = true } }).Length == 2 &&
             Ids(knownEgg, during with { Proof = during.Proof! with { Peers = ["part"] } }).Length == 2,
             "a replay midway through a long observation can explain the same egg but not a co-visible fragment");
         var secondEgg = knownEgg with { Item = knownEgg.Item with { Id = 5, Position = new(124, 100) },

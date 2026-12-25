@@ -230,6 +230,39 @@ public sealed class DiscoveryArchive(AtlasInfo atlas, double miniMetersPerPixel,
     private static bool SameIcon(IconHit a, IconHit b) =>
         a.Kind == b.Kind && double.Hypot(a.Dx - b.Dx, a.Dy - b.Dy) <= 2;
 
+    // The map pass only considers frames admitted by the patrol sampler. A
+    // second read adds JPEG-only icons to the same frame's allocation, never
+    // new world votes or samples from before the teleport refresh.
+    internal static int ReplayMap(string folder, long run, string map, DiscoveryVision vision, PatrolSurvey survey,
+        Dictionary<long, PatrolSample> samples, CancellationToken cancel)
+    {
+        string manifest = Path.Combine(folder, "frames.jsonl");
+        if (!File.Exists(manifest)) return 0;
+        if (!KiboResources.Allowed(folder, manifest) || new FileInfo(manifest).Length > 16 * 1024 * 1024)
+            throw new InvalidDataException();
+        int read = 0;
+        foreach (var line in File.ReadLines(manifest).Take(MaxFrames))
+        {
+            cancel.ThrowIfCancellationRequested();
+            var shot = JsonSerializer.Deserialize<Snapshot>(line, JsonSerializerOptions.Web);
+            if (shot == null || shot.Run != run || shot.MapId != map || shot.Hits == null ||
+                !samples.TryGetValue(shot.CapturedMs, out var sample) || shot.Position != sample.Position ||
+                string.IsNullOrWhiteSpace(shot.File) || Path.GetFileName(shot.File) != shot.File ||
+                shot.File.Contains(':') || Path.GetExtension(shot.File) != ".jpg" ||
+                !KiboResources.Allowed(folder, Path.Combine(folder, shot.File))) continue;
+            using var frame = Restore(folder, shot);
+            if (frame == null) continue;
+            var pulses = new List<IconHit>();
+            var icons = vision.ReviewMini(frame, pulses);
+            var extra = ReviewMisses(icons, pulses, shot.Hits, shot.Position, survey);
+            if (extra.Length != 0)
+                samples[shot.CapturedMs] = sample with { Marks = [.. sample.Marks, .. extra.Select((e, i) =>
+                    new PatrolMark($"review-{shot.Sha256}-{i}", e.Icon.Kind, e.Icon.Dx, e.Icon.Dy, e.Icon.Score, false, false))] };
+            read++;
+        }
+        return read;
+    }
+
     private static IconHit? Corroborate(TrackedIcon source, IconHit[] replayed, long capturedMs,
         Dictionary<string, long> verified)
     {
@@ -366,6 +399,15 @@ public sealed class DiscoveryArchive(AtlasInfo atlas, double miniMetersPerPixel,
                 // live detection. A JPG cannot supply the missing world-marker vote.
                 var missed = ReviewMisses(icons, pulses, shot.Hits, shot.Position, Patrol)
                     .Select((m, i) => (m.Icon, m.Site, Track: $"review-{shot.Sha256}-{i}")).ToArray();
+                Dictionary<string, string>? matchedEggs = null;
+                if (missed.Any(m => m.Icon.Kind == DiscoveryVision.Egg) && Patrol is { } patrol &&
+                    patrol.Samples.FirstOrDefault(s => s.CapturedMs == shot.CapturedMs) is { } sample)
+                {
+                    var extra = missed.Where(m => m.Icon.Kind == DiscoveryVision.Egg)
+                        .Select(m => new PatrolMark(m.Track, m.Icon.Kind, m.Icon.Dx, m.Icon.Dy, m.Icon.Score, false, false));
+                    // One allocation across live and replayed marks, leaving the raw sample intact.
+                    matchedEggs = patrol.ProjectEggs(located, sample with { Marks = [.. sample.Marks, .. extra] });
+                }
                 foreach (var (icon, site, track) in missed)
                 {
                     var peers = shot.Hits.Where(h => h.Hit.Kind == icon.Kind).Select(h => h.Track)
@@ -374,8 +416,12 @@ public sealed class DiscoveryArchive(AtlasInfo atlas, double miniMetersPerPixel,
                     if (site is { } point && suspect is { Proof: { } proof } hint)
                         suspect = hint with { Position = point, Detail = "discovery.reviewGlow|1|0",
                             Proof = proof with { Estimate = new(point, point), Unlocated = false } };
-                    if (icon.Kind == DiscoveryVision.Egg && suspect?.Proof is { } evidence &&
-                        PatrolSurvey.CoversEgg(located, evidence)) suspect = null;
+                    if (icon.Kind == DiscoveryVision.Egg && suspect is { Proof: { } evidence } egg && matchedEggs != null)
+                    {
+                        bool covered = matchedEggs.TryGetValue(track, out var owner) &&
+                            (site == null || located.Any(f => f.Proof.Track == owner && f.Position.DistanceTo(site.Value) <= 3));
+                        suspect = covered ? null : egg with { Proof = evidence with { EggRemainder = true } };
+                    }
                     reviewOnly.Add(new(shot.File, shot.Time, shot.Position, icon, suspect));
                 }
                 foreach (var live in shot.Hits)

@@ -85,6 +85,8 @@ public sealed partial class KiboResources
         Func<DiscoveryMeasurement, string?> site, HashSet<long> unresolved)
     {
         var anchor = group[0];
+        if (item.Proof?.EggRemainder == true && anchor.Item.Kind == "discovery.egg" &&
+            item.Item.Source == anchor.Item.Source) return false;
         double meters = item.Item.Position.DistanceTo(anchor.Item.Position);
         bool suspect = ConfirmedKind(item.Item.Kind) != null;
         if (meters > 8 && !unresolved.Contains(item.Item.Id) && !(suspect && unresolved.Contains(anchor.Item.Id))) return false;

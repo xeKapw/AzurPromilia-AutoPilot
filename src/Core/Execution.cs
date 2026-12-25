@@ -617,12 +617,17 @@ public sealed partial class Engine : IAsyncDisposable
                                 failure: (result is "task.unavailable" or "task.failed") && attempt.Reason.Length == 0);
                         }
                         lifetime.ThrowIfCancellationRequested();
+                        if (count != null && (result == "task.partial" ||
+                            retry >= limit && result is "task.failed" or "task.unavailable"))
+                        {
+                            if (job.Plan?.ReviewBatch is { } close) await close(batch, lifetime).ConfigureAwait(false);
+                            return (false, null);
+                        }
                         if (result is "task.failed" or "task.unavailable")
                         {
                             if (retry >= limit)
                             {
                                 partial = true;
-                                if (count != null) return (false, null);
                                 pending.Remove(index);
                                 if (limit > 0) run.Stage("task.exhausted", attempt.RouteName);
                                 break;
@@ -633,7 +638,6 @@ public sealed partial class Engine : IAsyncDisposable
                             continue;
                         }
                         completed = true;
-                        if (count != null && result == "task.partial") return (false, null);
                         partial |= result == "task.partial";
                         if (clock?.FirstEndedMs == null) clock = run;
                         break;
@@ -652,6 +656,12 @@ public sealed partial class Engine : IAsyncDisposable
                 }
                 if (leader.IntervalSec > 0) await RoundInterval(clock, leader.IntervalSec, lifetime).ConfigureAwait(false);
             }
+            // Activity disposal has drained the route's evidence and released the input lease.
+            // Finish the last selected line before a later module can read the journal.
+            if (leader.Plan?.ReviewBatch is { } review &&
+                !jobs[next..end].Any(job => job.Plan?.ReviewBatch != null &&
+                    job.Plugin == leader.Plugin && !job.SkipCompleted(results)))
+                await review(batch, lifetime).ConfigureAwait(false);
         }
         if (count != null) return (true, null);
         lock (_gate)
