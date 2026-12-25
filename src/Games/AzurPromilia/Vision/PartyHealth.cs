@@ -56,6 +56,34 @@ internal static class PartyHealth
         return selected;
     }
 
+    // When all three badges are dim after a teleport, a newly visible number
+    // alone cannot distinguish switching from tapping the current member.
+    // Compare only the digits to the right of the HP slash, never the fill bar.
+    internal static bool MaxHealthChanged(Frame frame, ref byte[]? baseline)
+    {
+        var rect = frame.Content;
+        if (rect.Width < 640 || rect.Height < 360) return false;
+        int x = rect.X + rect.Width / 2, y = rect.Y + (int)Math.Round(rect.Height * .9264);
+        int left = x + (int)Math.Round(rect.Height * .004), right = x + (int)Math.Round(rect.Height * .031);
+        int half = (int)Math.Round(rect.Height * .006);
+        int count = (right - left) * (2 * half + 1);
+        if (baseline != null && baseline.Length != count) return false;
+        var mask = baseline ?? new byte[count];
+        int white = 0, different = 0, index = 0;
+        for (int row = y - half; row <= y + half; row++)
+        for (int col = left; col < right; col++, index++)
+        {
+            int i = row * frame.Stride + col * 4;
+            byte ink = (byte)(frame.Pixels[i] >= 200 && frame.Pixels[i + 1] >= 200 && frame.Pixels[i + 2] >= 200 ? 1 : 0);
+            white += ink;
+            if (baseline == null) mask[index] = ink;
+            else if (mask[index] != ink) different++;
+        }
+        if (white < count * .16 || white > count * .44) return false;
+        baseline ??= mask;
+        return different > count * .06;
+    }
+
     public static unsafe int UltMask(Frame frame)
     {
         var rect = frame.Content;

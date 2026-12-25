@@ -16,27 +16,30 @@ public sealed class EggActivity : IActivity
         job.Targets.Distinct().Count() == job.Targets.Length);
 
     private enum Stage { Depart, Travel, Center, Hover, Land, Ground, Reward }
+    private const int MaxInteractions = 8, MaxScrolls = 5, MaxBlind = 4, BlindIntervalMs = 2400;
     private readonly GameSession _game;
     private readonly AtlasInfo _atlas;
     private volatile EggStop[] _plan;
     private Func<WorldPoint?, EggStop[]>? _rank;
     private readonly EggReader _reader;
     private readonly ConfirmTracker _walking = new(2, 2);
+    private readonly StuckDetector _hoverProgress = new(checkWindowS: .22, spinStallWindowS: 0, minProgressM: .18);
     private readonly Action<EggResult, byte[]?> _record;
     private readonly DateTime _day;
     private readonly string _label;
     private int _index, _waypoint, _retries, _steps, _landings, _interactions;
     private bool _connect, _assigned, _jumped, _alternate, _closing;
     private long _until, _deadline, _lastFrame = -1, _nextRead;
-    private int _discontinuity, _turns;
-    private bool _groundChecked;
+    private int _discontinuity, _turns, _scrolls, _hoverPulseMs;
+    private bool _groundChecked, _walkIn, _facingTapped;
+    private int _pickupFallbacks, _blindAttempts, _lastBlindStep, _lastBlindTurns;
     private Stage _stage;
     private IRouteTravel? _travel;
     private EggLeg _leg = null!;
     private FineApproach _fine = null!;
     private WorldPoint? _hint, _measured;
     private EggReceipt? _before;
-    private long _interactedAt;
+    private long _interactedAt, _menuUntil;
     private sealed record PendingCard(long SeenMs, EggResult Result);
     private PendingCard? _card;
     private sealed record Skip(long Run, string Id);
@@ -79,7 +82,13 @@ public sealed class EggActivity : IActivity
         _leg = _connect ? stop.Preferred : _alternate ? stop.Alternate ?? stop.Direct : stop.Direct;
         _game.Spatial.Attach(null);
         _travel = RouteMovement.Depart(_game, _atlas, _leg.Route, _leg.OriginZ);
-        _waypoint = _landings = _steps = 0;
+        _waypoint = _landings = _steps = _scrolls = 0;
+        _menuUntil = 0;
+        _walkIn = _leg.WalkFrom.HasValue;
+        _facingTapped = false;
+        _lastBlindStep = -1;
+        _lastBlindTurns = 0;
+        _pickupFallbacks = 0;
         _assigned = _jumped = false;
         _hint = _leg.Route.Points[0].Teleport == null ? _measured : null;
         _measured = null;
@@ -87,7 +96,7 @@ public sealed class EggActivity : IActivity
         _stage = Stage.Travel;
         run.Stage(run.Live with { ActiveLine = Current.Id, GoalIndex = _index, Status = "egg.depart",
             Pose = _hint, Target = Current.At, Prediction = null, Rejoin = null },
-            $"{Current.Id} attempt={_retries + 1} via={_leg.Route.Points.Length - 3} " +
+            $"{Current.Id} attempt={_retries + 1} via={_leg.Route.Points.Length - (_leg.LevelFinish ? 2 : 3)} " +
             $"from={_hint} narrow={_leg.Narrow} z={_leg.OriginZ:F2}->{Current.Z:F2} " +
             $"cruise={_leg.Route.Points[0].HoldTarget?.Z:F1} pass={_leg.Route.Points[1].Kind == WaypointKind.Pass}");
     }
@@ -129,7 +138,7 @@ public sealed class EggActivity : IActivity
     {
         bool success = result.Reason == "egg.taken";
         _index++;
-        _retries = _interactions = 0;
+        _retries = _interactions = _blindAttempts = 0;
         _alternate = false;
         Reset(run.NowMs);
         _connect = success && result.Error <= 1.5;
@@ -141,7 +150,7 @@ public sealed class EggActivity : IActivity
 
     private StepResult Retry(RunContext run, string reason)
     {
-        if (_retries >= 1 || _interactions >= 3) return Miss(run, reason);
+        if (_retries >= 1 || _interactions >= MaxInteractions) return Miss(run, reason);
         run.Release();
         double? error = (run.Live.Pose ?? _hint) is { } location ? _atlas.DistanceMeters(location, Current.At) : null;
         int point = _stage == Stage.Travel ? _waypoint + 1 : _waypoint;
@@ -202,8 +211,12 @@ public sealed class EggActivity : IActivity
         if (_stage == Stage.Reward && run.NowMs > _deadline)
         {
             run.Stage("egg.check", $"{Current.Id} attempt={_interactions} noRewardMs={run.NowMs - _interactedAt}");
-            if (_interactions >= 3) return Miss(run, "egg.unverified");
-            Settle(Stage.Ground, run, 12000);
+            if (_interactions >= MaxInteractions) return Miss(run, "egg.unverified");
+            // Keep the search budget and facing history. A missed pickup isn't a new landing.
+            _stage = Stage.Ground;
+            _fine.Clear();
+            _deadline = run.NowMs + 12000;
+            run.Status("egg.search");
         }
         if (run.NowMs > _deadline) return Retry(run, _stage == Stage.Ground ? "egg.noPrompt" : "egg.unstable");
         if (frame == null || frame.Sequence == _lastFrame || frame.CapturedMs < _until ||
@@ -242,7 +255,7 @@ public sealed class EggActivity : IActivity
         if (_game.BlockedReason is { } blocked) return run.Unavailable(blocked);
         // The mount may touch down during the final vertical hold. Recheck on site before another TP.
         if (arrival == Arrival.Unavailable && run.FailureReason == "nav.flightLost" &&
-            _waypoint == points.Length - 1 && points[^1].Position != Current.At &&
+            _waypoint == points.Length - 1 &&
             run.Live.Spatial is { Flying: false } fix && fix.CapturedMs == frame?.CapturedMs &&
             _atlas.DistanceMeters(fix.Position, points[^1].Position) <= .65)
         {
@@ -265,14 +278,17 @@ public sealed class EggActivity : IActivity
     private void Settle(Stage stage, RunContext run, int timeout)
     {
         run.Release();
-        _fine = new(_atlas, stage != Stage.Ground);
+        _fine = new(_atlas, stage != Stage.Ground, justLanded: stage == Stage.Ground);
+        _hoverProgress.Reset();
+        _hoverPulseMs = 0;
         _discontinuity = _game.Discontinuity;
         _stage = stage;
         _steps = _turns = 0;
         _groundChecked = false;
         _until = run.NowMs + 320;
         _deadline = run.NowMs + timeout;
-        run.Status(stage == Stage.Ground ? "egg.search" : "egg.align");
+        if (stage == Stage.Ground) run.Update(run.Live with { Target = Current.At, Status = "egg.search" });
+        else run.Status("egg.align");
     }
 
     private async ValueTask<StepResult> Position(Frame frame, Scene scene, RunContext run, CancellationToken token)
@@ -309,79 +325,134 @@ public sealed class EggActivity : IActivity
         bool offset = _stage == Stage.Hover && Aim != Current.At;
         bool offsetDescent = _stage == Stage.Center && _waypoint == _leg.Route.Points.Length - 1 && Aim != Current.At;
         bool precise = _leg.Narrow || offset || offsetDescent;
-        var stable = _fine.Stable(p, frame.CapturedMs, precise ? .22 : .35);
+        var stable = _fine.Stable(p, frame.CapturedMs, precise ? .22 : .35, scene.HeadingDeg);
         if (stable is not { } here) return StepResult.Continue;
         _measured = here;
         double distance = _atlas.DistanceMeters(here, Aim);
-        if (ground && _interactions >= 3) return Miss(run, "egg.unverified");
-        bool prompt = ground && distance <= 6 && await _reader.Prompt(frame, token).ConfigureAwait(false);
+        int limit = ground && !_leg.WalkFrom.HasValue ? 10 : _stage == Stage.Hover && precise && distance <= .65 ? 18 : 14;
+        if (ground && _interactions >= MaxInteractions) return Miss(run, "egg.unverified");
+        if (ground && distance <= .75) _walkIn = false;
+        bool walkingIn = ground && _walkIn && _fine.WalkingIn(here, Current.At, _leg.WalkFrom);
+        var prompt = ground && distance <= 6 ? _reader.Prompt(frame) : default;
         var cone = _game.Locator.ReadCamera(frame, scene, p, fix.Score);
-        double? camera = cone is { Reliable: true } seen ? seen.Angle : scene.CameraDeg ?? cone?.Angle;
+        bool reliableView = cone is { Reliable: true } || scene.CameraDeg.HasValue;
+        double? camera = cone is { Reliable: true } seen ? seen.Angle : scene.CameraDeg;
+        var (direction, source) = ground ? _fine.GroundView(camera, frame.CapturedMs) :
+            (camera ?? cone?.Angle, reliableView ? ViewSource.Camera : ViewSource.Weak);
+        bool canFace = source is ViewSource.Camera or ViewSource.Arrow or ViewSource.Mouse;
         double bearing = Geometry.Bearing(here, offset ? Current.At : Aim);
-        double? yaw = camera is { } facing ? Geometry.Turn(facing, bearing) : null;
+        double? yaw = direction is { } facing ? Geometry.Turn(facing, bearing) : null;
         if (ground && !_groundChecked)
         {
             _groundChecked = true;
             run.Stage("egg.search", $"{Current.Id} d={distance:F2} bearing={bearing:F0} camera={camera:F0} " +
-                $"heading={scene.HeadingDeg:F0} yaw={yaw:F0} prompt={prompt}");
+                $"heading={scene.HeadingDeg:F0} source={source} yaw={yaw:F0} walkIn={walkingIn} rows={prompt.Rows} selected={prompt.Selected}");
             // The prompt can appear a few frames after the mount icon disappears.
-            if (!prompt && distance <= 1.5)
+            if (prompt.Rows == 0 && distance <= 1.5)
             {
                 _nextRead = frame.CapturedMs + 240;
                 return StepResult.Continue;
             }
         }
-        if (prompt)
+        if (!Usable(frame, run)) return StepResult.Continue;
+        bool blind = ground && prompt.Rows == 0 && !fix.Ambiguous && fix.Score >= .45 && _blindAttempts < MaxBlind &&
+            frame.CapturedMs >= _menuUntil && (_interactions == 0 || frame.CapturedMs - _interactedAt >= BlindIntervalMs) &&
+            FineApproach.BlindOpportunity(_steps, _lastBlindStep,
+                _turns > _lastBlindTurns && yaw is >= -30 and <= 30, _steps >= limit) &&
+            FineApproach.CanReachNest(distance, bearing, scene.HeadingDeg);
+        if (blind || prompt.TryPickup(_pickupFallbacks, _scrolls))
         {
             _before = await _reader.Reward(frame, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             if (!Usable(frame, run)) return StepResult.Continue;
-            _interactions++;
-            _game.Act(run, scene, new(InputKind.Tap, _game.Settings.Bindings["interact"], 800), 850);
-            _stage = Stage.Reward;
-            _interactedAt = run.NowMs;
-            _until = _interactedAt + 850;
-            // Real cards first read at 3.4–3.9 s. Only a missing reward uses the full window.
-            _deadline = _interactedAt + 4700;
-            run.Status("egg.check");
+            Interact(scene, run, prompt);
             return StepResult.Continue;
         }
-        if (!Usable(frame, run)) return StepResult.Continue;
-        if (_stage == Stage.Center && distance <= (offsetDescent ? .4 : _leg.Narrow || _leg.SideEntry ? .65 : 1.1))
+        if (prompt.Wheel != 0)
         {
+            if (_scrolls >= MaxScrolls) return Retry(run, "egg.noPrompt");
+            token.ThrowIfCancellationRequested();
+            Scroll(frame, scene, run, prompt);
+            return StepResult.Continue;
+        }
+        // Keep still while the list animates after a wheel notch.
+        if (ground && frame.CapturedMs < _menuUntil)
+        {
+            _nextRead = frame.CapturedMs + 200;
+            return StepResult.Continue;
+        }
+        bool outerTurn = _stage == Stage.Center && _leg.LevelFinish && _waypoint == _leg.Route.Points.Length - 2;
+        bool readyOutside = outerTurn && _steps >= 4 && !fix.Ambiguous && fix.Score >= .60 &&
+            Math.Max(distance, _atlas.DistanceMeters(p, Aim)) <= .95;
+        if (_stage == Stage.Center && (readyOutside ||
+            distance <= (offsetDescent ? .4 : _leg.Narrow || _leg.SideEntry ? .65 : 1.1)))
+        {
+            if (outerTurn)
+                run.Stage("egg.align", $"{Current.Id} entryError={distance:F2} steps={_steps} " +
+                    $"dropTo={_leg.Route.Points[_waypoint].HoldTarget?.Z:F2} levelFinish=True");
             _stage = Stage.Travel;
             _deadline = run.NowMs + 85000;
             return StepResult.Continue;
         }
+        bool hover = _stage == Stage.Hover;
+        bool exhausted = hover && (_steps >= limit || run.NowMs + 1600 >= _deadline);
+        bool stalled = false;
+        if (hover && !perched && !fix.Ambiguous && fix.Score >= .45)
+        {
+            // Count only commanded motion. Waiting for a stable fix or rotating in place
+            // must not make a slow capture session look like a blocked mount.
+            double u = _atlas.UnitsPerMeter;
+            stalled = _hoverProgress.Update(new(here.X / u, here.Y / u), true, _hoverPulseMs / 1000d,
+                distance) != StuckSeverity.None;
+        }
+        bool nearby = hover && !fix.Ambiguous && fix.Score >= .45 &&
+            FineApproach.CanDropNearby(Math.Max(distance, _atlas.DistanceMeters(p, Aim)),
+                offset, _steps, stalled, exhausted, perched);
         // Re-read the camera after each bounded turn. Neither turn nor walk on a visible prompt.
-        if ((_stage == Stage.Hover || ground && _steps == 0) && !perched && _turns < 4 &&
-            (offset ? distance <= .32 : distance is >= .18 and <= 1.6) && yaw is { } angle && Math.Abs(angle) > 30 &&
-            (cone is { Reliable: true } || scene.CameraDeg.HasValue) && run.NowMs + 1600 < _deadline)
+        bool faceNest = walkingIn || (_stage == Stage.Hover || ground && _steps == 0) &&
+            (offset ? distance <= .32 : distance is >= .18 and <= 1.6);
+        if (faceNest && !perched && !nearby && _turns < (walkingIn ? 6 : 4) &&
+            yaw is { } angle && Math.Abs(angle) > 30 &&
+            canFace && run.NowMs + 1600 < _deadline)
         {
             _turns++;
-            _game.TurnToward(run, scene, angle, 180);
+            _game.TurnToward(run, scene, angle, 180, ground ? _fine.GroundCourse : null);
             _until = run.NowMs + 180;
             _fine.AfterTurn();
-            run.Stage("egg.align", $"{Current.Id} {_stage} d={distance:F2} yaw={angle:F0} turn={_turns}");
+            run.Stage("egg.align", $"{Current.Id} {_stage} d={distance:F2} yaw={angle:F0} turn={_turns} " +
+                $"source={source} heading={scene.HeadingDeg:F0} expected={_fine.GroundCourse.Angle:F0}");
             return StepResult.Continue;
         }
         // Offset waypoints already account for dismount drift. Do not shorten this approach a second time.
         bool aligned = _stage == Stage.Hover && !offset &&
-            _fine.AlignedLanding(distance, bearing, camera, scene.HeadingDeg, _leg.Narrow);
-        if (_stage == Stage.Hover && (aligned || distance <= (precise ? .32 : .62) || perched && offset && distance <= .4 ||
-            !precise && _steps >= 9 && distance <= 1.4))
+            _fine.AlignedLanding(distance, bearing, direction, scene.HeadingDeg, _leg.Narrow);
+        bool normalDrop = aligned || distance <= (precise ? .32 : .62) || perched && offset && distance <= .4 ||
+            !precise && _steps >= 9 && distance <= 1.4;
+        if (hover && (normalDrop || nearby))
         {
-            run.Stage("egg.land", $"{Current.Id} d={_atlas.DistanceMeters(here, Current.At):F2} releaseError={distance:F2} bearing={bearing:F0} camera={camera:F0} " +
-                $"heading={scene.HeadingDeg:F0} yaw={yaw:F0} aligned={aligned}");
+            string reason = normalDrop ? "normal" : perched ? "perched" : exhausted ? "limit" : "stalled";
+            run.Stage("egg.land", $"{Current.Id} d={_atlas.DistanceMeters(here, Current.At):F2} releaseError={distance:F2} bearing={bearing:F0} camera={direction:F0} " +
+                $"heading={scene.HeadingDeg:F0} yaw={yaw:F0} aligned={aligned} reason={reason} steps={_steps} pulseMs={_hoverPulseMs}");
             Dismount(scene, run);
             return StepResult.Continue;
         }
         if (perched) return Retry(run, "egg.unstable");
-        // A nearly centred narrow landing may only need a few more short pulses. Keep the
-        // original hover deadline and the same landing tolerance.
-        int limit = ground ? 10 : _stage == Stage.Hover && precise && distance <= .65 ? 18 : 14;
-        if (_steps >= limit || ground && distance > (_leg.Narrow ? 2 : 4.5))
+        if (_steps >= limit || ground && !walkingIn && distance > (_leg.Narrow ? 2 : 4.5))
             return Retry(run, ground ? "egg.noPrompt" : "egg.unstable");
+        // One short W aligns the arrow. Do not infer camera or walking speed from that tiny displacement.
+        if (ground && !_facingTapped && _steps == 0 && canFace && direction is double view &&
+            FineApproach.NeedsFacingTap(distance, yaw, view, scene.HeadingDeg, _turns > 0, !reliableView))
+        {
+            token.ThrowIfCancellationRequested();
+            int ms = _leg.Narrow ? 30 : 40;
+            _game.Act(run, scene, new(InputKind.Tap, _game.Settings.Bindings["forward"], ms), ms + 320);
+            _facingTapped = true;
+            _until = run.NowMs + ms + 320;
+            _fine.AfterFacingTap(scene.HeadingDeg);
+            run.Stage("egg.align", $"{Current.Id} Ground face={ms}ms d={distance:F2} camera={camera:F0} " +
+                $"heading={scene.HeadingDeg:F0} source={source} view={view:F0}");
+            return StepResult.Continue;
+        }
         if (ground && !_leg.Narrow && _steps >= 6 && !_jumped && distance > .8)
         {
             _jumped = true;
@@ -392,12 +463,14 @@ public sealed class EggActivity : IActivity
         }
         var aim = _stage == Stage.Hover && !offset && yaw is >= -30 and <= 30 && _steps < 8
             ? _fine.Approach(here, Aim, _leg.Narrow) : Aim;
-        var step = _fine.Step(here, aim, camera, _steps++, precise);
+        var step = _fine.Step(here, aim, direction, _steps++, precise && !walkingIn,
+            canFace && (ground || _stage == Stage.Hover && !offset && distance <= 1.6));
         foreach (var key in step.Keys)
             run.Send(new(InputKind.Tap, _game.Settings.Bindings[key], step.Ms));
+        if (hover) _hoverPulseMs += step.Ms;
         _until = run.NowMs + step.Ms + (ground ? 295 : 410);
         run.Stage("egg.adjust", $"{Current.Id} {_stage} d={distance:F2} score={fix.Score:F2} " +
-            $"camera={camera:F0} heading={scene.HeadingDeg:F0} yaw={yaw:F0} {string.Join('+', step.Keys)} {step.Ms}ms");
+            $"camera={camera:F0} heading={scene.HeadingDeg:F0} source={source} yaw={yaw:F0} {string.Join('+', step.Keys)} {step.Ms}ms");
         return StepResult.Continue;
     }
 
@@ -411,12 +484,61 @@ public sealed class EggActivity : IActivity
         run.Status("egg.land");
     }
 
+    private void Scroll(Frame frame, Scene scene, RunContext run, EggPrompt prompt)
+    {
+        _game.Act(run, scene, new(InputKind.Scroll, From: frame.Content.Center, Value: prompt.Wheel), 350);
+        _until = run.NowMs + 350;
+        _menuUntil = _until + 900;
+        _scrolls++;
+        run.Stage("egg.search", $"{Current.Id} rows={prompt.Rows} offset={prompt.Offset} wheel={prompt.Wheel} scroll={_scrolls} " +
+            $"icon={prompt.IconX},{prompt.IconY} score={prompt.Score:F2}");
+    }
+
+    private void Interact(Scene scene, RunContext run, EggPrompt prompt)
+    {
+        _interactions++;
+        bool blind = prompt.Rows == 0;
+        if (blind)
+        {
+            _blindAttempts++;
+            _lastBlindStep = _steps;
+            _lastBlindTurns = _turns;
+        }
+        else if (!prompt.Selected) _pickupFallbacks++;
+        _game.Act(run, scene, new(InputKind.Tap, _game.Settings.Bindings["interact"], 800), 850);
+        _stage = Stage.Reward;
+        _interactedAt = run.NowMs;
+        _until = _interactedAt + 850;
+        // Real cards can take 3.4–3.9 s. A disappearing prompt must get the full reward window.
+        _deadline = _interactedAt + 4700;
+        run.Status("egg.check");
+        run.Stage("egg.check", $"{Current.Id} interact={_interactions} rows={prompt.Rows} scrolls={_scrolls} " +
+            $"icon={prompt.IconX},{prompt.IconY} score={prompt.Score:F2} " +
+            $"mode={(blind ? "blind" : prompt.Selected ? "selected" : "fallback")} blind={_blindAttempts} steps={_steps}");
+    }
+
     private async ValueTask<StepResult> CheckReward(Frame frame, RunContext run, CancellationToken token)
     {
         _nextRead = frame.CapturedMs + 250;
         var receipt = await _reader.Reward(frame, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
-        if (!Usable(frame, run) || receipt.ChangedFrom(_before!) is not { } area) return StepResult.Continue;
+        if (!Usable(frame, run)) return StepResult.Continue;
+        if (receipt.ChangedFrom(_before!) is not { } area)
+        {
+            if (_interactions >= MaxInteractions || frame.CapturedMs - _interactedAt < 1050) return StepResult.Continue;
+            // Herbs share the pickup icon. Keep the original reward baseline across the whole list.
+            var prompt = _reader.Prompt(frame);
+            bool pickup = prompt.TryPickup(_pickupFallbacks, _scrolls);
+            // Give a disappearing icon the complete reward window. Further blind attempts
+            // require a new position/facing check in the ground search.
+            if (prompt.Rows == 0 || !pickup && _scrolls >= MaxScrolls) return StepResult.Continue;
+            if (await _game.ReadWorldAsync(frame, token).ConfigureAwait(false) is not
+                { InCombat: false, Mounted: false } scene || !Usable(frame, run)) return StepResult.Continue;
+            token.ThrowIfCancellationRequested();
+            if (pickup) Interact(scene, run, prompt);
+            else Scroll(frame, scene, run, prompt);
+            return StepResult.Continue;
+        }
         var confirmed = DateTimeOffset.UtcNow;
         run.Stage("egg.check", $"{Current.Id} attempt={_interactions} rewardMs={frame.CapturedMs - _interactedAt} " +
             $"center={area == receipt.Center}");

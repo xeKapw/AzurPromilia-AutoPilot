@@ -2,6 +2,40 @@ using Apap.Core;
 
 namespace Apap.Games.AzurPromilia.Vision;
 
+public readonly record struct EggPrompt(int Rows, int Offset)
+{
+    internal const int FirstY = 569, SecondY = 623, Pitch = SecondY - FirstY;
+    internal const double MinScore = .66;
+    public int IconX { get; init; }
+    public int IconY { get; init; }
+    public double Score { get; init; }
+    public bool Selected => Rows > 0 && Offset == 0;
+    public int Wheel => -120 * Math.Sign(Offset);
+
+    // Highlighted icons move left from x=1178 to x=1170. Y varies with the list.
+    // When only unselected icons are visible, Y is a hint for a single wheel notch.
+    internal static EggPrompt FromIcons(ReadOnlySpan<(double Score, int X, int Y)> icons)
+    {
+        int rows = 0;
+        EggPrompt best = default;
+        foreach (var (score, x, y) in icons)
+        {
+            if (!(score >= MinScore)) continue;
+            int offset = (int)Math.Round((y - SecondY) / (double)Pitch);
+            if (Math.Abs(x - 1170) <= 3) offset = 0;
+            else if (offset == 0) offset = 1;
+            if (rows == 0 || Math.Abs(offset) < Math.Abs(best.Offset) ||
+                Math.Abs(offset) == Math.Abs(best.Offset) && score > best.Score)
+                best = new(0, offset) { IconX = x, IconY = y, Score = score };
+            rows++;
+        }
+        return best with { Rows = rows };
+    }
+
+    public bool TryPickup(int fallbacks, int scrolls) => Selected ||
+        Rows > 0 && fallbacks < 2 && (Math.Abs(IconX - 1178) > 3 || scrolls > fallbacks);
+}
+
 public sealed record EggReceipt(string Card, string Loot, PixelRect Center, PixelRect Side)
 {
     public PixelRect? ChangedFrom(EggReceipt before) =>

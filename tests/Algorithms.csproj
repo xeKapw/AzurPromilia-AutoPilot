@@ -43,6 +43,7 @@
     <Compile Include="../src/Games/AzurPromilia/HomeSchedule.cs" Link="HomeSchedule.cs"/>
     <Compile Include="../src/Games/AzurPromilia/HomeHarvest.cs" Link="HomeHarvest.cs"/>
     <Compile Include="../src/Games/AzurPromilia/KiboAssociations.cs" Link="KiboAssociations.cs"/>
+    <Compile Include="../src/Games/AzurPromilia/SiteCoverage.cs" Link="SiteCoverage.cs"/>
     <Compile Include="../src/Games/AzurPromilia/DiscoveryIndex.cs" Link="DiscoveryIndex.cs"/>
     <Compile Include="../src/Games/AzurPromilia/WikiMap.cs" Link="WikiMap.cs"/>
     <Compile Include="../src/Games/AzurPromilia/PatrolSurvey.cs" Link="PatrolSurvey.cs"/>

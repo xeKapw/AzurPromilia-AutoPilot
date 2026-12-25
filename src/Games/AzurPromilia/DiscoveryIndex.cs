@@ -25,6 +25,16 @@ public sealed record DiscoverySnapshot(IReadOnlyList<Discovery> Rows,
         (eggs && d.Kind == "discovery.egg" || special && d.Kind == "discovery.special") &&
         !Unlocated(d)).ToArray();
 
+    // These pins are for drawing only. They must not enter the capture or navigation target list.
+    public IEnumerable<OverlayPin> PatrolPreviews(AtlasInfo atlas, DateTime day, long run)
+    {
+        var source = KiboResources.Origin(run);
+        foreach (var item in Rows)
+            if (item.Source == source && item.MapId == atlas.Id && KiboResources.PreviewKind(item) is { } kind &&
+                ScanDay(item.Time) == day && atlas.Contains(item.Position) && !Unlocated(item))
+                yield return new(item.Position, kind);
+    }
+
     internal HashSet<long> FirstSightings { get; init; } = [];
     public bool IsFirstSighting(long id) => FirstSightings.Contains(id);
 }
@@ -39,6 +49,10 @@ public sealed partial class KiboResources
         SuspectEgg => "discovery.egg",
         _ => null
     };
+
+    internal static string? PreviewKind(Discovery item) =>
+        string.IsNullOrEmpty(item.Review) && item.Detail.StartsWith("discovery.patrolPreview|", StringComparison.Ordinal)
+            ? ConfirmedKind(item.Kind) : null;
 
     private readonly Lock _gate = new();
     private long _revision = -1;
@@ -85,6 +99,8 @@ public sealed partial class KiboResources
         Func<DiscoveryMeasurement, string?> site, HashSet<long> unresolved)
     {
         var anchor = group[0];
+        if (item.Proof?.EggRemainder == true && anchor.Item.Kind == "discovery.egg" &&
+            item.Item.Source == anchor.Item.Source) return false;
         double meters = item.Item.Position.DistanceTo(anchor.Item.Position);
         bool suspect = ConfirmedKind(item.Item.Kind) != null;
         if (meters > 8 && !unresolved.Contains(item.Item.Id) && !(suspect && unresolved.Contains(anchor.Item.Id))) return false;

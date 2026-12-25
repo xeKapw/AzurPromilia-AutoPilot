@@ -138,7 +138,7 @@ internal sealed partial class Workbench
                         return new
                         {
                             id = chest.ChestId, x = chest.ChestPosition.X, y = chest.ChestPosition.Y,
-                            done = _chestLedger.IsCompletedForCycle(chest.ChestId, cycleDate),
+                            done = entry != null && DailyChestLedger.IsCollectedStatus(entry.Status),
                             record = entry == null ? null : new
                             {
                                 status = entry.Status.ToString(), entry.Attempts, entry.ElapsedSeconds, entry.RecordedAtUtc

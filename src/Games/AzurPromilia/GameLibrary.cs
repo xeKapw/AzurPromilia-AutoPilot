@@ -407,6 +407,15 @@ public sealed class GameLibrary
                     : PlaylistRoutes.PackageKey(prefix, Path.GetRelativePath(folder, path));
                 if (!PackFiles.ValidName(Path.GetFileNameWithoutExtension(path))) throw new DataError("route.invalid");
                 var route = CheckStored(raw);
+                // Low20 v1.2.1 shares valley 02's old takeoff through the tree. Apply the
+                // bundled detour in memory only while every original waypoint still matches.
+                if (source == RouteSource.Workshop && prefix == "workshop-apap-low20-20261220" &&
+                    route is { MapId: "sprout-valley", Id: "egg99-100-02", Revision: 2, Flight: true, SpatialVersion: null } &&
+                    _library.TryGetValue(PlaylistRoutes.PackageKey("builtin", "sprout-valley/egg99-100-02.json"), out var bundled) &&
+                    bundled.Route is { Revision: 3, Points: [var start, _, _, ..] } &&
+                    route.MapVersion == bundled.Route.MapVersion && route.Points[0] == start &&
+                    route.Points.Skip(1).SequenceEqual(bundled.Route.Points.Skip(3)))
+                    route = route with { Points = [.. bundled.Route.Points] };
                 route = route with { Id = id, BaseHash = null };
                 if (!_library.TryAdd(id, (route, source, path, digest))) _log.Add("route.duplicate", raw.Name);
             }

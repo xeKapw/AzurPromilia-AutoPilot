@@ -15,6 +15,54 @@ internal static partial class Program
         Check(EggTargets.Match(nests, nestMap, new(14, 5)) == null &&
             EggTargets.Match(nests, nestMap, new(30, 5)) == null, "egg.receiptNoGuess");
         var vocabulary = new EggWords(["Egg"], ["Found", "x1"], ["Sell"]);
+        Check(EggPrompt.FromIcons([(.81, 1178, 569), (.80, 1170, 623)]) is { Rows: 2, Selected: true, Wheel: 0 },
+            "egg.currentRowWinsOverStrongerIcon");
+        Check(EggPrompt.FromIcons([(.91, 1170, 569)]) is { Rows: 1, Selected: true, Wheel: 0 } &&
+            EggPrompt.FromIcons([(.82, 1172, 568), (.9, 1180, 623)]) is { Rows: 2, Selected: true, IconY: 568 },
+            "egg.highlightFollowsIconNotRow");
+        Check(EggPrompt.FromIcons([(.8, 1178, 515), (.8, 1178, 569), (.8, 1170, 623), (.8, 1178, 677)])
+                is { Rows: 4, Selected: true } &&
+            EggPrompt.FromIcons([(.8, 1170, 623), (.8, 1178, 677), (.8, 1178, 731), (.8, 1178, 785)])
+                is { Rows: 4, Selected: true }, "egg.fourPickups");
+        Check(EggPrompt.FromIcons([(.8, 1178, 515)]) is { Offset: -2, Wheel: 120, Selected: false } &&
+            EggPrompt.FromIcons([(.8, 1178, 785)]) is { Offset: 3, Wheel: -120, Selected: false },
+            "egg.outerRowsOneNotch");
+        Check(EggPrompt.FromIcons([(.91, 1178, 515), (.75, 1178, 677)]) is { Rows: 2, Offset: 1, Wheel: -120 },
+            "egg.nearestPickupAcrossGaps");
+        var uncertain = EggPrompt.FromIcons([(.78, 1174, 596)]);
+        var unselected = EggPrompt.FromIcons([(.81, 1178, 569)]);
+        Check(uncertain.TryPickup(0, 0) && uncertain.TryPickup(1, 0) && !uncertain.TryPickup(2, 0) &&
+            !unselected.TryPickup(0, 0) && unselected.TryPickup(0, 1) && !unselected.TryPickup(1, 1) &&
+            unselected.TryPickup(1, 2) && !unselected.TryPickup(2, 3) &&
+            EggPrompt.FromIcons([(.8, 1170, 569)]).TryPickup(2, 2), "egg.limitedFallbackThenNormalSelection");
+        Check(EggPrompt.FromIcons([(.4, 1178, 569), (.65, 1170, 623)]) is { Rows: 0, Selected: false, Wheel: 0 } &&
+            !default(EggPrompt).TryPickup(0, 1),
+            "egg.noPickupNoInput");
+        Check(FineApproach.CanReachNest(.3, 180, null) && FineApproach.CanReachNest(1.2, 350, 12) &&
+            !FineApproach.CanReachNest(1.3, 0, 0) && !FineApproach.CanReachNest(.6, 90, 130) &&
+            !FineApproach.CanReachNest(.45, 90, null), "egg.closeAndFacingForBlindPickup");
+        Check(FineApproach.BlindOpportunity(0, -1, false, false) &&
+            !FineApproach.BlindOpportunity(0, 0, false, false) &&
+            FineApproach.BlindOpportunity(0, 0, true, false) &&
+            !FineApproach.BlindOpportunity(4, 3, false, false) &&
+            FineApproach.BlindOpportunity(5, 3, false, false) &&
+            FineApproach.BlindOpportunity(10, 9, false, true) &&
+            !FineApproach.BlindOpportunity(10, 10, false, true), "egg.spaceBlindAttemptsAcrossSearch");
+        Check(!FineApproach.CanDropNearby(.52, false, 4, true, false, false) &&
+            !FineApproach.CanDropNearby(.52, false, 10, false, false, false) &&
+            FineApproach.CanDropNearby(.52, false, 10, true, false, false) &&
+            !FineApproach.CanDropNearby(.68, false, 10, true, false, false),
+            "egg.stallRequiresSeveralAdjustmentsAndCloseFix");
+        Check(FineApproach.CanDropNearby(.45, false, 18, false, true, false) &&
+            FineApproach.CanDropNearby(.76, false, 14, false, true, false) &&
+            !FineApproach.CanDropNearby(.81, false, 14, false, true, false) &&
+            FineApproach.CanDropNearby(.60, false, 0, false, false, true),
+            "egg.tryDismountBeforeRetry150118");
+        Check(FineApproach.CanDropNearby(.48, true, 14, false, true, false) &&
+            !FineApproach.CanDropNearby(.51, true, 18, true, true, true),
+            "egg.protectOffsetDrop");
+        Check(vocabulary.Match([new("Found Herb", new(20, 10, 60, 15))], new(0, 0, 100, 60), true) == null,
+            "egg.herbIsNotReward");
         Check(vocabulary.Name("Found: [Blue Egg] x1") == "BlueEgg", "egg.lootName");
         Check(vocabulary.Name("Egg") == null && vocabulary.Name("Sell Blue Egg") == null &&
             vocabulary.Name("Rare Egg") == "RareEgg", "egg.noInventedName");
@@ -70,8 +118,16 @@ internal static partial class Program
             var catalog = new KiboMap(id, "1", [Site("a", 0), Site("b", 3), Site("c", 25)]);
             Discovery Row(int key, double dx, string kind = "discovery.egg") =>
                 new(key, reset, kind, At(dx), id, "patrol", "");
-            Nest[] Eligible(params Discovery[] rows) => EggTargets.Today(catalog, atlas, new(rows,
+            (Nest[] Pending, HashSet<string> Marked) Targets(params Discovery[] rows) => EggTargets.Today(catalog, atlas, new(rows,
                 new Dictionary<long, DiscoveryMeasurement>()), day);
+            Nest[] Eligible(params Discovery[] rows) => Targets(rows).Pending;
+            var marked = Targets(Row(31, 0), Row(32, 0, "discovery.suspectEgg") with { Review = "caught" },
+                Row(33, 3) with { Review = "falsePositive" }, Row(34, 25) with { Review = "caught", Time = reset.AddTicks(-1) },
+                Row(35, 1.5) with { Review = "caught" }, Row(36, 3, "discovery.special") with { Review = "caught" },
+                Row(37, 25) with { Review = "caught", MapId = "other" }, Row(38, 25));
+            Check(marked.Marked.SetEquals(["a"]) && marked.Pending is [{ Id: "c" }], "egg.manualMarkByNestAndDay");
+            var undone = Targets(Row(39, 3) with { Review = "" });
+            Check(undone.Marked.Count == 0 && undone.Pending is [{ Id: "b" }], "egg.undoManualMark");
             Check(Eligible(Row(1, 0) with { Time = reset.AddMilliseconds(-1) }).Length == 0, "egg.scanDay");
             Check(Eligible(Row(2, .2, "discovery.suspectEgg"), Row(3, 0), Row(4, .1))
                 is [{ Id: "a", Suspect: false }], "egg.distinct");
@@ -123,6 +179,66 @@ internal static partial class Program
             Close(Geometry.Bearing(drop, At(0)), 315, "egg.releaseFacesNorthWest");
             Close(atlas.DistanceMeters(drop, At(0)) - .52,
                 1.8 * Math.Sqrt(2) * atlas.MetersPerPixel / u, "egg.offsetInAtlasPixels");
+            var north = FineApproach.LandingPoint(atlas, At(0), [0, -10]);
+            var release = FineApproach.ReleasePoint(atlas, At(0), [0, -10]);
+            Close(Geometry.Bearing(north, At(0)), 180, "egg.walkSouth");
+            Close(atlas.DistanceMeters(north, At(0)), 10 * atlas.MetersPerPixel / u, "egg.northTenPixels");
+            Close(atlas.DistanceMeters(release, north), .52, "egg.releaseBeyondLanding");
+            var ground = new FineApproach(atlas, false);
+            Check(ground.WalkingIn(north, At(0), north) && ground.WalkingIn(release, At(0), north) &&
+                !ground.WalkingIn(At(0), At(0), north) && !ground.WalkingIn(At(2), At(0), north) &&
+                !ground.WalkingIn(north, At(0), null) && !fine.WalkingIn(north, At(0), north),
+                "egg.walkOnlyOnAuthoredGroundSegment");
+            Check(ground.Step(north, At(0), 180, 0, false, true) is { Keys: ["forward"], Ms: <= 185 },
+                "egg.walkBackToNest");
+            Check(FineApproach.NeedsFacingTap(.86, -15, 318, 8, true) &&
+                FineApproach.NeedsFacingTap(.52, 17, 332, 293, true) &&
+                FineApproach.NeedsFacingTap(3, 0, 180, null, true), "egg.faceAfterTurn");
+            Check(!FineApproach.NeedsFacingTap(.35, 0, 318, 8, true) &&
+                !FineApproach.NeedsFacingTap(.86, -60, 4, 8, true) &&
+                !FineApproach.NeedsFacingTap(.86, -25, 4, 339, true) &&
+                !FineApproach.NeedsFacingTap(.86, 0, 358, 5, true) &&
+                !FineApproach.NeedsFacingTap(.86, 0, 180, null, false), "egg.skipUnsafeOrRedundantTap");
+            Check(FineApproach.NeedsFacingTap(.8, -4, 2, 2, false, true) &&
+                !FineApproach.NeedsFacingTap(.38, 0, 2, 2, true, true) &&
+                !FineApproach.NeedsFacingTap(.8, 31, 2, 2, true, true), "egg.estimatedTapBounds");
+            Check(FineApproach.StableArrow(357, 4, null, null) == 4 &&
+                FineApproach.StableArrow(120, 148, null, null) == null &&
+                FineApproach.StableArrow(null, 120, null, null) == null, "egg.arrowConsistency");
+            Check(FineApproach.StableArrow(358, 2, 359, 45) == null &&
+                FineApproach.StableArrow(160, 158, 0, 75) == null &&
+                FineApproach.StableArrow(358, 2, 90, 45) == 2, "egg.rejectStaleArrowAllowLandingError");
+            var landing = new FineApproach(atlas, false, justLanded: true);
+            Check(landing.GroundView(350, 100) == (350.0, ViewSource.Camera), "egg.cameraPriority");
+            landing.GroundCourse.Turn(Geometry.TurnPixels(105, 10), 10);
+            Check(landing.GroundView(null, 500) == (36.0, ViewSource.Mouse) &&
+                landing.GroundView(null, 2700) == (null, ViewSource.Probe) &&
+                landing.GroundView(87, 2800) == (87.0, ViewSource.Camera), "egg.clippedTurnExpiryAndRecovery");
+            (double? Angle, ViewSource Source) WithHeading(FineApproach approach)
+            {
+                approach.Stable(At(0), 100, .22, 358);
+                approach.Stable(At(0), 190, .22, 359);
+                approach.Stable(At(0), 280, .22, 2);
+                return approach.GroundView(null, 280);
+            }
+            Check(WithHeading(new(atlas, false, justLanded: true)) == (2.0, ViewSource.Arrow) &&
+                WithHeading(new(atlas, false)).Angle == null &&
+                WithHeading(new(atlas, true, justLanded: true)).Angle == null, "egg.onlyNewGroundLanding");
+            foreach (double axis in new[] { 0.0, 45.0, 90.0, 180.0 })
+            {
+                var approach = new FineApproach(atlas, false, justLanded: true);
+                approach.Step(At(0), At(1), 90 - axis, 0, true);
+                Check((WithHeading(approach).Source == ViewSource.Arrow) == (axis == 0),
+                    "egg.arrowOnlyOnStraightForwardAxis");
+            }
+            var turned = new FineApproach(atlas, false, justLanded: true);
+            turned.AfterTurn();
+            Check(WithHeading(turned).Angle == null, "egg.noArrowImmediatelyAfterTurn");
+            turned.AfterFacingTap(315);
+            Check(WithHeading(turned).Source == ViewSource.Arrow, "egg.arrowAfterAlignment");
+            Check(new FineApproach(atlas, true).Step(At(0), At(1), 64, 0, false, true).Keys is ["forward"] &&
+                new FineApproach(atlas, true).Step(At(0), At(1), 44, 0, false, true).Keys is ["forward", "right"],
+                "egg.forwardOnFinalApproachOnlyWithinCone");
             Check(fine.AlignedLanding(.74, 168, 163, 160, true) &&
                 fine.AlignedLanding(.77, 3, 355, 358, true), "egg.forwardShift");
             Check(!fine.AlignedLanding(.75, 100, 100, 10, true) &&

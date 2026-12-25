@@ -26,7 +26,7 @@ function EggMap({ atlas, data, current, focus, hovered, toggle, showRecord, jump
 }) {
   const view = useTaskMap(atlas, 'egg')
   const { map, box, prefs: { layers } } = view
-  const { sites } = useKibo(layers.eggSites ? atlas?.id : undefined)
+  const { sites, visited } = useKibo(layers.eggSites ? atlas?.id : undefined)
   const reveal = layers.nests ? '' : focus
   const markers = useMemo(() => eggMarkers(data, layers.nests, layers.taken, reveal), [data, layers.nests, layers.taken, reveal])
   const fixed = useMemo(() => ({
@@ -45,6 +45,7 @@ function EggMap({ atlas, data, current, focus, hovered, toggle, showRecord, jump
     for (const stop of data.stops) {
       if (!stop.path.length) continue
       L.polyline(stop.path.map(latLng), planStroke('air', false)).addTo(group)
+      if (stop.walk) L.polyline(stop.walk.map(latLng), planStroke('ground', false)).addTo(group)
       L.circleMarker(latLng(stop.path[0]), { pane: mapPanes.route, color: '#fff', weight: 1.4,
         radius: 3.5, fillOpacity: 1, fillColor: plannedColor, interactive: false }).addTo(group)
     }
@@ -54,7 +55,7 @@ function EggMap({ atlas, data, current, focus, hovered, toggle, showRecord, jump
     if (!map || !layers.path || !hovered) return
     const stop = data?.stops.find(s => s.id === hovered)
     if (!stop?.path.length) return
-    const line = L.polyline(stop.path.map(latLng), planStroke('air', true)).addTo(map)
+    const line = L.polyline((stop.walk ? [...stop.path, ...stop.walk] : stop.path).map(latLng), planStroke('air', true)).addTo(map)
     return () => { line.remove() }
   }, [map, data, layers.path, hovered])
   useEffect(() => {
@@ -63,9 +64,9 @@ function EggMap({ atlas, data, current, focus, hovered, toggle, showRecord, jump
     for (const site of markers.receipts) {
       const icon = L.divIcon({ className: 'taken-egg' + (site.id === focus ? ' focused' : ''),
         iconSize: [20, 24], iconAnchor: [10, 12] })
-      const title = t('find.eggThief') + ' · ' + site.id.split(':').at(-1)
-      L.marker(latLng(site.at), { icon, title })
-        .on('click', () => showRecord(site.id)).addTo(group)
+      const title = t(site.manual ? 'find.caught' : 'find.eggThief') + ' · ' + site.id.split(':').at(-1)
+      const marker = L.marker(latLng(site.at), { icon, title, autoPanOnFocus: false, keyboard: !site.manual }).addTo(group)
+      if (!site.manual) marker.on('click', () => showRecord(site.id))
     }
     for (const site of markers.targets) {
       const number = markers.order.get(site.id)
@@ -83,9 +84,9 @@ function EggMap({ atlas, data, current, focus, hovered, toggle, showRecord, jump
   }, [map, data, focus, current, toggle, showRecord, markers])
   return <div className="canvas">
     <div ref={box} className="map-surface" aria-label={t('map.title')} />
-    {map && layers.eggSites && <KiboSites map={map} data={fixed} events={view.events} pane={mapPanes.features}
+    {map && layers.eggSites && <KiboSites map={map} data={{ ...fixed, visited }} events={view.events} pane={mapPanes.features}
       selected={pinned?.kind === 'egg' && !view.menu ? String(pinned.id) : undefined}/>}
-    <TaskMapControls view={view} changeMap={changeMap} mapLocked={running} points={points}
+    <TaskMapControls view={view} changeMap={changeMap} mapLocked={running} points={points} visited={visited}
       request={jump?.mapId === atlas?.id ? jump?.points : undefined}/>
   </div>
 }

@@ -179,11 +179,13 @@ internal sealed partial class Workbench
             bool review = scope is "images" or "legacy";
             bool files = scope is "logs" or "exports" or "shots" or "cache" or "toolCache";
             bool eggs = scope is "eggImages" or "eggJaImages";
-            if (!(review || files || eggs || scope == "history") || !(review && days == 0) && days is not (1 or 3 or 7 or 15 or 30))
+            bool allPatrol = scope == "allPatrol" && days == 0;
+            if (!allPatrol && (!(review || files || eggs || scope == "history") ||
+                !(review && days == 0) && days is not (1 or 3 or 7 or 15 or 30)))
                 throw new DataError("error.json");
             var cutoff = DateTimeOffset.UtcNow.AddDays(-days).ToLocalTime();
-            var history = scope == "history" ? await _journal.HistoryAsync(Patrol.Spec.Id, KiboResources.ScanKinds,
-                cutoff, JapaneseClient.Locale, cancel).ConfigureAwait(false) : null;
+            var history = allPatrol || scope == "history" ? await _journal.HistoryAsync(Patrol.Spec.Id, KiboResources.ScanKinds,
+                cutoff, JapaneseClient.Locale, cancel, allPatrol: allPatrol).ConfigureAwait(false) : null;
             var images = review ? KiboResources.ReviewFiles(_root, cutoff, cancel, scope == "legacy") : null;
             string fileRoot = _root;
             if (scope == "toolCache")
@@ -212,7 +214,7 @@ internal sealed partial class Workbench
         if (plan.History != null)
         {
             await _journal.HistoryAsync(Patrol.Spec.Id, KiboResources.ScanKinds, plan.Cutoff,
-                JapaneseClient.Locale, cancel, plan.History).ConfigureAwait(false);
+                JapaneseClient.Locale, cancel, plan.History, allPatrol: plan.Scope == "allPatrol").ConfigureAwait(false);
             return new { count = 0, bytes = 0L, skipped = 0 };
         }
         if (plan.Scope == "cache")

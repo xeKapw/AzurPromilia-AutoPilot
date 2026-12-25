@@ -218,6 +218,8 @@ public sealed partial class TimedFlight : IRouteTravel
         }
         _wasControlling = true;
         var here = _position.Position;
+        if (_game.Scanner?.WaitForRefresh(_rotation, frame, scene, run, _game) == true)
+            return Arrival.Approaching;
         if (run.Live.Height is { Model: "timed", Z: double z } observation && observation.AtMs == frame.CapturedMs &&
             _vertical.Pending && _vertical.HasDisplacement)
             run.Update(run.Live with { Height = observation with { TargetZ = z + RemainingLift } });

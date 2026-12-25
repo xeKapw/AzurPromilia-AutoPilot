@@ -4,7 +4,7 @@ using Apap.Games.AzurPromilia.Vision;
 
 namespace Apap.Plugins.Patrol;
 
-public sealed record ExploreOptions(bool Locate, bool Scan, bool Rotate);
+public sealed record ExploreOptions(bool Locate, bool Scan, bool Rotate, int Radius = 60);
 
 // Interactive map controls share the engine lease. This activity has no scheduled completion
 // and must never drive page navigation, close overlays, or restart the game.
@@ -22,6 +22,8 @@ public sealed class Exploration(Settings settings, GameAssets assets, ReadText r
     private readonly Queue<WorldPoint> _coverage = new();
     private WorldPoint[]? _coverageSnapshot;
     private WorldPoint? _lastScan;
+    private DateOnly _scanDay;
+    private int _scanRadius;
     private GameVision? _vision;
     private MapLocator? _locator;
     private PatrolScanner? _scanner;
@@ -44,6 +46,7 @@ public sealed class Exploration(Settings settings, GameAssets assets, ReadText r
     public async ValueTask<StepResult> AdvanceAsync(Frame? frame, RunContext run, CancellationToken cancel)
     {
         var mode = Options;
+        int radius = mode.Radius == 90 ? 90 : 60;
         var status = device();
         if (frame == null || status.CaptureId != frame.CaptureId)
         {
@@ -95,11 +98,9 @@ public sealed class Exploration(Settings settings, GameAssets assets, ReadText r
             if (check == PositionCheck.Accept && _position.Position is { } point)
             {
                 if (mode.Scan && _scanner?.Disabled == true) live = live with { Status = "discovery.disabled" };
-                run.Measure(point, fix!.Score, live);
-                if (mode.Scan && !_rotation.LightEffect(frame.CapturedMs))
-                {
-                    Scan(frame, scene, point, run);
-                }
+                var score = fix!.Score;
+                bool scanned = mode.Scan && !_rotation.LightEffect(frame.CapturedMs) && Scan(frame, scene, point, run, score, radius);
+                run.Measure(point, score, live, scanned ? radius : 0);
             }
             else
             {
@@ -114,23 +115,28 @@ public sealed class Exploration(Settings settings, GameAssets assets, ReadText r
         else run.Update(live with { Status = status.Foreground ? "task.explore" : "device.focus" });
 
         cancel.ThrowIfCancellationRequested();
-        if (mode.Rotate && device().Foreground) _rotation.Refresh(run, scene.FrameId);
+        if (mode.Rotate && device().Foreground)
+            _rotation.Refresh(run, scene.FrameId, mode.Scan && _scanner is { Disabled: false } ? radius : 0);
         return StepResult.Continue;
     }
 
-    private void Scan(Frame frame, Scene scene, WorldPoint point, RunContext run)
+    private bool Scan(Frame frame, Scene scene, WorldPoint point, RunContext run, double score, int radius)
     {
         _scanner ??= new PatrolScanner(assets.Atlas, 1 / settings.MiniPixelsPerMeter,
             assets.ModelRoot, settings.ReviewMeters, exploring: true, read: readText, locale: settings.GameLocale);
-        _scanner.Scan(frame, scene, point, run);
-        if (_scanner.ScannedFrame != frame.Sequence || _lastScan is { } last && point.DistanceTo(last) < 6) return;
+        _scanner.Scan(frame, scene, point, run, score);
+        if (_scanner.ScannedFrame != frame.Sequence) return false;
+        var day = GameDay.Today;
+        if (_scanDay == day && _scanRadius == radius && _lastScan is { } last && point.DistanceTo(last) < 6) return false;
         lock (_coverage)
         {
+            if (_scanDay != day || _scanRadius != radius) _coverage.Clear();
             if (_coverage.Count >= 1024) _coverage.Dequeue();
             _coverage.Enqueue(point);
             _coverageSnapshot = null;
         }
-        _lastScan = point;
+        (_lastScan, _scanDay, _scanRadius) = (point, day, radius);
+        return true;
     }
 
     public void Dispose()

@@ -154,13 +154,16 @@ export function usePointAnchor(map: L.Map, point: Point, found: boolean, close: 
   return box
 }
 
-export function PointCard({ map, card, items, close, locate }: {
+export function PointCard({ map, card, items, close, locate, visited }: {
+  visited?: ReadonlySet<string>
   map: L.Map; card: Card; items: Discovery[]; close: () => void; locate: (point: Point) => void
 }) {
-  const { item, expanded } = card
+  const { item: original, expanded } = card
+  const mark = 'position' in original ? items.find(d => d.id === original.id) : undefined
+  const item = mark ?? original
   const found = 'position' in item
-  const mark = found ? items.find(d => d.id === item.id) : undefined
-  const point = found ? displayPoint(mark ?? item) : item
+  const scanned = !found && visited?.has(item.id)
+  const point = found ? displayPoint(item) : item
   const box = usePointAnchor(map, point, found, close)
   if (found && !mark) return null
   const title = found ? t(item.kind) : item.category || t('kibo.' + item.kind)
@@ -168,13 +171,14 @@ export function PointCard({ map, card, items, close, locate }: {
     aria-label={title} onContextMenu={e => e.preventDefault()}>
     <section className="point-content">
       <div className="finding-kind">
-        {found ? <DiscoveryIcon kind={markerType(item)}/> : <i className={siteClass(item)}/>}
+        {found ? <DiscoveryIcon kind={markerType(item)}/> : <i className={siteClass(item) + (scanned ? ' visited' : '')}/>}
         <strong className="fill">{title}</strong>
+        {scanned && <span className="tag">{t('kibo.visited')}</span>}
         {mark?.review && (mark.eggThief && expanded ? <EggReceiptLink item={mark} className="tag"/> :
           <span className="tag">{t(mark.eggThief ? 'find.eggThief' : 'find.' + mark.review)}</span>)}
         {expanded && <IconButton icon={X} label={t('common.close')} onClick={close}/>}
       </div>
-      {found ? <DiscoveryPreview item={mark!} expanded={expanded}/> : <SiteDetail site={item} expanded={expanded} locate={locate}/>}
+      {found ? <DiscoveryPreview item={item} expanded={expanded}/> : <SiteDetail site={item} expanded={expanded} locate={locate}/>}
     </section>
   </aside>
 }

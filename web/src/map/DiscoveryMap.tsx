@@ -11,10 +11,10 @@ import {
   ChevronDown, MapPinned,
   MapPinPlus, PanelRightClose, PanelRightOpen, RefreshCw, Search, Trash2,
 } from 'lucide-react'
-import { useActive, useRunningMap } from '../bridge'
-import type { Atlas, Discovery, Point } from '../model'
+import { desktop, request, useActive, useRunningMap } from '../bridge'
+import type { Atlas, Commands, Discovery, Point } from '../model'
 import { mapName, pointLabel, t, time } from '../text'
-import { Blank, IconButton, notify, Segments, useAction } from '../ui'
+import { Blank, Dialog, IconButton, notify, Segments, useAction } from '../ui'
 import { useWorkspace } from '../workspace'
 import { boundsOf, fitAtlas, fitPoints, latLng, LiveDrawing } from './Drawing'
 import { categories, DiscoveryIcon, FarmDiscoveryIcon, estimatedDiscovery, fromFarmShiny, markerType, type Category } from './DiscoveryIcon'
@@ -58,6 +58,8 @@ function MapView({ atlas, switchTo, source, setSource }: {
   const active = useActive()
   const liveMap = useRunningMap()
   const deleting = useAction()
+  const [clearPlan, setClearPlan] = useState<Commands['previewStorage'][1]>()
+  const [confirmClear, setConfirmClear] = useState(false)
   const shownKinds = categories.filter(kind => source !== 'farm' || kind !== 'manual')
   const prefs = useMapLayers('discover')
   const { layers, set: setLayers } = prefs
@@ -75,7 +77,7 @@ function MapView({ atlas, switchTo, source, setSource }: {
   const [target, setTarget] = useState<Point>()
   const rowRefs = useRef(new Map<number, HTMLElement>())
   const { map, box, coords, click, imageError, retry, follow, setFollow } = useAtlasMap(atlas, layers.image, 'discover')
-  const { card, close: closeCard, events } = usePointCard(map, item => choose(item, true), () => {
+  const { card, close: closeCard, events } = usePointCard(map, item => choose(item, 'map'), () => {
     setMenu(undefined)
     setFollow(false)
   })
@@ -121,27 +123,28 @@ function MapView({ atlas, switchTo, source, setSource }: {
     setTarget(point)
     center(point)
   }
-  function choose(item: Discovery, fromMap = false) {
+  function choose(item: Discovery, origin: 'map' | 'link' | 'list') {
     const kind = markerType(item)
     closeCard()
     select(item.id)
-    expand(fromMap ? undefined : item.id)
-    if (fromMap && review !== 'all') setReview(status(item))
+    expand(origin === 'list' ? item.id : undefined)
+    if (origin === 'link' && review !== 'all') setReview(status(item))
     open(true)
     setMenu(undefined)
     mark(false)
     setTarget(undefined)
     setReveal(layers[layerFor(kind)] ? undefined : item.id)
-    if (fromMap && selected === item.id) rowRefs.current.get(item.id)?.scrollIntoView({ block: 'start' })
-    if (fromMap && category !== 'all' && category !== kind) setCategory('all')
-    focusItem(item)
+    if (origin === 'map' && selected === item.id) rowRefs.current.get(item.id)?.scrollIntoView({ block: 'start' })
+    if (origin === 'link' && category !== 'all' && category !== kind) setCategory('all')
+    if (origin === 'map') setFollow(false)
+    else focusItem(item)
   }
   function toggleRow(item: Discovery) {
     if (selected === item.id && details === item.id) {
       expand(undefined)
       setTarget(undefined)
     } else {
-      choose(item)
+      choose(item, 'list')
     }
   }
   function fit() {
@@ -203,6 +206,30 @@ function MapView({ atlas, switchTo, source, setSource }: {
       }
     })
   }
+  function previewClear() {
+    void deleting.run(async () => {
+      const plan = await request('previewStorage', { scope: 'allPatrol', days: 0 })
+      const history = plan.history
+      if (!history || !(history.batches + history.runs + history.discoveries)) return notify(t('storage.empty'))
+      setConfirmClear(false)
+      setClearPlan(plan)
+    })
+  }
+  function clearPatrol() {
+    if (active || !confirmClear || !clearPlan?.history) return
+    const { runs, discoveries } = clearPlan.history
+    void deleting.run(async () => {
+      try {
+        await request('cleanStorage', { id: clearPlan.id })
+        select(undefined)
+        expand(undefined)
+        closeCard()
+        setTarget(undefined)
+        today.refresh()
+        notify(t('storage.done', { runs, discoveries }))
+      } finally { setClearPlan(undefined) }
+    })
+  }
   click.current = point => {
     closeCard()
     setMenu(undefined)
@@ -211,7 +238,7 @@ function MapView({ atlas, switchTo, source, setSource }: {
   useEffect(() => {
     if (!map) return
     const item = discoveryTarget.mark
-    if (item && item.mapId === atlas.id && isFarm(item) === (source === 'farm')) choose(visible.find(m => m.id === item.id) ?? item, true)
+    if (item && item.mapId === atlas.id && isFarm(item) === (source === 'farm')) choose(visible.find(m => m.id === item.id) ?? item, 'link')
     else if (!hasSavedView(map)) fit()
   }, [map, discoveryTarget])
   useEffect(() => {
@@ -242,7 +269,8 @@ function MapView({ atlas, switchTo, source, setSource }: {
   useEffect(() => { if (menu || marking) closeCard() }, [menu, marking])
   useEffect(() => {
     function close(e: KeyboardEvent) {
-      if (e.key !== 'Escape' || position) return
+      if (e.key !== 'Escape' || position || clearPlan ||
+          e.composedPath().some(node => node instanceof HTMLElement && node.role === 'dialog')) return
       if (menu) setMenu(undefined)
       else if (marking) mark(false)
       else if (card) closeCard()
@@ -251,7 +279,7 @@ function MapView({ atlas, switchTo, source, setSource }: {
     }
     window.addEventListener('keydown', close)
     return () => window.removeEventListener('keydown', close)
-  }, [menu, position, marking, card, selected, target])
+  }, [menu, position, marking, card, selected, target, clearPlan])
 
   return <div className="discoveries">
     <section className={'canvas findings-map' + (marking ? ' picking' : '')}>
@@ -261,7 +289,7 @@ function MapView({ atlas, switchTo, source, setSource }: {
         <LocationIndicator map={map} target={target} item={current?.unlocated ? undefined : current}/>
         {!marking && <DiscoveryPins map={map} items={visible} selected={selected} events={events} />}
         {card && !menu && !marking && (!site || catalog.visible.includes(site)) &&
-          <PointCard key={card.item.id} map={map} card={card} items={visible} close={closeCard} locate={center}/>}
+          <PointCard key={card.item.id} map={map} card={card} items={visible} visited={catalog.visited} close={closeCard} locate={center}/>}
         {active && liveMap === atlas.id && <LiveDrawing map={map} layers={layers} follow={follow} />}
       </>}
       <div className="findings-toolbar">
@@ -386,8 +414,22 @@ function MapView({ atlas, switchTo, source, setSource }: {
       </div>
       <footer className="findings-footer panel-footer h-stack">
         <small className="fill">{ready && t('history.total', { n: listed.length })}</small>
+        {source === 'patrol' && <button type="button" className="button compact danger"
+          disabled={!desktop || active || deleting.busy} title={active ? t('settings.running') : t('find.clearPatrol')}
+          onClick={previewClear}><Trash2 size={14}/>{t('find.clearPatrol')}</button>}
       </footer>
     </aside>}
+    {clearPlan?.history && <Dialog key={String(confirmClear)} focusBody busy={deleting.busy}
+      title={t(confirmClear ? 'find.clearFinal' : 'find.clearPatrol')} close={() => setClearPlan(undefined)} footer={<>
+        <button className="button" disabled={deleting.busy} onClick={() => setClearPlan(undefined)}>{t('common.cancel')}</button>
+        {confirmClear ? <button className="button danger" disabled={active || deleting.busy} onClick={clearPatrol}>
+          {t('find.clearDelete')}</button> : <button className="button" disabled={active} onClick={() => setConfirmClear(true)}>
+          {t('find.clearNext')}</button>}
+      </>}>
+      <p>{t('find.clearCounts', { runs: clearPlan.history.runs, discoveries: clearPlan.history.discoveries,
+        samples: clearPlan.history.samples })}</p>
+      <p className={confirmClear ? 'warning' : undefined}>{t(confirmClear ? 'find.clearWarning' : 'find.clearScope')}</p>
+    </Dialog>}
     {position && <MarkDialog position={position} close={() => setPosition(undefined)} mapId={atlas.id} />}
   </div>
 }

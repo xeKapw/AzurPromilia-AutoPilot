@@ -12,14 +12,17 @@ public sealed record KiboMap(string MapId, string Version, KiboSite[] Sites);
 
 internal static class PatrolEstimate
 {
+    public const double MaxRangeMeters = 175;
+    public static double RangeLimit(int meters) => meters + Math.Max(3, meters * .05);
+
     // A 3D distance is only an upper bound on the planar distance. Keep the feasible
     // segment so a later measurement can replace the preview without inheriting its error.
     public static DiscoverySpan Bearing(AtlasInfo atlas, WorldPoint origin, double x, double y,
         double scale, int? range, double minimumRadius = 58)
     {
-        double near = minimumRadius * scale, far = 175;
+        double near = minimumRadius * scale, far = MaxRangeMeters;
         if (range is { } meters && meters >= near)
-            far = Math.Min(far, meters + Math.Max(3, meters * .05));
+            far = Math.Min(far, RangeLimit(meters));
         double Edge(double pos, double axis, double limit) => axis == 0 ? double.PositiveInfinity :
             ((axis > 0 ? limit - .001 : 0) - pos) / axis;
         far = Math.Min(far, Math.Min(Edge(origin.X, x, atlas.Width * atlas.MetersPerPixel),
@@ -68,10 +71,13 @@ public sealed record MappedDiscovery(long Id, DateTimeOffset Time, string Kind, 
     bool Farm = false, bool Encounter = false, bool Unlocated = false, bool EggThief = false,
     string? EggNestId = null, DateTimeOffset? EggTakenAt = null)
 {
+    public string? PreviewKind { get; init; }
+
     public static MappedDiscovery From(Discovery item, DiscoverySnapshot snapshot, KiboAssociation match) =>
         new(item.Id, item.Time, item.Kind, item.Position, item.MapId, item.Source,
             item.Detail, match.Habitat, match.Association, DiscoveryCounts.Read(item), item.Review,
-            KiboResources.FarmSource(item), KiboResources.Encounter(item), snapshot.Unlocated(item));
+            KiboResources.FarmSource(item), KiboResources.Encounter(item), snapshot.Unlocated(item))
+            { PreviewKind = KiboResources.PreviewKind(item) };
 }
 
 public sealed partial class KiboResources

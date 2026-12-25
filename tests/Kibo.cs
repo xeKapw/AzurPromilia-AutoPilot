@@ -62,6 +62,18 @@ internal static partial class Program
         Check(hints.Rows.Count == 2 && !hints.IsFirstSighting(2) && DiscoveryCounts.Read(hint.Item) is { World: 0 } &&
             hints.OverlayPins(new("felis"), true, true, DiscoverySnapshot.ScanDay(noon)).Length == 0,
             "replay candidates deduplicate within type without confirmation or alerts");
+        var liveHints = service.Group(new[] { hint, eggHint }.Select(h => h with
+            { Item = h.Item with { Detail = "discovery.patrolPreview|2|1" } }).ToArray());
+        var day = DiscoverySnapshot.ScanDay(noon);
+        var livePage = service.MapPage(liveHints, 1, 10, id => new(id, "v1", []));
+        Check(livePage.Items is [{ Kind: KiboResources.SuspectEgg, PreviewKind: "discovery.egg" },
+            { Kind: KiboResources.SuspectSpecial, PreviewKind: "discovery.special" }] &&
+            !liveHints.IsFirstSighting(2) && !liveHints.IsFirstSighting(3) &&
+            liveHints.OverlayPins(new("felis"), true, true, day).Length == 0, "preview leaves stored kinds and alerts unchanged");
+        Check(liveHints.PatrolPreviews(new("felis"), day, 7).ToArray() is
+            [{ Layer: "discovery.egg", Capturable: false }, { Layer: "discovery.special", Capturable: false }] &&
+            !liveHints.PatrolPreviews(new("felis"), day, 8).Any() && !hints.PatrolPreviews(new("felis"), day, 7).Any(),
+            "preview icons are display only and expire on review or route change");
         Check(Ids(a, hint, eggHint).SequenceEqual([3L, 1]) && Ids(hint, a).SequenceEqual([1L]) &&
             Ids(left, hint with { Proof = hint.Proof! with { Peers = ["l"] } }).Length == 2,
             "confirmed match suppresses a hint in either order, never a co-visible peer");
@@ -73,6 +85,7 @@ internal static partial class Program
         var during = eggHint with { Item = eggHint.Item with { Position = new(158, 100) },
             Proof = Track("replay") with { FirstMs = 13100, LastMs = 13100, Estimate = new(new(90, 100), new(226, 100)) } };
         Check(Ids(knownEgg, during).SequenceEqual([1L]) &&
+            Ids(knownEgg, during with { Proof = during.Proof! with { EggRemainder = true } }).Length == 2 &&
             Ids(knownEgg, during with { Proof = during.Proof! with { Peers = ["part"] } }).Length == 2,
             "a replay midway through a long observation can explain the same egg but not a co-visible fragment");
         var secondEgg = knownEgg with { Item = knownEgg.Item with { Id = 5, Position = new(124, 100) },
@@ -167,8 +180,46 @@ internal static partial class Program
             "do not join peers, overlapping tracks, long gaps, stationary views or separate runs");
     }
 
+    private static void CoverageChecks()
+    {
+        foreach (var atlas in new[] { new AtlasInfo(), new AtlasInfo("felis", MetersPerPixel: .305) })
+        {
+            double u = atlas.UnitsPerMeter;
+            var map = new KiboMap(atlas.Id, "", [
+                Site("band", 112, 100 + 78 * u - .01), Site("egg", 124, 100 + 85 * u - .01, "egg"),
+                Site("edge", 124, 100 + 85 * u + .01), Site("boss", 124, 100, "boss"),
+                Site("no-bridge", 300, 100), Site("no-wide-band", 100, 100 + 84 * u)
+            ]);
+            var sweep = new SiteCoverage(map, atlas);
+            sweep.Add(1, "patrol", new(100, 100), 0);
+            sweep.Add(1, "patrol", new(124, 100), 0);
+            Check(sweep.Visited.SetEquals(["band"]), "coverage.measuredCorridor");
+            sweep.Add(1, "patrol", new(124, 100, true), 0);
+            sweep.Add(1, "patrol", new(500, 100), 0);
+            Check(sweep.Visited.SetEquals(["band", "egg"]), "coverage.switchCircleAndTeleport");
+            foreach (string plugin in new[] { "farm_shiny", "farm" })
+            {
+                var farm = new SiteCoverage(map, atlas);
+                farm.Add(2, plugin, new(124, 100, true), 0);
+                Check(farm.Visited.Contains("egg") && !farm.Visited.Contains("edge"), "coverage.farmSwitch");
+            }
+            var manual = new SiteCoverage(map, atlas);
+            manual.Add(3, "explore", new(124, 100, true), 0);
+            manual.Add(4, "egg", new(124, 100), 0);
+            manual.Add(5, "explore", new(124, 100), 60);
+            Check(manual.Visited.Count == 0, "coverage.locationAloneIsNotAScan");
+            manual.Add(5, "explore", new(124, 100), 90);
+            Check(manual.Visited.Contains("edge") && !manual.Visited.Contains("boss"), "coverage.exploreRange");
+            var split = new SiteCoverage(map, atlas);
+            split.Add(6, "patrol", new(100, 100), 0);
+            split.Add(7, "patrol", new(124, 100), 0);
+            Check(!split.Visited.Contains("band"), "coverage.neverJoinRuns");
+        }
+    }
+
     private static void KiboAssociations(KiboResources service)
     {
+        CoverageChecks();
         const string mapId = "felis";
         DateTimeOffset time = new(2026, 12, 15, 12, 0, 0, TimeSpan.Zero);
         DiscoveryMeasurement Observed(long id, double x, int quality = 206, DiscoveryProof? proof = null) =>

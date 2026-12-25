@@ -3,7 +3,7 @@
   "name": "谷地 02 倚风林地 · 默认路线2",
   "mapId": "sprout-valley",
   "mapVersion": "1",
-  "revision": 2,
+  "revision": 3,
   "points": [
     {
       "x": 1333.742758,
@@ -19,6 +19,26 @@
         "y": 1353.960892
       },
       "interaction": "TP · 倚风林地"
+    },
+    {
+      "x": 1327.5,
+      "y": 1365.2,
+      "kind": "pass",
+      "radius": 3.5,
+      "travel": "air",
+      "layer": 0,
+      "altitudeSeconds": 0.0,
+      "altitudeMode": "smooth"
+    },
+    {
+      "x": 1331.2,
+      "y": 1377.4,
+      "kind": "pass",
+      "radius": 3.5,
+      "travel": "air",
+      "layer": 0,
+      "altitudeSeconds": 0.0,
+      "altitudeMode": "smooth"
     },
     {
       "x": 1345.001775,

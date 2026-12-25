@@ -46,7 +46,7 @@ $required = $flightRoutes + $terrain + @($profiles.Keys) + @(
     'content/games/azur-promilia/models/zh-CN/keys.txt',
     'content/games/azur-promilia/icons/common/lockon_star_tpl.png',
     'content/games/azur-promilia/icons/common/player-arrow.png',
-    'content/games/azur-promilia/icons/common/interact-f.png',
+    'content/games/azur-promilia/icons/common/pickup-row.png',
     'content/games/azur-promilia/visual/zh-CN/egg.json', 'content/games/azur-promilia/visual/ja-JP/egg.json',
     'content/games/azur-promilia/icons/common/custom_pin_flag_rgba.png',
     'content/games/azur-promilia/icons/common/month-gem.png',
@@ -71,6 +71,7 @@ $required = $flightRoutes + $terrain + @($profiles.Keys) + @(
     'content/games/azur-promilia/daily-chests/best.onnx',
     'web/brand/star.ico', 'web/brand/sakura.ico', 'web/brand/classic.ico', 'web/brand/chick.ico',
     'web/brand/star.webp', 'web/brand/sakura.webp',
+    'web/brand/star-q.ico', 'web/brand/star-q.webp',
     'web/index.html', 'web/third-party.txt', 'web/mark.svg', 'README.md', 'release-tag.txt', 'SHA256SUMS.txt'
 )
 $source = @{}

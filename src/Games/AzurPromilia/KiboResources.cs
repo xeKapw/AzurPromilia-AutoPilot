@@ -34,7 +34,7 @@ public sealed partial class KiboResources
     private static bool Regular(string path) =>
         (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0;
 
-    private static bool Allowed(string root, string file)
+    internal static bool Allowed(string root, string file)
     {
         if (!File.Exists(file)) return false;
         string full = Path.GetFullPath(file);

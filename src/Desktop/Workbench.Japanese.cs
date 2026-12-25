@@ -76,7 +76,7 @@ internal sealed partial class Workbench
             ReadSettings(enabled ? JapaneseClient.Defaults(_settings) : Settings.Defaults());
         // Both clients share the journal. A stale Japanese profile must never shorten retention.
         if (enabled) next = next with { PatrolRetentionDays = _settings.PatrolRetentionDays };
-        if (_overlayOptions.Enabled) GameDevice.CheckShortcuts([_overlayOptions.CaptureKey, _overlayOptions.CycleTargetKey], next.Device.StopKey);
+        if (!_child) GameDevice.CheckShortcuts(_overlayOptions.Shortcuts, next.Device.StopKey);
         var library = OpenLibrary(next.GameLocale);
         if (enabled && (!library.OcrModelAvailable() || ReadJapaneseNames().Count == 0)) throw new DataError("jp.resources");
         T? Read<T>(string name) where T : class => File.Exists(PathFor(name)) ? JsonFile.Read<T>(PathFor(name)) : null;

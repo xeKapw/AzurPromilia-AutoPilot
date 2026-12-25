@@ -124,7 +124,7 @@ export default function DailyChestsWorkspace() {
   const [draft, setDraft] = useState(readDraft)
   const [only, filter] = useState(false)
   const [history, setHistory] = useState(false)
-  const progress = useChestProgress(history && running)
+  const progress = useChestProgress(running)
   const [recordId, setRecordId] = useState('')
   const [hovered, hover] = useState('')
   const [focused, focus] = useState('')

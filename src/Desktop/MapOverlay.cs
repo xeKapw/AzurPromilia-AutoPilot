@@ -395,7 +395,7 @@ internal sealed partial class MapOverlay(Workbench workspace) : FrameworkElement
             }
             if (item.Done) { dc.Pop(); Glyph(dc, center, "✓", size * .56, Ink); }
         }
-        else if (item.Scan != null || item.Egg)
+        else if (item.Scan != null || item.Egg || item.Layer == "discovery.special")
         {
             if (DiscoveryIcon(egg ? "egg.webp" : "special.webp") is { } icon)
             {

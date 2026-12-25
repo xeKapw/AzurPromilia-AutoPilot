@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useRouteList } from './useRouteList'
-import { desktop, request, useActive, useDiscoveryRevision, useRetentionRevision, useRunId } from '../bridge'
+import { desktop, request, useActive, useDiscoveryRevision, useRetentionRevision, useRunId, useRunningPlugin } from '../bridge'
 import type { Discovery, Home, Job, PageResult } from '../model'
+import { patrolDisplay } from './discoveryFilters'
 import { report } from '../ui'
 import { message } from '../text'
 import { scanStart } from './patrolTime'
@@ -25,6 +26,7 @@ export function useToday(visible: boolean, markRevision: number, allDates: boole
   const retentionRevision = useRetentionRevision()
   const discoveryRevision = useDiscoveryRevision()
   const runId = useRunId()
+  const patrolRun = useRunningPlugin() === 'patrol' ? runId : 0
   const [records, setRecords] = useState<{ japanese: boolean; day: number; results: Map<string, Result>; marks: Discovery[]; archive?: Discovery[] }>({
     japanese, day: scanStart(), results: new Map(), marks: [],
   })
@@ -69,7 +71,9 @@ export function useToday(visible: boolean, markRevision: number, allDates: boole
     return () => { live = false; clearTimeout(timer) }
   }, [active, visible, runId, markRevision, retentionRevision, discoveryRevision, version, allDates, japanese])
   const current = records.japanese === japanese
-  return { ...records, results: current ? records.results : new Map<string, Result>(),
+  const marks = useMemo(() => patrolDisplay(records.marks, patrolRun), [records.marks, patrolRun])
+  const archive = useMemo(() => records.archive && patrolDisplay(records.archive, patrolRun), [records.archive, patrolRun])
+  return { ...records, marks, archive, results: current ? records.results : new Map<string, Result>(),
     ready: current && ready, error, refresh: () => refresh(n => n + 1) }
 }
 
