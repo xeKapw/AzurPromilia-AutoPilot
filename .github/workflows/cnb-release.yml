@@ -1,0 +1,40 @@
+name: Mirror NEXT release to CNB
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published NEXT tag (e.g. beta-v0.2.3)
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+    secrets:
+      CNB_RELEASE_TOKEN:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  mirror:
+    if: github.repository == 'xeKapw/AzurPromilia-AutoPilot'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency: cnb-release-${{ inputs.tag || github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: NEXT-main
+          persist-credentials: false
+          sparse-checkout: tools
+      - name: Verify and mirror release assets
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+          CNB_RELEASE_TOKEN: ${{ secrets.CNB_RELEASE_TOKEN }}
+        run: node tools/sync-cnb.mjs
