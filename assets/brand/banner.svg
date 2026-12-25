@@ -65,11 +65,22 @@
         <text x="36" y="20">每日宝箱</text>
       </g>
     </g>
-    <path d="M 72,365 C 185,364 265,320 385,320 C 505,320 565,365 680,365 C 858,365 891,296 1040,296 C 1140,296 1235,360 1330,326" fill="none" stroke="#c9e7ff" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="8 12" opacity=".62"/>
-    <path d="M 72,365 C 185,364 265,320 385,320 C 505,320 565,365 680,365 C 858,365 891,296 1040,296 C 1140,296 1235,360 1330,326" fill="none" stroke="#ffecaa" stroke-width="3" pathLength="1000" stroke-linecap="round" stroke-dasharray="68 1032" stroke-dashoffset="68">
-      <animate attributeName="stroke-dashoffset" values="68;-932" dur="10.5s" repeatCount="indefinite"/>
-      <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;.08;.92;1" dur="10.5s" repeatCount="indefinite"/>
-    </path>
+    <defs>
+      <linearGradient id="trail" gradientUnits="userSpaceOnUse" x1="-170" x2="0" y1="0" y2="0">
+        <stop stop-color="#ffda52" stop-opacity="0"/>
+        <stop offset=".38" stop-color="#ffda52" stop-opacity=".38"/>
+        <stop offset=".88" stop-color="#ffdf61"/>
+        <stop offset="1" stop-color="#ffdf61" stop-opacity="0"/>
+        <animateTransform attributeName="gradientTransform" type="translate" values="72.00 0;92.82 0;112.97 0;132.56 0;151.70 0;171.74 0;191.51 0;211.15 0;230.79 0;250.55 0;269.31 0;289.68 0;309.24 0;329.36 0;348.72 0;368.75 0;389.47 0;408.23 0;428.74 0;448.20 0;467.97 0;488.10 0;507.56 0;526.60 0;546.57 0;565.52 0;584.79 0;604.64 0;624.06 0;644.42 0;664.52 0;684.42 0;705.65 0;725.50 0;744.09 0;764.89 0;784.23 0;803.77 0;823.44 0;842.00 0;860.99 0;879.44 0;898.95 0;917.49 0;936.66 0;956.83 0;975.43 0;995.33 0;1016.77 0;1036.30 0;1056.21 0;1076.04 0;1095.76 0;1115.36 0;1134.87 0;1154.29 0;1173.62 0;1192.89 0;1212.09 0;1232.43 0;1251.52 0;1271.77 0;1291.99 0;1311.00 0;1330.00 0" dur="10.5s" repeatCount="indefinite"/>
+      </linearGradient>
+      <path id="flightPath" d="M 72,365 C 185,364 265,320 385,320 C 505,320 565,365 680,365 C 858,365 891,296 1040,296 C 1140,296 1235,360 1330,326"/>
+    </defs>
+    <g fill="none" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="8 12">
+      <use href="#flightPath" stroke="#c9e7ff" opacity=".62"/>
+      <use href="#flightPath" stroke="url(#trail)" opacity="0">
+        <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;.04;.95;1" dur="10.5s" repeatCount="indefinite"/>
+      </use>
+    </g>
     <circle cx="72" cy="365" r="4" fill="#bbd5ff"/>
     <g transform="translate(1330 326) rotate(-19)"><path d="M-9 -9 12 0 -9 9 -5 0Z" fill="#e8f6ff"/></g>
     <g transform="translate(389.5 320.0)">
