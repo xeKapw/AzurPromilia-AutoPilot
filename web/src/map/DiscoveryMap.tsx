@@ -77,7 +77,7 @@ function MapView({ atlas, switchTo, source, setSource }: {
   const [target, setTarget] = useState<Point>()
   const rowRefs = useRef(new Map<number, HTMLElement>())
   const { map, box, coords, click, imageError, retry, follow, setFollow } = useAtlasMap(atlas, layers.image, 'discover')
-  const { card, close: closeCard, events } = usePointCard(map, item => choose(item, true), () => {
+  const { card, close: closeCard, events } = usePointCard(map, item => choose(item, 'map'), () => {
     setMenu(undefined)
     setFollow(false)
   })
@@ -123,27 +123,28 @@ function MapView({ atlas, switchTo, source, setSource }: {
     setTarget(point)
     center(point)
   }
-  function choose(item: Discovery, fromMap = false) {
+  function choose(item: Discovery, origin: 'map' | 'link' | 'list') {
     const kind = markerType(item)
     closeCard()
     select(item.id)
-    expand(fromMap ? undefined : item.id)
-    if (fromMap && review !== 'all') setReview(status(item))
+    expand(origin === 'list' ? item.id : undefined)
+    if (origin === 'link' && review !== 'all') setReview(status(item))
     open(true)
     setMenu(undefined)
     mark(false)
     setTarget(undefined)
     setReveal(layers[layerFor(kind)] ? undefined : item.id)
-    if (fromMap && selected === item.id) rowRefs.current.get(item.id)?.scrollIntoView({ block: 'start' })
-    if (fromMap && category !== 'all' && category !== kind) setCategory('all')
-    focusItem(item)
+    if (origin === 'map' && selected === item.id) rowRefs.current.get(item.id)?.scrollIntoView({ block: 'start' })
+    if (origin === 'link' && category !== 'all' && category !== kind) setCategory('all')
+    if (origin === 'map') setFollow(false)
+    else focusItem(item)
   }
   function toggleRow(item: Discovery) {
     if (selected === item.id && details === item.id) {
       expand(undefined)
       setTarget(undefined)
     } else {
-      choose(item)
+      choose(item, 'list')
     }
   }
   function fit() {
@@ -237,7 +238,7 @@ function MapView({ atlas, switchTo, source, setSource }: {
   useEffect(() => {
     if (!map) return
     const item = discoveryTarget.mark
-    if (item && item.mapId === atlas.id && isFarm(item) === (source === 'farm')) choose(visible.find(m => m.id === item.id) ?? item, true)
+    if (item && item.mapId === atlas.id && isFarm(item) === (source === 'farm')) choose(visible.find(m => m.id === item.id) ?? item, 'link')
     else if (!hasSavedView(map)) fit()
   }, [map, discoveryTarget])
   useEffect(() => {
@@ -288,7 +289,7 @@ function MapView({ atlas, switchTo, source, setSource }: {
         <LocationIndicator map={map} target={target} item={current?.unlocated ? undefined : current}/>
         {!marking && <DiscoveryPins map={map} items={visible} selected={selected} events={events} />}
         {card && !menu && !marking && (!site || catalog.visible.includes(site)) &&
-          <PointCard key={card.item.id} map={map} card={card} items={visible} close={closeCard} locate={center}/>}
+          <PointCard key={card.item.id} map={map} card={card} items={visible} visited={catalog.visited} close={closeCard} locate={center}/>}
         {active && liveMap === atlas.id && <LiveDrawing map={map} layers={layers} follow={follow} />}
       </>}
       <div className="findings-toolbar">

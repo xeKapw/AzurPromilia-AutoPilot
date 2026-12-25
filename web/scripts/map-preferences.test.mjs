@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { available, eggMarkers, mapLayers, readMapLayers, siteVisible, mapLayerVersion } from '../src/map/mapLayers.ts'
-import { estimatedDiscovery, discoveryLayer, filterDiscoveries, isFarm, patrolDisplay } from '../src/map/discoveryFilters.ts'
+import { caughtShape, estimatedDiscovery, discoveryLayer, filterDiscoveries, isFarm, patrolDisplay } from '../src/map/discoveryFilters.ts'
 
 const records = [
   { id: 1, source: 'explore', kind: 'discovery.special' },
@@ -29,6 +29,17 @@ test('only the current patrol previews use regular icons, counts and layers unti
   assert.equal(patrolDisplay(rows, 0), rows)
   assert.ok(patrolDisplay(rows, 8).every(row => discoveryLayer(row) === 'suspect'))
   assert.equal(egg.kind, 'discovery.suspectEgg')
+})
+
+test('only caught discoveries get outlines, independent of encounter source or confidence', () => {
+  for (const kind of ['special', 'suspectSpecial', 'egg', 'suspectEgg']) {
+    const item = { ...records[0], kind: 'discovery.' + kind }
+    assert.equal(caughtShape(item), undefined)
+    assert.equal(caughtShape({ ...item, review: 'falsePositive' }), undefined)
+    assert.equal(caughtShape({ ...item, review: 'caught' }), kind.toLowerCase().includes('egg') ? 'taken-egg' : 'taken-special')
+  }
+  assert.equal(caughtShape(records[2]), 'taken-special')
+  assert.equal(caughtShape({ ...records[3], review: 'caught', eggThief: true }), 'taken-egg')
 })
 
 test('patrol site estimates keep their confirmed category when filtered', () => {
@@ -115,7 +126,8 @@ test('map defaults distinguish tasks, editors, findings and replay', () => {
   for (const page of Object.keys(available)) {
     const layers = mapLayers(page)
     assert.equal(layers.image, true)
-    assert.equal(layers.coverage, false)
+    assert.equal(layers.coverage, page === 'patrol' || page === 'farm')
+    assert.equal(readMapLayers(page, { coverage: false }).coverage, false)
     assert.equal(layers.player, page !== 'history')
     assert.deepEqual(mapLayers(page, 'corrupt'), layers)
     assert.deepEqual(mapLayers(page, JSON.parse(JSON.stringify(layers))), layers)

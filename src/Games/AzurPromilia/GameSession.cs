@@ -206,7 +206,15 @@ public sealed partial class GameSession : IDisposable
         Act(run, scene, new(InputKind.Tap, Settings.Bindings[binding], 60), settleMs);
 
     public void TurnToward(RunContext run, Scene scene, double yaw, int settleMs) =>
-        Act(run, scene, new(InputKind.Turn, Value: Geometry.TurnPixels(yaw, Calibration.PixelsPerDegree)), settleMs);
+        TurnToward(run, scene, yaw, settleMs, null);
+
+    public void TurnToward(RunContext run, Scene scene, double yaw, int settleMs, MouseCourse? course)
+    {
+        double scale = Calibration.PixelsPerDegree;
+        int pixels = Geometry.TurnPixels(yaw, scale);
+        Act(run, scene, new(InputKind.Turn, Value: pixels), settleMs);
+        course?.Turn(pixels, scale);
+    }
 
     public void QueueSearchTurn(Base.ActionScript script)
     {

@@ -390,6 +390,8 @@ internal sealed partial class Workbench
                 return data;
             }
             case "kiboCatalog": return KiboCatalog(ReadString(body, "mapId"));
+            case "visitedSites":
+                return await Task.Run(() => VisitedSites(ReadString(body, "mapId"), cancel), cancel).ConfigureAwait(false);
             case "cursorCatalog":
                 return await _kiboResources.CursorCatalog(_root, BundledGameContent, body.GetProperty("refresh").GetBoolean(), cancel);
             case "kiboDetail": return KiboDetail(ReadString(body, "mapId"), body.GetProperty("id").GetInt64());

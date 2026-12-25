@@ -184,9 +184,9 @@ export type Job = {
 export type EggNest = { id: string; name: string; at: Point; z: number; suspect: boolean }
 export type EggPhoto = { image?: string; eggName?: string }
 export type EggPreview = {
-  mapId: string; day: string; profile: string; sites: EggNest[]; taken: EggNest[]
+  mapId: string; day: string; profile: string; sites: EggNest[]; taken: { id: string; at: Point; manual: boolean }[]
   todayCount: number; retryIds: string[]; unsaved: boolean; saving: boolean
-  stops: { id: string; seconds: number; narrow: boolean; sideEntry: boolean; connect: boolean; path: Point[] }[]
+  stops: { id: string; seconds: number; narrow: boolean; sideEntry: boolean; connect: boolean; path: Point[]; walk?: Point[] | null }[]
   history: { today: boolean; result: {
     time: string; name: string; id: string; reason: string; error?: number; evidence?: string; eggName?: string
     attempts: number; attemptId?: number | null; interactions?: number | null
@@ -215,7 +215,7 @@ export type LineEvent = {
   state: '' | 'caught' | 'false' | 'expired'
 }
 export type Plugin = { outputs?: { key: string; type: string }[]; id: string; nameKey: string; version: string }
-export type ExploreOptions = { locate: boolean; scan: boolean; rotate: boolean }
+export type ExploreOptions = { locate: boolean; scan: boolean; rotate: boolean; radius?: number }
 export type CombatDisplay = { enabled: boolean; regions: boolean; names: boolean; unpaired: boolean }
 export type OverlayOptions = {
   toggleKey: string; captureKey: string; cycleTargetKey: string; targetMode: 'special' | 'egg' | 'both' | 'custom' | 'none'

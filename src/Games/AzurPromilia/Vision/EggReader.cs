@@ -27,10 +27,11 @@ public sealed class EggReader : IDisposable
 
     public EggPrompt Prompt(Frame frame)
     {
-        // 1080p icon centres: (1170, 623) on the fixed row, x=1178 on adjacent rows.
-        const int pitch = 54, pad = 22, width = 52;
-        const int height = (EggPrompt.Above + EggPrompt.Below) * pitch + 2 * pad;
-        var area = Area(frame.Content, 1148, 623 - EggPrompt.Above * pitch - pad, width, height);
+        // Cover two rows above the single-item prompt and three below the two-item prompt.
+        const int left = 1148, width = 52, pad = 22;
+        const int top = EggPrompt.FirstY - 2 * EggPrompt.Pitch - pad;
+        const int height = EggPrompt.SecondY + 3 * EggPrompt.Pitch + pad - top;
+        var area = Area(frame.Content, left, top, width, height);
         if (area.Width < 20 || area.Height < 1 ||
             area.Width != (int)Math.Round(width * frame.Content.Height / 1080d)) return default;
         using var image = frame.View();
@@ -42,17 +43,21 @@ public sealed class EggReader : IDisposable
         Cv2.AdaptiveThreshold(normalized, mask, 255, AdaptiveThresholdTypes.MeanC,
             ThresholdTypes.BinaryInv, 25, 17);
 
-        Span<double> scores = stackalloc double[EggPrompt.Above + 1 + EggPrompt.Below];
+        // Search the entire column so neither a highlighted icon nor a shifted row is clipped.
         using var matches = new Mat();
-        for (int i = 0; i < scores.Length; i++)
+        Cv2.MatchTemplate(mask, _icon, matches, TemplateMatchModes.CCoeffNormed);
+        Span<(double Score, int X, int Y)> icons = stackalloc (double, int, int)[7];
+        int count = 0;
+        while (count < icons.Length)
         {
-            int x = i == EggPrompt.Above ? 22 : 30;
-            using var slot = new Mat(mask, new Rect(x - 20, pad + pitch * i - 21, 40, 42));
-            Cv2.MatchTemplate(slot, _icon, matches, TemplateMatchModes.CCoeffNormed);
-            Cv2.MinMaxLoc(matches, out _, out double score, out _, out _);
-            scores[i] = score;
+            Cv2.MinMaxLoc(matches, out _, out double score, out _, out var hit);
+            if (score < EggPrompt.MinScore) break;
+            icons[count++] = (score, left + hit.X + _icon.Width / 2, top + hit.Y + _icon.Height / 2);
+            using var row = matches.RowRange(Math.Max(0, hit.Y - EggPrompt.Pitch / 2),
+                Math.Min(matches.Rows, hit.Y + EggPrompt.Pitch / 2 + 1));
+            row.SetTo(Scalar.All(0));
         }
-        return EggPrompt.FromScores(scores);
+        return EggPrompt.FromIcons(icons[..count]);
     }
 
     private async ValueTask<string> ReadLine(Frame frame, PixelRect region, bool loot, CancellationToken token)

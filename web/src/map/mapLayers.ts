@@ -78,7 +78,7 @@ export function mapLayers(page: MapPage, saved?: unknown): Layers {
     const value = values[key]
     result[key] = available[page].includes(key) && (
       page.endsWith('Edit') && (key === 'path' || key === 'points') ? true :
-      typeof value === 'boolean' ? value : key === 'image' || key !== 'coverage' && enabled[page].includes(key))
+      typeof value === 'boolean' ? value : key === 'image' || enabled[page].includes(key))
   }
   return result
 }

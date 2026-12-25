@@ -43,6 +43,12 @@ export function LayerMenu({ prefs, open, toggle, catalog, choose, picking, sourc
               {kind && catalog?.ready && <small>{catalog.sites.filter(site => kind === 'tp' ? isTeleport(site) : site.kind === kind).length}</small>}
             </label>
           })}
+          {section === 'base' && !picking && (layers.specialSites || layers.eggSites) &&
+            <div className="visited-key" title={t('kibo.visitedHint')}>
+              {layers.specialSites && <i className="site-symbol special visited"/>}
+              {layers.eggSites && <i className="site-symbol egg visited"/>}
+              {t('kibo.visited')}
+            </div>}
           {section === 'base' && !picking && catalog && choose && <>
             {layers.bossSites && <div className="boss-key">{(['world', 'elite', 'minor'] as const).map(tier =>
               <span key={tier}><i className={'site-symbol boss ' + tier}/>{t(tier === 'world' ? 'kibo.worldBoss' : 'kibo.' + tier)}</span>)}</div>}

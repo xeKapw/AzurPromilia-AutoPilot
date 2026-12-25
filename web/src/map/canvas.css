@@ -195,14 +195,19 @@
 .map-surface { --eggshell: #ffe6b6; }
 .map-surface .taken-egg {
   width: 20px; height: 24px; box-sizing: border-box; background: transparent;
-  color: var(--eggshell); opacity: .82; filter: drop-shadow(0 1px 1px #342005);
+  color: #efb55f; opacity: .95; filter: drop-shadow(0 1px 1px #342005);
 }
-.map-surface .taken-egg::before {
-  content: ""; display: block; width: 100%; height: 100%; background: currentColor;
+.map-surface .taken-special {
+  width: 26px; height: 26px; color: #b190fc; opacity: .96;
+  filter: drop-shadow(0 1px 1px #281947);
+}
+.map-surface :is(.taken-egg, .taken-special)::before {
+  content: ""; display: block; width: 100%; height: 100%; background: currentColor; scale: .91 1;
   mask: url('./eggshell.svg') center / contain no-repeat;
 }
-.map-surface .taken-egg.focused { opacity: 1; filter: drop-shadow(0 0 2px #ed7700); }
-.map-surface .taken-egg.focused::before { transform: scale(1.22); }
+.map-surface .taken-special::before { mask-image: url('./taken-special.svg'); }
+.map-surface :is(.taken-egg, .taken-special).focused { opacity: 1; filter: drop-shadow(0 0 2px #ed7700); }
+.map-surface :is(.taken-egg, .taken-special).focused::before { transform: scale(1.22); }
 .map-symbol .discovery-pin {
   display: grid; place-items: center; position: relative; width: 100%; height: 100%;
   border-radius: 50%; border: 2px solid #fb923c; background: #fed7aa; color: #823210;
@@ -247,6 +252,7 @@
 .grouped .kibo-layers { padding-inline: 6px; }
 .map-controls .icon-button > svg { width: 18px; height: 18px; }
 .map-surface[data-density=far] .site-symbol:not(.with-portrait,.picked-site,:hover) { scale: .58; opacity: .65; }
+.map-surface[data-density=far] .site-symbol.visited:not(.with-portrait,.picked-site,:hover) { opacity: 1; }
 .map-surface[data-density=near] .site-symbol:not(.with-portrait) { scale: 1.18; }
 
 .canvas:has(.edit-tools) .map-info:has(.explore-status) { flex-direction: row; max-width: calc(100% - 68px); }

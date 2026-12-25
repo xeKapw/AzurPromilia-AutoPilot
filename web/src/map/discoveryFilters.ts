@@ -26,6 +26,12 @@ export function discoveryLayer(mark: Discovery) {
   return fromFarmShiny(mark) ? 'farmShiny' : markerType(mark)
 }
 
+export function caughtShape(item: Discovery) {
+  if (item.review !== 'caught') return
+  if (item.kind === 'discovery.egg' || item.kind === 'discovery.suspectEgg') return 'taken-egg'
+  if (item.kind === 'discovery.special' || item.kind === 'discovery.suspectSpecial') return 'taken-special'
+}
+
 export function estimatedDiscovery(item: Discovery) {
   return markerType(item) === 'suspect' || item.counts?.key === 'discovery.estimate' ||
     item.counts?.key === 'discovery.patrolSite'

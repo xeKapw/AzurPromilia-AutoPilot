@@ -531,11 +531,13 @@ public sealed partial class FarmEngine : IDisposable
             {
                 case 1:
                     run.Send(Slot(0));
+                    run.MarkPulse();
                     _slotTwo = false;
                     _scanSwitchAt = now;
                     break;
                 case 2:
                     run.Send(Slot(1));
+                    run.MarkPulse();
                     _slotTwo = true;
                     _scanSwitchAt = now;
                     break;

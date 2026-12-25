@@ -40,19 +40,22 @@ export function ExploreControls({ menu, change, atlas, reveal }: {
   const action = useAction()
   const locked = task || starting || switchingMap || action.busy || !desktop || !atlas
   const settings = home?.settings
-  function toggle(key: keyof ExploreOptions, enabled: boolean) {
+  function update(nextMode: ExploreOptions, nextRange: Range, showPlayer = false) {
     if (!atlas || locked) return
     void action.run(async () => {
-      const next = await request('explore', { mapId: atlas.id, mode: { ...mode, [key]: enabled } }).catch(resources.handleStartError)
+      const next = await request('explore', { mapId: atlas.id, mode: { ...nextMode, radius: nextRange === '90' ? 90 : 60 } }).catch(resources.handleStartError)
       if (!next) return
       receive(next)
-      if (enabled && key !== 'rotate' && next.explore) reveal()
+      if (showPlayer && next.explore) reveal()
     })
+  }
+  function toggle(key: 'locate' | 'scan' | 'rotate', enabled: boolean) {
+    update({ ...mode, [key]: enabled }, range, enabled && key !== 'rotate')
   }
   const assistant = [t('explore.title'), t('explore.locate'), t('explore.scan'), t('explore.rotate')].join(' · ')
   const reason = !desktop ? 'shell.desktopOnly' : task ? 'explore.busy' : !atlas ? 'explore.switchMap'
     : !atlas.hasImage ? 'explore.map' : undefined
-  const count = Object.values(mode).filter(Boolean).length
+  const count = [mode.locate, mode.scan, mode.rotate].filter(Boolean).length
   const overlay = page === 'map' && !home?.sessionChild && !disabledPlugins.includes('overlay') ? data?.overlayOptions : undefined
   function option(key: 'enabled' | 'mini' | 'large' | 'planned' | 'trail' | 'hideCollected') {
     if (!overlay) return null
@@ -108,8 +111,12 @@ export function ExploreControls({ menu, change, atlas, reveal }: {
       <Switch label={t('explore.rotate')} checked={mode.rotate} disabled={locked}
         help={settings ? t('explore.rotateHelp', { s: settings.switchSeconds, keys: settings.partyKeys }) : t('explore.rotatePreview')}
         onChange={v => toggle('rotate', v)} />
-      <div className="explore-range"><small>{t('explore.coverage')}</small>
-        <Segments<Range> items={ranges} value={range} label={t('explore.coverage')} onChange={range => savePlayer({ range })}/>
+      <div className="explore-range" title={t('explore.rangeHint')}><small>{t('explore.coverage')}</small>
+        <Segments<Range> items={ranges} value={range} label={t('explore.coverage')} onChange={value => {
+          if (mode.scan && locked) return
+          savePlayer({ range: value })
+          if (mode.scan) update(mode, value)
+        }}/>
       </div>
       <small className="explore-note">{reason ? t(reason) : t('explore.hint', { key: settings?.device.stopKey ?? '' })}</small>
     </section>}
