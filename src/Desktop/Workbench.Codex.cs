@@ -196,9 +196,13 @@ internal sealed partial class Workbench
             if (_interactive) throw new DataError("session.hideFirst");
             if (CodexActive || _installingOcr || _engine.Active || !_engine.WhenStopped().IsCompleted)
                 throw new DataError("settings.running");
-            var dev = ResolveCodexDevice(_settings.Device);
-            if (dev.WindowId == 0 && string.IsNullOrWhiteSpace(dev.ProcessName)) throw new DataError("shot.missing");
-            _device.Configure(dev);
+            var dev = _settings.Device;
+            if (_cloud is null)
+            {
+                dev = ResolveCodexDevice(dev);
+                if (dev.WindowId == 0 && string.IsNullOrWhiteSpace(dev.ProcessName)) throw new DataError("shot.missing");
+                _device.Configure(dev);
+            }
             _deviceBound = true;
             _device.FocusWindow();
             lock (_codexLock)

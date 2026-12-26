@@ -1,7 +1,8 @@
 {
   "namespace": "ap",
-  "pages": ["ap.world", "ap.menu", "ap.map", "ap.region", "ap.daily", "ap.mail", "ap.home", "ap.buildings", "ap.mill", "ap.smelt", "ap.hatch"],
+  "pages": ["ap.world", "ap.menu", "ap.map", "ap.region", "ap.daily", "ap.mail", "ap.home", "ap.buildings", "ap.mill", "ap.smelt", "ap.hatch", "ap.title"],
   "edges": [
+    {"id":"ap.startJourney","from":"ap.title","to":"ap.world","cost":1,"hit":"startJourney"},
     {"id":"ap.openHome","from":"ap.menu","to":"ap.home","cost":1,"hit":"homeEntry"},
     {"id":"ap.openBuildings","from":"ap.home","to":"ap.buildings","cost":1,"hit":"manage"},
     {"id":"ap.exitHome","from":"ap.home","to":"ap.menu","cost":1,"binding":"menu"},

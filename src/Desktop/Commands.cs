@@ -285,10 +285,19 @@ internal sealed partial class Workbench
             case "resume":
             case "ping": return Snapshot(false);
             case "readiness":
+                bool runtime = RuntimeFiles.All(name => File.Exists(Path.Combine(AppContext.BaseDirectory, name)) ||
+                    File.Exists(Path.Combine(Environment.SystemDirectory, name)));
+                if (_cloud is { } cloudDevice)
+                    return new
+                    {
+                        Runtime = runtime,
+                        Display = cloudDevice.Ready ? true : (bool?)null,
+                        Ocr = CheckOcr(_settings),
+                        Cloud = CloudStatus()
+                    };
                 return new
                 {
-                    Runtime = RuntimeFiles.All(name => File.Exists(Path.Combine(AppContext.BaseDirectory, name)) ||
-                        File.Exists(Path.Combine(Environment.SystemDirectory, name))),
+                    Runtime = runtime,
                     Display = OverlayWindow.MeetsDisplayRequirement(_settings.Device, _device.Status.WindowId),
                     Ocr = CheckOcr(_settings)
                 };
@@ -297,6 +306,7 @@ internal sealed partial class Workbench
                 using (System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
                     "https://aka.ms/vs/17/release/vc_redist.x64.exe") { UseShellExecute = true })) return true;
             case "windows": return GameDevice.Windows();
+            case "cloudStatus": return await CloudStatusAsync(cancel).ConfigureAwait(false);
             case "watchPreview": return true;
             case "screenshot": return SaveScreenshot();
             case "feedbackMark": return true; // Already stopped and queued by ReceiveControl.
@@ -507,10 +517,13 @@ internal sealed partial class Workbench
             if (_updating) throw new DataError("update.busy");
             if (_installingOcr && command is "settings" or "applyUpdate") throw new DataError("ocr.busy");
             if (Automating && command is "chooseMap" or "selectMap" or "calibrate" or "install" or "activate" or "rollback"
-                or "unsubscribe" or "importPack" or "settings" or "resetTurn") throw new DataError("settings.running");
+                or "unsubscribe" or "importPack" or "settings" or "resetTurn" or "cloudConnect" or "cloudDisconnect")
+                throw new DataError("settings.running");
 
             if (command is "start" or "explore")
                 await _engine.WhenStopped(retiringOnly: true).WaitAsync(TimeSpan.FromSeconds(5), cancel).ConfigureAwait(false);
+            if (_cloud is not null && command is ("start" or "explore" or "codexScanStart" or "codexFarmStart"))
+                await PrepareCloudAsync(intent, cancel).ConfigureAwait(false);
             switch (command)
             {
                 case "codexScanStart": return StartCodex(false, intent);
@@ -526,6 +539,8 @@ internal sealed partial class Workbench
                     await _engine.WhenStopped().WaitAsync(cancel).ConfigureAwait(false);
                     cancel.ThrowIfCancellationRequested();
                     SwitchJapanese(body.GetProperty("enabled").GetBoolean());
+                    await UpdateCloudAsync().ConfigureAwait(false);
+                    BindIdle();
                     goto case "init";
                 case "init":
                     return new
@@ -540,13 +555,15 @@ internal sealed partial class Workbench
                 case "resetTurn":
                     ResetTurn();
                     return Snapshot(false);
+                case "cloudConnect": return await CloudConnectAsync(cancel).ConfigureAwait(false);
+                case "cloudDisconnect": return await CloudDisconnectAsync().ConfigureAwait(false);
                 case "settings":
                     var next = Body<Settings>(body.GetProperty("settings"));
                     if (!string.IsNullOrWhiteSpace(next.LauncherExe) && next.LauncherExe != _settings.LauncherExe && next.LauncherExe != _chosenLauncher)
                         throw new DataError("settings.exe");
                     if (!string.IsNullOrWhiteSpace(next.GameExe) && next.GameExe != _settings.GameExe && next.GameExe != _chosenExe)
                         throw new DataError("settings.exe");
-                    return SaveSettings(next);
+                    return await SaveSettingsAsync(next, cancel).ConfigureAwait(false);
                 case "selectMap":
                     _library.SelectMap(Id());
                     return new { _library.Atlas, Atlases = _library.Atlases(), _library.PreferredRoute, Routes = _library.Routes() };

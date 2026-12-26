@@ -32,6 +32,16 @@ public sealed class MouseCourse
         return Math.Clamp((int)Math.Ceiling(360.0 / maxDegPerTurn), 10, 18);
     }
 
+    // A cloud turn can take several frames to appear. Trust earlier feedback only
+    // when a fresh displacement after the turn agrees closely with the moving arrow.
+    internal static double? CloudArrow(double? arrow, double? travel, long forwardMs, long afterTurnMs,
+        long progressAgeMs)
+    {
+        if (arrow is not double heading || travel is not double direction || progressAgeMs is < 0 or > 300 ||
+            forwardMs < 650 || afterTurnMs < 200 || progressAgeMs >= Math.Min(afterTurnMs, forwardMs)) return null;
+        return Math.Abs(Geometry.Turn(heading, direction)) <= 10 ? heading : null;
+    }
+
     public void Reset(bool keep)
     {
         InitialArrow = RecheckFlight = false;

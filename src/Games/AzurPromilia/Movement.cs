@@ -9,6 +9,11 @@ public enum DriveResult { Moving, Arrived, Blocked, NoPath, Reanchor, TimedOut, 
 /// <summary>Closed-loop ground steering. Only measured points advance the path cursor.</summary>
 public sealed class Movement(Settings settings, GroundPlanner planner, TurnCalibration calibration, FlightSpeed flightSpeed)
 {
+    // Cloud capture yields usable position samples only about every 2-4 s (run-20261226-210721 log:
+    // nav.stallDetected continuous / nav.stuckFlightSide every ~5-6 s while distance kept shrinking).
+    // The local-capture 2.4 s continuous watchdog therefore fires on sample sparsity alone.
+    private const long CloudProgressWindowMs = 6000;
+
     internal MapLocator? Locator { get; init; }
     private long _nextBearingLog;
     private readonly MouseCourse _course = new();
@@ -364,7 +369,8 @@ public sealed class Movement(Settings settings, GroundPlanner planner, TurnCalib
             run.Status("nav.rejoin");
         }
 
-        var action = flight?.Observe(p, _path.Remaining(p), settings.MoveMetersPerSecond) ?? FlightAction.Continue;
+        bool cloudFlight = flight != null && frame.Source == CaptureMode.Cloud;
+        var action = flight?.Observe(p, _path.Remaining(p), settings.MoveMetersPerSecond, cloudFlight) ?? FlightAction.Continue;
         if (action != FlightAction.Continue)
             run.Log.Add("nav.flightProgress", $"point={run.Live.GoalIndex + 1} remaining={distance:F1}m active={flight?.ActiveMs}ms action={action}");
         if (action == FlightAction.Reanchor) return DriveResult.Reanchor;
@@ -408,7 +414,8 @@ public sealed class Movement(Settings settings, GroundPlanner planner, TurnCalib
             }
         }
         // The continuous watchdog restarts at every pulse. Accumulate actual motion time across stops too.
-        if (_moving && now - _lastProgress > 2400)
+        long progressWindow = frame.Source == CaptureMode.Cloud ? CloudProgressWindowMs : 2400;
+        if (_moving && now - _lastProgress > progressWindow)
             return Recover(p, aim, target, run, token, "continuous");
         if (_moving && _stuck.Update(p, true, now / 1000d, distance) != StuckSeverity.None)
             return Recover(p, aim, target, run, token, "pulses");
@@ -427,6 +434,9 @@ public sealed class Movement(Settings settings, GroundPlanner planner, TurnCalib
         double? settled = _moving && now - _forwardSince > 950 && now - _turnUntil > 500 &&
             now - _lastProgress < 420 && _travelHeading is { } travel && scene.HeadingDeg is { } arrow &&
             Math.Abs(Geometry.Turn(arrow, travel)) < 22 ? arrow : null;
+        if (cloudFlight && _moving && frame.CapturedMs < _pulseUntil)
+            settled ??= MouseCourse.CloudArrow(scene.HeadingDeg, _travelHeading, frame.CapturedMs - _forwardSince,
+                frame.CapturedMs - _turnUntil, now - _lastProgress);
         double? facing = _course.Observe(visual, settled, scene.HeadingDeg, frame.CapturedMs);
         Publish(frame, run, facing);
         if (_beforeTurn is { } prior && _course.Visual && facing is { } measured)
@@ -485,7 +495,7 @@ public sealed class Movement(Settings settings, GroundPlanner planner, TurnCalib
             _course.Turn(_lastTurn, calibration.PixelsPerDegree, flight: flight != null,
                 inPlaceAt: !_moving ? frame.CapturedMs : null);
             Publish(frame, run, _course.Angle);
-            _turnUntil = now + 190;
+            _turnUntil = now + (cloudFlight ? 320 : 190);
             run.Status("nav.turn");
             return DriveResult.Moving;
         }

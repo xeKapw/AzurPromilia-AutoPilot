@@ -140,9 +140,12 @@ function CapturePanel() {
 
 function Overview() {
   const data = useSnapshot()
-  const { home } = useWorkspace()
+  const { home, cloud } = useWorkspace()
   const { busy, run } = useAction()
   const device = data?.device
+  const cloudMode = cloud.savedEnabled || cloud.runtimeEnabled
+  const captureId = cloudMode && cloud.loaded ? cloud.captureId : device?.captureId
+  const fps = cloudMode && cloud.loaded ? cloud.fps : device?.fps
   const angle = (degrees?: number | null) => degrees == null
     ? t('diagnostics.unknown') : t('unit.degree', { n: degrees.toFixed(1) })
   return <section className="panel stack panel-section">
@@ -166,10 +169,14 @@ function Overview() {
       <div className="stat-grid">
         <h3>{t('diagnostics.device')}</h3>
         <Fact label={t('diagnostics.stream')}>{device && t(device.state)}</Fact>
+        {cloud.loaded && cloudMode && <Fact label={t('diagnostics.cloudPhase')}>
+          {cloud.phase}{cloud.phase && ' · '}{t(cloud.detailKey || cloud.labelKey)}
+        </Fact>}
         <Fact label={t('diagnostics.preferred')}>{home && t('capture.' + home.settings.device.capture)}</Fact>
         <Fact label={t('diagnostics.client')}>{device?.width ? t('unit.pixels', { width: device.width, height: device.height }) : null}</Fact>
-        <Fact label={t('diagnostics.capture')}>{device?.windowId && device.capture ? t('capture.' + device.capture) : null}</Fact>
-        <Fact label={t('diagnostics.fps')}>{device && t('diagnostics.rate', { n: device.fps.toFixed(1) })}</Fact>
+        <Fact label={t('diagnostics.capture')}>{device && (device.capture === 'cloud' || device.windowId) ? t('capture.' + device.capture) : null}</Fact>
+        {cloudMode && captureId != null && <Fact label={t('diagnostics.captureId')}>{captureId}</Fact>}
+        {fps != null && Number.isFinite(fps) && <Fact label={t('diagnostics.fps')}>{t('diagnostics.rate', { n: fps.toFixed(1) })}</Fact>}
         <Fact label={t('diagnostics.foreground')}>{device && t(device.foreground ? 'common.yes' : 'common.no')}</Fact>
         <Fact label={t('diagnostics.held')}>{device?.heldCount}</Fact>
         <Fact label={t('diagnostics.failed')}>{device?.inputErrors}</Fact>

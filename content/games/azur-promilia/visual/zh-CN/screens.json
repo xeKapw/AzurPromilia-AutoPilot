@@ -9,6 +9,7 @@
     "space": true
   },
   "shapes": {
+    "startJourney":{"area":"startJourney","minScore":0.80,"file":"start-journey.png"},
     "comboLabel":{"area":"comboZone","minScore":0.62,"file":"combo_label_1080p.png","alpha":true},
     "guideBook":{"area":"guideCorner","minScore":0.78,"file":"main_guide_book_1920x1080_0_0.png"},
     "kiboManage":{"area":"kiboCorner","minScore":0.70,"file":"home_kibo_manage_1920x1080_1776_943.png"},
@@ -119,6 +120,7 @@
     "rideArea": {"anchor":"right","x":1560,"y":527,"w":338,"h":375}
   },
   "words": {
+    "startJourney": {"area":"startJourney","positive":["开始旅程"],"exact":true},
     "homeEntry": {"area":"homeEntry","positive":["家园中枢"],"exact":true},
     "manage": {"area":"homeTools","positive":["建筑管理"],"exact":true},
     "sale": {"area":"homeTools","positive":["货品出售"],"exact":true},

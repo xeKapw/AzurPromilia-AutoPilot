@@ -60,6 +60,21 @@ internal static partial class Program
         var longLeg = new FlightProgress();
         for (int i = 0; i <= 10; ++i)
             Check(Sample(longLeg, i * 3000, new(400 - i * 25, 0)) == FlightAction.Continue, "long flight has distance allowance");
+        var cloud = new FlightProgress();
+        for (int i = 0; i <= 8; ++i)
+        {
+            cloud.Measure(i * 3000);
+            Check(cloud.Observe(new(36 - i * 3, 0), 36 - i * 3, 10, cloudFlight: true) == FlightAction.Continue,
+                "cloud flight with measured gains can finish the approach");
+        }
+        cloud.Measure(36000);
+        Check(cloud.Observe(new(7, 0), 7, 10, cloudFlight: true) == FlightAction.Timeout,
+            "cloud final approach extension is bounded");
+        var stuck = new FlightProgress();
+        Sample(stuck, 0, new(12, 0));
+        stuck.Measure(24000);
+        Check(stuck.Observe(new(12, 0), 12, 10, cloudFlight: true) == FlightAction.Timeout,
+            "no extra approach time without recent gains");
         var creeping = new FlightProgress();
         for (int i = 0; i <= 8; ++i)
             Check(Sample(creeping, i * 3000, new(40 - i * 2, 0)) == (i == 8 ? FlightAction.Timeout : FlightAction.Continue),

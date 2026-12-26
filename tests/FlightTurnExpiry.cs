@@ -8,6 +8,14 @@ internal static partial class Program
     {
         // No camera in this cell. The stationary marker stays at 303 even as the camera turns.
         var course = new MouseCourse();
+        Check(MouseCourse.CloudArrow(182, 178.5, 760, 320, 100) == 182 &&
+            MouseCourse.CloudArrow(359, 2, 800, 400, 0) == 359, "cloud arrow agrees with fresh displacement across north");
+        Check(MouseCourse.CloudArrow(83, 237, 1000, 800, 100) == null &&
+            MouseCourse.CloudArrow(182, 178, 630, 410, 0) == null &&
+            MouseCourse.CloudArrow(182, 178, 1200, 240, 260) == null &&
+            MouseCourse.CloudArrow(182, 178, 1200, 520, 410) == null &&
+            MouseCourse.CloudArrow(null, 178, 1200, 520, 0) == null,
+            "cloud steering rejects side motion, startup, stale or absent evidence");
         course.Observe(null, null, 303, 0);
         for (int i = 0; i < 7; i++)
         {
