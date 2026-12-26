@@ -75,7 +75,7 @@ public sealed class CloudCdp : IDisposable, IAsyncDisposable
         response.EnsureSuccessStatusCode();
         await using var body = await response.Content.ReadAsStreamAsync(cts.Token).ConfigureAwait(false);
         using var doc = await JsonDocument.ParseAsync(body, cancellationToken: cts.Token).ConfigureAwait(false);
-        if (doc.RootElement.ValueKind != JsonValueKind.Array) throw new InvalidDataException("/json/list 返回的不是数组");
+        if (doc.RootElement.ValueKind != JsonValueKind.Array) throw new InvalidDataException("DevTools /json/list did not return an array");
         var list = new List<CloudCdpTarget>();
         foreach (var item in doc.RootElement.EnumerateArray())
         {
@@ -94,7 +94,7 @@ public sealed class CloudCdp : IDisposable, IAsyncDisposable
         var page = targets.FirstOrDefault(t => t.Type == "page" && t.WebSocketUrl.Length > 0 &&
             (string.IsNullOrEmpty(match) || t.Url.Contains(match, StringComparison.OrdinalIgnoreCase)));
         return page ?? throw new InvalidOperationException(
-            $"端口 {port} 上没有匹配的页面目标：{string.Join("；", targets.Select(t => $"{t.Type} {t.Url}"))}");
+            $"No matching page target on port {port}: {string.Join(", ", targets.Select(t => $"{t.Type} {t.Url}"))}");
     }
 
     // 按端口发现页面并连接。
@@ -131,11 +131,12 @@ public sealed class CloudCdp : IDisposable, IAsyncDisposable
     public async Task<JsonElement?> SendAsync(string method, object? parameters = null, int timeoutMs = 10000, CancellationToken cancel = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        if (string.IsNullOrEmpty(method)) throw new ArgumentException("方法名不能为空", nameof(method));
+        if (string.IsNullOrEmpty(method)) throw new ArgumentException("method must not be empty", nameof(method));
         if (timeoutMs <= 0) throw new ArgumentOutOfRangeException(nameof(timeoutMs));
 
         int id = Interlocked.Increment(ref _nextId);
-        if (id <= 0) throw new InvalidOperationException("CDP 请求 id 已回绕"); // 单连接生命周期内不可能到 2^31 条
+        // 单连接生命周期内不可能到 2^31 条。
+        if (id <= 0) throw new InvalidOperationException("CDP request id wrapped");
         var tcs = new TaskCompletionSource<JsonElement?>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pending[id] = tcs;
         try
@@ -145,7 +146,8 @@ public sealed class CloudCdp : IDisposable, IAsyncDisposable
         }
         finally
         {
-            _pending.TryRemove(id, out _); // 超时/取消/失败后迟到的响应会被接收循环丢弃
+            // 超时/取消/失败后迟到的响应会被接收循环丢弃。
+            _pending.TryRemove(id, out _);
         }
     }
 
@@ -153,7 +155,7 @@ public sealed class CloudCdp : IDisposable, IAsyncDisposable
     // 表达式结果不是 JSON 值（undefined、函数、DOM 节点等）时返回 null。
     public async Task<JsonElement?> EvaluateAsync(string expression, int timeoutMs = 10000, CancellationToken cancel = default)
     {
-        if (string.IsNullOrEmpty(expression)) throw new ArgumentException("表达式不能为空", nameof(expression));
+        if (string.IsNullOrEmpty(expression)) throw new ArgumentException("expression must not be empty", nameof(expression));
         var parameters = new Dictionary<string, object?>
         {
             ["expression"] = expression,
@@ -166,7 +168,7 @@ public sealed class CloudCdp : IDisposable, IAsyncDisposable
         {
             string text = Text(exception, "text");
             string? description = exception.TryGetProperty("exception", out var detail) ? detail.TryGetProperty("description", out var d) ? d.GetString() : null : null;
-            throw new CloudCdpException(-32000, text.Length > 0 ? text : "页面脚本抛出异常", description ?? exception.GetRawText());
+            throw new CloudCdpException(-32000, text.Length > 0 ? text : "page script threw", description ?? exception.GetRawText());
         }
         return result.TryGetProperty("result", out var remote) && remote.TryGetProperty("value", out var value) ? value.Clone() : null;
     }
@@ -183,7 +185,7 @@ public sealed class CloudCdp : IDisposable, IAsyncDisposable
         };
         var reply = await SendAsync("Page.captureScreenshot", parameters, timeoutMs, cancel).ConfigureAwait(false);
         string? data = reply is { } result && result.TryGetProperty("data", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() : null;
-        return string.IsNullOrEmpty(data) ? throw new CloudCdpException(-32001, "Page.captureScreenshot 未返回 data") : data;
+        return string.IsNullOrEmpty(data) ? throw new CloudCdpException(-32001, "Page.captureScreenshot returned no data") : data;
     }
 
     // 同步释放：直接中止连接，不等关闭握手，可在 UI 线程/急停路径调用。
@@ -263,10 +265,10 @@ public sealed class CloudCdp : IDisposable, IAsyncDisposable
                 {
                     var result = await _socket.ReceiveAsync(buffer.AsMemory(), _life.Token).ConfigureAwait(false);
                     if (result.MessageType == WebSocketMessageType.Close) { closed = true; break; }
-                    if (message.Length + result.Count > MaxMessageBytes) throw new InvalidDataException("CDP 消息超过长度上限");
+                    if (message.Length + result.Count > MaxMessageBytes) throw new InvalidDataException("CDP message exceeds size limit");
                     if (result.Count > 0) message.Write(buffer, 0, result.Count);
                     if (result.EndOfMessage) break;
-                    if (result.MessageType != WebSocketMessageType.Text) throw new InvalidDataException("CDP 连接收到非文本消息");
+                    if (result.MessageType != WebSocketMessageType.Text) throw new InvalidDataException("CDP received a non-text message");
                 }
                 if (closed)
                 {
@@ -285,14 +287,15 @@ public sealed class CloudCdp : IDisposable, IAsyncDisposable
         }
         catch (Exception ex)
         {
-            failure = ex; // 含 Abort 引起的 OperationCanceledException/ObjectDisposedException；统一在下面登记并通知等待方
+            // 含 Abort 引起的 OperationCanceledException/ObjectDisposedException；统一在下面登记并通知等待方。
+            failure = ex;
         }
         finally
         {
             CloseReason = failure;
             foreach (var pair in _pending)
                 if (_pending.TryRemove(pair.Key, out var tcs))
-                    tcs.TrySetException(new WebSocketException($"CDP 连接已断开：{failure?.Message ?? "对端关闭"}", failure));
+                    tcs.TrySetException(new WebSocketException($"CDP connection closed: {failure?.Message ?? "peer closed"}", failure));
             _closed.TrySetResult();
         }
     }
@@ -302,7 +305,8 @@ public sealed class CloudCdp : IDisposable, IAsyncDisposable
     {
         JsonDocument doc;
         try { doc = JsonDocument.Parse(payload); }
-        catch (JsonException) { return; } // 非法 JSON 直接丢弃，不让单条坏消息打断连接
+        // 非法 JSON 直接丢弃，不让单条坏消息打断连接。
+        catch (JsonException) { return; }
         using (doc)
         {
             var root = doc.RootElement;
