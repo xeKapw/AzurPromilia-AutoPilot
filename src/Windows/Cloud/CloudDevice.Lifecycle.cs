@@ -252,11 +252,21 @@ public sealed partial class CloudDevice
 
     private Task<bool> ReleaseAsync(Press press, bool closing)
     {
-        press.Releasing = true;
-        var existing = press.ReleaseTask;
-        if (existing is { IsCompleted: false }) return AwaitRelease(existing, press);
-        var task = ReleaseCoreAsync(press, closing);
-        press.ReleaseTask = task;
+        Task task;
+        lock (_lifecycle)
+        {
+            press.Releasing = true;
+            var existing = press.ReleaseTask;
+            if (existing is { IsCompleted: false })
+            {
+                task = existing;
+            }
+            else
+            {
+                task = ReleaseCoreAsync(press, closing);
+                press.ReleaseTask = task;
+            }
+        }
         return AwaitRelease(task, press);
     }
 
