@@ -41,6 +41,26 @@ internal static partial class Program
         Check(FineApproach.CanReachNest(.3, 180, null) && FineApproach.CanReachNest(1.2, 350, 12) &&
             !FineApproach.CanReachNest(1.3, 0, 0) && !FineApproach.CanReachNest(.6, 90, 130) &&
             !FineApproach.CanReachNest(.45, 90, null), "egg.closeAndFacingForBlindPickup");
+        Check(FineApproach.LandingKeys(.26, 53, 55, 202, 201) is ["backward", "left"] &&
+            FineApproach.LandingKeys(.34, 265, 264, 133, 114) is ["backward", "right"] &&
+            FineApproach.LandingKeys(.19, 307, 308, 120, 115) is ["backward"], "egg.faceNestAfterDismount");
+        Check(FineApproach.LandingKeys(.8, 355, 2, 3, 106) is ["forward"] &&
+            FineApproach.LandingKeys(.5, 5, 355, 275, 100) is ["right"] &&
+            FineApproach.LandingKeys(.4, 270, 275, 0, 80) is ["left"], "egg.keysRelativeToCamera");
+        Check(FineApproach.LandingKeys(.17, 180, 180, 0, 0) == null &&
+            FineApproach.LandingKeys(.5, 180, 142, 0, 0) == null &&
+            FineApproach.LandingKeys(.6, 180, 180, null, 0) == null &&
+            FineApproach.LandingKeys(.6, 180, 180, 0, null) == null &&
+            FineApproach.LandingKeys(.6, 180, 180, 0, 175) == null &&
+            FineApproach.LandingKeys(3, 180, 180, 0, 0) == null, "egg.skipUnsafeLandingTurn");
+        Check(!FineApproach.CanReachNest(.26, 53, 201) && !FineApproach.CanReachNest(.19, 307, 115) &&
+            FineApproach.CanReachNest(.26, 53, 56) && FineApproach.CanReachNest(.1, 53, 201),
+            "egg.deferBlindWhileFacingAway");
+        Check(FineApproach.LandingKeys(.7, 90, 92, 0, 90, afterBlind: true) is ["right"] &&
+            FineApproach.LandingKeys(.38, 90, 92, 0, 90, afterBlind: true) == null &&
+            FineApproach.LandingKeys(.8, 90, 10, 0, 90, afterBlind: true) == null &&
+            FineApproach.LandingKeys(.8, 90, 92, null, 90, afterBlind: true) == null,
+            "egg.nudgeOnlyWithRoomAndFreshDirectionWhileWaiting");
         Check(FineApproach.BlindOpportunity(0, -1, false, false) &&
             !FineApproach.BlindOpportunity(0, 0, false, false) &&
             FineApproach.BlindOpportunity(0, 0, true, false) &&

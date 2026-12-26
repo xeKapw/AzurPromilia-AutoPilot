@@ -70,10 +70,25 @@ public sealed class FineApproach(AtlasInfo atlas, bool airborne, bool justLanded
 
     public void Clear() => _window.Clear();
 
-    // At the centre the bearing is dominated by positioning noise.
-    internal static bool CanReachNest(double distance, double bearing, double? heading) =>
-        distance <= .35 || distance <= 1.25 && heading is double arrow &&
-            Math.Abs(Geometry.Turn(arrow, bearing)) <= 35;
+    // Near the centre a small position error can reverse the bearing. Keep the blind
+    // fallback there, but give a clearly misaligned character a chance to turn first.
+    internal static bool CanReachNest(double distance, double bearing, double? heading)
+    {
+        if (distance < .18 || heading is null) return distance <= .35;
+        return distance <= 1.25 && Math.Abs(Geometry.Turn(heading.Value, bearing)) <= (distance <= .35 ? 60 : 35);
+    }
+
+    // The arrow says whether to turn. Movement keys are relative to the camera.
+    internal static string[]? LandingKeys(double distance, double bearing, double latestBearing,
+        double? camera, double? heading, bool afterBlind = false)
+    {
+        if (distance is < .18 or > 1.25 || camera is not double view || heading is not double arrow ||
+            Math.Abs(Geometry.Turn(latestBearing, bearing)) > 25) return null;
+        // A failed blind pickup may need a small approach even when already facing the nest.
+        if (afterBlind ? distance <= .38 : Math.Abs(Geometry.Turn(arrow, bearing)) <= 60) return null;
+        int eighth = (int)Math.Round(Geometry.Turn(view, bearing) / 45);
+        return Directions[(eighth + 8) % 8];
+    }
 
     // A surveyed offset protects the edge of a tree or roof. Measure from the release
     // point in that case, and keep a tighter tolerance even on the last attempt.
