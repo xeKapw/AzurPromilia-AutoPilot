@@ -105,7 +105,8 @@ internal sealed partial class Workbench
         await Task.Delay(160, cancel).ConfigureAwait(false);
 
         SendCodexTap(runId, "Q", 50);
-        await Task.Delay(220, cancel).ConfigureAwait(false);
+        // 160 ms after switching to slot 2 + 1040 ms after Q = 1200 ms between switches.
+        await Task.Delay(1040, cancel).ConfigureAwait(false);
 
         SendCodexTap(runId, "3", 50);
         await Task.Delay(160, cancel).ConfigureAwait(false);
