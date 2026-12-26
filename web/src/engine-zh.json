@@ -603,5 +603,8 @@
   "cloud.pumpStopped": "云游戏输入已停止",
   "cloud.notEnabled": "未启用云游戏模式，请先在设置里打开云游戏分组",
   "cloud.notConnected": "云游戏窗口尚未连接",
-  "cloud.phaseProbe": "云游戏阶段探测"
+  "cloud.phaseProbe": "云游戏阶段探测",
+  "cloud.captureRate": "云游戏画面帧率",
+  "cloud.browserExited": "云游戏浏览器意外退出，请重新连接",
+  "cloud.scriptMissing": "云游戏注入脚本缺失，请重新安装完整包"
 }

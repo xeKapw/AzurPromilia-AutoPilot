@@ -168,7 +168,7 @@ function Overview() {
         <Fact label={t('diagnostics.stream')}>{device && t(device.state)}</Fact>
         <Fact label={t('diagnostics.preferred')}>{home && t('capture.' + home.settings.device.capture)}</Fact>
         <Fact label={t('diagnostics.client')}>{device?.width ? t('unit.pixels', { width: device.width, height: device.height }) : null}</Fact>
-        <Fact label={t('diagnostics.capture')}>{device?.windowId && device.capture ? t('capture.' + device.capture) : null}</Fact>
+        <Fact label={t('diagnostics.capture')}>{device && (device.capture === 'cloud' || device.windowId) ? t('capture.' + device.capture) : null}</Fact>
         <Fact label={t('diagnostics.fps')}>{device && t('diagnostics.rate', { n: device.fps.toFixed(1) })}</Fact>
         <Fact label={t('diagnostics.foreground')}>{device && t(device.foreground ? 'common.yes' : 'common.no')}</Fact>
         <Fact label={t('diagnostics.held')}>{device?.heldCount}</Fact>

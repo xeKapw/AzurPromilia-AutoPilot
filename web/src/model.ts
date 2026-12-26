@@ -120,6 +120,15 @@ export type DeviceOptions = {
   input: Record<'keyboard' | 'click' | 'drag' | 'scroll' | 'turn', Channel>
   stopKey: string
 }
+export type CloudSettings = { enabled: boolean; browserPath: string; profileDirectory: string }
+export type CloudStatus = {
+  enabled: boolean
+  connected: boolean
+  phase: string
+  phaseKey: string
+  profile: string
+  browser: string
+}
 export type OcrEngine = 'windows' | 'hybrid' | 'onnx'
 export type Settings = {
   device: DeviceOptions
@@ -150,6 +159,7 @@ export type Settings = {
   switchParty: boolean
   switchSeconds: number
   partyKeys: string
+  cloud?: CloudSettings | null
 }
 export type FarmOverrides = Partial<Omit<NonNullable<Route['farmOptions']>, 'rounds'>> & {
   findAction?: 'off' | 'skip' | 'pause'
@@ -475,6 +485,10 @@ export interface Commands {
   installOcr: [{ locale: string }, { restart: boolean; available: boolean }]
   downloadRuntime: [void, boolean]
   windows: [void, WindowItem[]]
+  cloudStatus: [void, CloudStatus]
+  cloudConnect: [void, CloudStatus]
+  cloudDisconnect: [void, CloudStatus]
+  cloudLoginWindow: [void, boolean]
   settings: [{ settings: Settings }, Settings]
   chooseExe: [void, string | null]
   chooseLauncher: [void, string | null]

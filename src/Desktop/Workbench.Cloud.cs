@@ -9,13 +9,26 @@ namespace Apap.Desktop;
 internal sealed partial class Workbench
 {
     private CloudDevice? _cloud;
+    private GameDevice? _hotkeys;
 
     private IGameDevice CreateDevice(bool child)
     {
         if (_settings.Cloud is not { Enabled: true } cloud)
             return new GameDevice(Emergency, ScreenshotShortcut, QuickCaptureShortcut, globalHotkeys: !child, onAnomalyMark: MarkAnomaly);
         _cloud = new CloudDevice(cloud.ProfileDirectory, cloud.BrowserPath);
+        if (!child)
+        {
+            // Global stop/export hotkeys only: no window binding, no capture, no input of its own.
+            _hotkeys = new GameDevice(CloudEmergency, ScreenshotShortcut, QuickCaptureShortcut, onAnomalyMark: MarkAnomaly);
+            _hotkeys.Configure(new DeviceOptions(StopKey: _settings.Device.StopKey));
+        }
         return _cloud;
+    }
+
+    private void CloudEmergency()
+    {
+        _cloud?.EmergencyRelease();
+        Emergency();
     }
 
     internal object CloudStatus()
@@ -57,5 +70,6 @@ internal sealed partial class Workbench
     private async Task CloudShutdownAsync()
     {
         if (_cloud is not null) await _cloud.DisconnectAsync().ConfigureAwait(false);
+        _hotkeys?.Dispose();
     }
 }

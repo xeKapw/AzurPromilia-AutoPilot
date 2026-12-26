@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net.Http;
 using System.Net.WebSockets;
 using System.Text.Json;
+using Apap.Core;
 
 namespace Apap.Windows;
 
@@ -25,7 +26,6 @@ public enum CloudPhase
 public sealed class CloudBrowser : IAsyncDisposable
 {
     public const string LobbyUrl = "https://azurpromilia.manjuu.com/cloudgame";
-    public const string PlayPath = "/cloudgame/play";
     public const string Origin = "https://azurpromilia.manjuu.com";
     public static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(45);
     // 连接后等页面稳定到可判定阶段的上限：与端口/页面超时同量级，不另造第三套数字。
@@ -70,7 +70,7 @@ public sealed class CloudBrowser : IAsyncDisposable
         foreach (var arg in StartArguments(profileDirectory, Path.GetFileName(exe))) info.ArgumentList.Add(arg);
         info.ArgumentList.Add(string.IsNullOrWhiteSpace(initialUrl) ? "about:blank" : initialUrl);
 
-        var process = Process.Start(info) ?? throw new InvalidOperationException("cloud.browserStart");
+        var process = Process.Start(info) ?? throw new DataError("cloud.browserStart");
         try
         {
             int port = await WaitForPortAsync(portFile, process, cancel).ConfigureAwait(false);
@@ -113,7 +113,7 @@ public sealed class CloudBrowser : IAsyncDisposable
     {
         if (!string.IsNullOrWhiteSpace(browserPath))
         {
-            if (!File.Exists(browserPath)) throw new FileNotFoundException("cloud.browserPathMissing", browserPath);
+            if (!File.Exists(browserPath)) throw new DataError("cloud.browserPathMissing");
             return browserPath;
         }
         foreach (var root in new[] { Environment.GetEnvironmentVariable("ProgramFiles(x86)"), Environment.GetEnvironmentVariable("ProgramFiles") })
@@ -122,7 +122,7 @@ public sealed class CloudBrowser : IAsyncDisposable
             var candidate = Path.Combine(root, "Microsoft", "Edge", "Application", "msedge.exe");
             if (File.Exists(candidate)) return candidate;
         }
-        throw new FileNotFoundException("cloud.browserMissing");
+        throw new DataError("cloud.browserMissing");
     }
 
     // DevToolsActivePort 第一行是端口，第二行是浏览器级 WebSocket 路径。
@@ -135,7 +135,8 @@ public sealed class CloudBrowser : IAsyncDisposable
             if (process.HasExited)
             {
                 // 退出码 0 说明 Edge 把启动请求交给了已在用这个 profile 的实例：同一 profile 只能有一个浏览器进程。
-                throw new InvalidOperationException(process.ExitCode == 0 ? "cloud.profileBusy" : $"cloud.browserExited:{process.ExitCode}");
+                // The exit code stays out of the key: DataError carries a text key only.
+                throw new DataError(process.ExitCode == 0 ? "cloud.profileBusy" : "cloud.browserExited");
             }
             if (File.Exists(portFile))
             {
@@ -144,7 +145,7 @@ public sealed class CloudBrowser : IAsyncDisposable
             }
             await Task.Delay(100, cancel).ConfigureAwait(false);
         }
-        throw new TimeoutException("cloud.browserPortTimeout");
+        throw new DataError("cloud.browserPortTimeout");
     }
 
     private static async Task<string[]> ReadLinesAsync(string path)
@@ -176,7 +177,7 @@ public sealed class CloudBrowser : IAsyncDisposable
             {
                 // 调试端口还没开始监听：继续等到超时。
             }
-            if (DateTime.UtcNow >= deadline) throw new TimeoutException("cloud.pageTargetTimeout");
+            if (DateTime.UtcNow >= deadline) throw new DataError("cloud.pageTargetTimeout");
             await Task.Delay(200, cancel).ConfigureAwait(false);
         }
     }
@@ -273,7 +274,7 @@ public sealed class CloudBrowser : IAsyncDisposable
     private static string Load(string name)
     {
         using var stream = typeof(CloudBrowser).Assembly.GetManifestResourceStream(name)
-            ?? throw new InvalidDataException("cloud.scriptMissing:" + name);
+            ?? throw new DataError("cloud.scriptMissing");
         using var reader = new StreamReader(stream);
         return reader.ReadToEnd();
     }

@@ -140,7 +140,7 @@ internal sealed partial class Workbench : IAsyncDisposable
         _log = new RecentLog(Path.Combine(_root, "records", "logs"), logSession) {
             Classify = Diagnostics.Classify,
             SessionFilter = key => key is "session.event" or "session.stop.disconnect" or "session.blocked" or "session.blackTimeout" or "session.unknownTimeout" || key.StartsWith("device.capture", StringComparison.Ordinal)
-                || key.StartsWith("diagnostics.blocked", StringComparison.Ordinal)
+                || key.StartsWith("diagnostics.blocked", StringComparison.Ordinal) || key.StartsWith("cloud.", StringComparison.Ordinal)
         };
         _log.Add("diagnostics.started", $"{VersionText} session={_log.SessionId} child={child} backend={_log.BackendId}");
         if (!child && !UpdateInstaller.SyncInstalledVersion(VersionText)) _log.Add("update.registryFailed");

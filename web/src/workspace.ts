@@ -13,7 +13,7 @@ import { useFarmShiny } from './useFarmShiny'
 import { useReadiness } from './useReadiness'
 
 export type Page = 'egg' | 'farm_shiny' | 'farm' | 'dailyChests' | 'tools' | 'plugins' | 'home' | 'session' | 'map' | 'editor' | 'workflow' | 'history' | 'workshop' | 'resources' | 'settings' | 'diagnostics'
-export type Preferences = 'appearance' | 'device' | 'keys' | 'map' | 'general' | 'storage'
+export type Preferences = 'appearance' | 'device' | 'cloud' | 'keys' | 'map' | 'general' | 'storage'
 export type HistoryTab = 'history' | 'discoveries'
 export type Highlight = { row: Pick<HistoryRow, "mapId" | "routeId"> & { emptyMap?: boolean }; track: TrackPage[]; plans: SavedPlan[]; loaded: boolean }
 type DiscoveryTarget = { group?: 'patrol' | 'farm'; mapId?: string; mark?: Discovery }

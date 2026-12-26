@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { AppWindow, Check, FolderOpen, HardDrive, Keyboard, Languages, Map, Monitor, Palette, RefreshCw, RotateCcw, Settings2 } from 'lucide-react'
+import { AppWindow, Check, Cloud as CloudIcon, FolderOpen, HardDrive, Keyboard, Languages, Map, Monitor, Palette, RefreshCw, RotateCcw, Settings2 } from 'lucide-react'
 import { receive, request, useActive, useSnapshot } from './bridge'
 import { ThirdParty } from './Diagnostics'
 import { UpdatePanel } from './UpdatePanel'
-import type { Channel, CombatDisplay, Commands, DeviceOptions, Settings, WindowItem } from './model'
+import type { Channel, CloudSettings, CloudStatus, CombatDisplay, Commands, DeviceOptions, Settings, WindowItem } from './model'
 import { t, time } from './text'
 import { Blank, Caption, Dialog, Fact, Field, IconButton, notify, Numeric, report, Segments, Switch, useAction, validNumber } from './ui'
 import { useWorkspace } from './workspace'
@@ -14,6 +14,7 @@ import './preferences.css'
 
 const tabs = [
   { key: 'device', title: t('settings.device'), icon: Monitor },
+  { key: 'cloud', title: t('settings.cloud'), icon: CloudIcon },
   { key: 'keys', title: t('settings.keys'), icon: Keyboard },
   { key: 'map', title: t('settings.map'), icon: Map },
   { key: 'storage', title: t('storage.title'), icon: HardDrive },
@@ -128,6 +129,49 @@ function Device({ settings, update }: SectionProps) {
       </div>
     </section>
   </>
+}
+
+function Cloud({ settings, update }: SectionProps) {
+  const [status, setStatus] = useState<CloudStatus | null>(null)
+  const { busy, run } = useAction()
+  const cloud: CloudSettings = {
+    enabled: !!settings.cloud?.enabled,
+    browserPath: settings.cloud?.browserPath ?? '',
+    profileDirectory: settings.cloud?.profileDirectory ?? '',
+  }
+  const set = (fields: Partial<CloudSettings>) => update({ cloud: { ...cloud, ...fields } })
+  const off = busy || !cloud.enabled
+  useEffect(() => {
+    let live = true
+    request('cloudStatus').then(next => { if (live) setStatus(next) }, report)
+    return () => { live = false }
+  }, [])
+  return <section className="panel panel-section stack">
+    <Caption>{t('settings.cloud')}</Caption>
+    <Switch label={t('settings.cloudEnabled')} help={t('settings.cloudEnabledHelp')} checked={cloud.enabled}
+      onChange={enabled => set({ enabled })} />
+    <Field label={t('settings.cloudBrowser')} help={t('settings.cloudBrowserHelp')}>
+      <input value={cloud.browserPath} placeholder={t('settings.cloudBrowserPlaceholder')}
+        onChange={e => set({ browserPath: e.target.value })} />
+    </Field>
+    <Field label={t('settings.cloudProfile')} help={t('settings.cloudProfileHelp')}>
+      <input value={cloud.profileDirectory} placeholder={t('settings.cloudProfilePlaceholder')}
+        onChange={e => set({ profileDirectory: e.target.value })} />
+    </Field>
+    <div className="h-stack">
+      <button className="button primary" disabled={off} onClick={() => run(async () => {
+        setStatus(await request('cloudConnect'))
+      })}>{t('settings.cloudConnect')}</button>
+      <button className="button" disabled={off} onClick={() => run(async () => {
+        setStatus(await request('cloudDisconnect'))
+      })}>{t('settings.cloudDisconnect')}</button>
+      <button className="button" disabled={off} onClick={() => run(async () => {
+        await request('cloudLoginWindow')
+      })}>{t('settings.cloudLogin')}</button>
+    </div>
+    {status && <p role="status">{t(status.connected ? 'settings.cloudConnected' : 'settings.cloudDisconnected')} · {t(status.phaseKey)}</p>}
+    <small>{t('settings.cloudHint')}</small>
+  </section>
 }
 
 const codeMap: Record<string, string> = {
@@ -684,7 +728,7 @@ export default function Preferences({ appearance }: { appearance: AppearanceProp
     })
   }
   const invalid = draft && (!!partyIssue(draft) || scales.some(key => !validNumber(draft[key], limits[key])))
-  const Section = tab === 'appearance' ? null : { device: Device, keys: Keys, map: Calibration, storage: Storage, general: General }[tab]
+  const Section = tab === 'appearance' ? null : { device: Device, cloud: Cloud, keys: Keys, map: Calibration, storage: Storage, general: General }[tab]
   return <div className="page preferences">
     <div className="toolbar">
       <Segments label={t('settings.tabs')} items={tabs} value={tab} onChange={setTab} />
