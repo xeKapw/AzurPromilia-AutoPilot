@@ -1,6 +1,15 @@
 namespace Apap.Core;
 
-public sealed record ProductionOrder(int Recipe, int Quantity);
+public sealed record ProductionOrder(int Recipe, int Quantity, bool High = false);
+public sealed record SeedOptions(bool Buy = true, bool Add = true, bool High = false, int IntervalMinutes = 120);
+public sealed record HomeOptions(string[] Modules, bool Harvest, bool Repeat,
+    ProductionOrder[] Craft, ProductionOrder[] Cook, ProductionOrder[] Smelt, ProductionOrder[] Textile,
+    string[]? RepeatModules = null, SeedOptions? Seed = null)
+{
+    // Older hub drafts only had the shared switch.
+    public bool Repeats(string module) => Modules.Contains(module) && (RepeatModules?.Contains(module) ?? Repeat) &&
+        (module != "seed" || Seed?.Add == true);
+}
 public sealed record PartySlots(int? Pull = null, int? Entry = null, int? Main = null);
 
 public sealed record FarmOverrides(bool? Smart = null, string[]? Axis = null, int Delay = 140,
@@ -15,8 +24,11 @@ public sealed record Job(string Plugin, string RouteId = "", int Rounds = 1, boo
     int Cooldown = 5, int Dwell = 0,
     bool Smart = false, int Soft = 0, bool Collect = true, int DeathRetryCount = 0,
     ProductionOrder[]? Orders = null, bool AutoVisit = false, string[]? Lines = null, bool MillUntilEmpty = false,
-    PartySlots? Party = null, FarmOverrides? FarmSettings = null, string[]? Targets = null)
+    PartySlots? Party = null, FarmOverrides? FarmSettings = null, string[]? Targets = null, HomeOptions? Home = null)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int Building { get; init; }
+
     // The playlist copied into this step, independent of the plugin and the current subscription.
     public PackVersion? SourcePack { get; init; }
 

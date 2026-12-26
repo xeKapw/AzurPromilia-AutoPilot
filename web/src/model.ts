@@ -155,13 +155,21 @@ export type FarmOverrides = Partial<Omit<NonNullable<Route['farmOptions']>, 'rou
   findAction?: 'off' | 'skip' | 'pause'
   scan?: boolean; refreshSeconds?: number; bossVisit?: string; stationSeconds?: number
 }
+export type ProductionOrder = { recipe: number; quantity: number; high?: boolean }
+export type HomeModule = 'seed' | 'craft' | 'cook' | 'smelt' | 'mill' | 'hatch' | 'textile'
+export type HomeOptions = {
+  seed?: { buy: boolean; add: boolean; high: boolean; intervalMinutes: number }
+  modules: HomeModule[]; harvest: boolean; repeat: boolean; repeatModules?: HomeModule[]
+  craft: ProductionOrder[]; cook: ProductionOrder[]; smelt: ProductionOrder[]; textile: ProductionOrder[]
+}
 export type Job = {
+  home?: HomeOptions
   sourcePack?: Version
   farmSettings?: FarmOverrides
   smart?: boolean; soft?: number; collect?: boolean; fightSeconds?: number; axis?: string[]; delay?: number; cooldown?: number; dwell?: number
   deathRetryCount?: number
   targets?: string[]
-  plugin: 'egg' | 'farm_shiny' | 'farm' | 'patrol' | 'rewards' | 'mill' | 'hatch' | 'harvest' | 'smelt' | 'daily-chests'
+  plugin: 'egg' | 'farm_shiny' | 'farm' | 'patrol' | 'rewards' | 'home' | 'mill' | 'hatch' | 'harvest' | 'smelt' | 'daily-chests'
   orders?: { recipe: number; quantity: number }[]
   recipe?: number
   recipes?: number[]
@@ -247,6 +255,12 @@ export type Snapshot = {
   coverage?: Point[]
   workflow?: import('./workflowPlan').FlowProgress | null
   stoppedFlow?: import('./workflowPlan').FlowProgress | null
+  homeVisits?: { module: HomeModule; number: number; at: string; estimated: boolean }[]
+  seedBought: boolean
+  seedPartial: boolean
+  seedAdded: string | null
+  homeBuildings?: { kind: string; number: number }[]
+  codexActive?: boolean
   hatchVisit?: string | null
   nests?: { number: number; seconds: number[]; ends?: string | null; visit: string }[]
   /** Spots the farm batch cleared lately, with their age, for the rings that show when the mobs are due back. */
@@ -439,7 +453,36 @@ export type SessionCheck = {
 
 export type GameVolume = { level: number; muted: boolean }
 
+export interface CodexEntry {
+  id: string
+  name: string
+  image: string
+  isVariant: boolean
+  element: string
+  race: string
+  stage: string
+  owned: boolean
+  skillCount: number
+  skillGoal: number
+  reached: boolean
+  starBondRemaining: number
+  needsStarBond: boolean
+}
+
+export interface CodexState {
+  entries: CodexEntry[]
+  scanning: boolean
+  farming: boolean
+  logs: string[]
+}
+
 export interface Commands {
+  codexList: [void, CodexState]
+  codexSetSkill: [{ id: string; skillCount: number; owned: boolean; starBondRemaining?: number }, CodexState]
+  codexScanStart: [void, CodexState]
+  codexScanStop: [void, CodexState]
+  codexFarmStart: [void, CodexState]
+  codexFarmStop: [void, CodexState]
   sessionVolume: [GameVolume | null, GameVolume | null]
   sessionCheck: [void, SessionCheck]
   sessionElevate: [void, boolean]

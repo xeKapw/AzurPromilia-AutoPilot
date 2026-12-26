@@ -12,7 +12,7 @@ import { routesFor } from './routes'
 import { useFarmShiny } from './useFarmShiny'
 import { useReadiness } from './useReadiness'
 
-export type Page = 'egg' | 'farm_shiny' | 'farm' | 'dailyChests' | 'tools' | 'plugins' | 'home' | 'session' | 'map' | 'editor' | 'workflow' | 'history' | 'workshop' | 'resources' | 'settings' | 'diagnostics'
+export type Page = 'egg' | 'farm_shiny' | 'farm' | 'dailyChests' | 'codex' | 'tools' | 'plugins' | 'home' | 'session' | 'map' | 'editor' | 'workflow' | 'history' | 'workshop' | 'resources' | 'settings' | 'diagnostics'
 export type Preferences = 'appearance' | 'device' | 'keys' | 'map' | 'general' | 'storage'
 export type HistoryTab = 'history' | 'discoveries'
 export type Highlight = { row: Pick<HistoryRow, "mapId" | "routeId"> & { emptyMap?: boolean }; track: TrackPage[]; plans: SavedPlan[]; loaded: boolean }
@@ -214,7 +214,7 @@ export function useWorkspaceState() {
     if (next !== 'resources') setShareId('')
     if (next !== 'session') setSessionLogin(false)
     if (next !== 'history') setHighlight(undefined)
-    setPage(disabledPlugins.includes(next === 'map' ? 'patrol' : next) ? 'plugins' : next)
+    setPage(next !== 'home' && disabledPlugins.includes(next === 'map' ? 'patrol' : next) ? 'plugins' : next)
   }
   function togglePlugin(kind: string) {
     const next = userDisabled.includes(kind) ? userDisabled.filter(k => k !== kind) : [...userDisabled, kind]

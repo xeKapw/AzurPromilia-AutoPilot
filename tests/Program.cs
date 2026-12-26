@@ -299,7 +299,19 @@ internal static partial class Program
         Check(HomeHarvest.ReturnStep("ap.home", null, 6) == HomeHarvest.ReturnAction.Stop &&
             HomeHarvest.ReturnStep("ap.menu", null, 6) == HomeHarvest.ReturnAction.Arrived, "check last escape before timeout");
         Check(plan.Ends == now.AddMinutes(250) && plan.Visit == now.AddMinutes(220), "queue end and advance visit");
-        var alarm = new HatchAlarm();
+        var alarm = new HomeAlarm();
+        var seedAlarm = new HomeAlarm();
+        var seeds = new HomeOptions(["seed"], true, false, [], [], [], [], ["seed"], new());
+        var seedJob = new Job("home", Rescan: true, Home: seeds);
+        seedAlarm.Schedule(0, new("seed", 1, now.AddMinutes(120), seedJob, false));
+        Check(seedAlarm.DueGroup(now.AddMinutes(119), 0).Length == 0 &&
+            seedAlarm.DueGroup(now.AddMinutes(120), 0) is [{ Rescan: false, Home: { Harvest: false, Seed: { Buy: true, Add: true } } }],
+            "seed refill keeps daily purchase enabled but does not scan or harvest");
+        seedAlarm.ApplyOptions(0, seeds with { Seed = new(Add: false) });
+        Check(seedAlarm.Due == null, "purchase alone must not rearm refill visits");
+        var reset = GameDay.Start(GameDay.Of(now));
+        var index = new HomeIndex(SeedDay: GameDay.Of(reset.AddSeconds(-1)), SeedAdded: now);
+        Check(index.SeedDay != GameDay.Of(reset) && index.SeedAdded == now, "seed purchase resets at Beijing 04:00 independently of add time");
         var hatchRun = alarm.NewRun();
         var firstDone = HomeSchedule.Plan(22, [5160, 5160, 5160, 5160], 15, now, lead: 0);
         var laterDone = HomeSchedule.Plan(10, [5340, 5400, 5400, 5400], 2, now, lead: 0);
@@ -309,14 +321,41 @@ internal static partial class Program
         Check(HomeSchedule.NextCompletion([unreadable])?.Visit == now.AddMinutes(10) && HomeSchedule.NextCompletion([]) == null,
             "recheck unknown clocks only if no completion is known");
         Check(HomeSchedule.Plan(10, [60], 2, now, lead: 0).Visit == now.AddMinutes(1), "short queue keeps its actual completion");
-        Check(alarm.Set(hatchRun, firstDone.Visit) && !alarm.Take(firstDone.Visit.AddSeconds(-1), false), "wait until whole queue completion");
-        var patrolRun = alarm.NewRun();
-        Check(!alarm.Take(firstDone.Visit, true) && alarm.Due == firstDone.Visit, "running or paused workflow defers hatch visit");
-        Check(alarm.Take(firstDone.Visit.AddMinutes(12), false) && !alarm.Take(firstDone.Visit.AddMinutes(12), false), "start overdue visit once when idle");
+        var homeJob = new Job("home", Rescan: true, Home: new(["craft", "mill"], true, true, [], [], [], []));
+        alarm.Schedule(hatchRun, new("mill", 5, now.AddMinutes(6), homeJob, false));
+        alarm.Schedule(hatchRun, new("craft", 7, now.AddMinutes(5), homeJob, true));
+        alarm.Schedule(hatchRun, new("craft", 1, now, homeJob, false));
+        Check(alarm.Due == now.AddMinutes(5) && alarm.DueGroup(now, hatchRun).Length == 0, "hold first building until group is ready");
+        var due = alarm.DueGroup(now.AddMinutes(5), hatchRun);
+        Check(due.Select(j => j.Building).SequenceEqual([1, 7]) && due.All(j => j.Home!.Modules is ["craft"] && !j.Rescan && !j.Home.Harvest),
+            "only merged buildings revisit without repeating startup");
+        Check(alarm.Visits.Length == 3, "dispatch alone must not lose unstarted buildings");
+        alarm.Schedule(hatchRun, new("craft", 1, default, homeJob, false));
+        var restored = new HomeAlarm();
+        restored.Restore(alarm.Visits);
+        Check(restored.Visits.Select(v => v.Number).SequenceEqual([7, 5]), "restore unfinished group after closing during a visit");
+        var selective = homeJob.Home! with { RepeatModules = ["mill", "hatch"] };
+        Check(selective.Repeats("mill") && !selective.Repeats("craft") && !selective.Repeats("hatch"), "repeat only enabled and selected modules");
+        var generation = restored.NewRun();
+        restored.ApplyOptions(generation, selective with { Modules = ["craft"] });
+        restored.Schedule(generation, new("craft", 7, now, homeJob with { Home = selective }, false));
+        Check(restored.Visits is [{ Module: "mill", Number: 5 }], "disabling craft leaves other modules scheduled and blocks craft rearming");
+        alarm.Schedule(hatchRun, new("craft", 7, now.AddMinutes(30), homeJob, false));
         var followUp = alarm.NewRun();
-        Check(!alarm.Set(patrolRun, now) && alarm.Set(followUp, plan.Visit.AddHours(4)), "only current run may schedule another visit");
+        Check(alarm.DueGroup(now.AddHours(1), hatchRun).Length == 0, "stale run cannot dispatch a group");
+        alarm.Schedule(hatchRun, new("mill", 5, now, homeJob, false));
+        Check(alarm.Due == now.AddMinutes(6), "ignore stale workers");
         alarm.Cancel();
-        Check(!alarm.Set(followUp, now) && !alarm.Take(now.AddDays(1), false), "stop cancels pending and in-flight scheduling");
+        alarm.Schedule(followUp, new("mill", 5, now, homeJob, false));
+        Check(alarm.Due == null, "manual stop fences pending and in-flight visits");
+        var scanOnly = homeJob with { Home = homeJob.Home! with { Modules = [], Harvest = false } };
+        var scanStep = new FlowStep("scan", 1, 1, 0, false, 0, false, Binding: new("a", "completed", "bind", ""), Target: "rescan");
+        try
+        {
+            scanStep.Resolve([scanOnly], 0, new() { ["a"] = new() { ["completed"] = false } });
+            Check(false, "empty home job after binding");
+        }
+        catch (DataError error) { Check(error.Key == "wf.invalidVariable", "reject binding that removes the only action"); }
         Check(HomeSchedule.Matches(plan, 3, 2, 1800, plan.Visit), "match queue after two completions");
         Check(HomeSchedule.Matches(plan, 3, 2, 0, plan.Visit), "allow detail reading when clock is missing");
         Check(!HomeSchedule.Matches(plan, 3, 1, 0, plan.Visit), "reject overdue active slot without clock");
@@ -371,6 +410,29 @@ internal static partial class Program
         survey.Add("furnace.21", 14);
         Check(survey.Save(verified, now.AddHours(1)).SmeltCandidates == null && SmeltPlan.Conflicts(survey.Smelters).Length == 7,
             "changed building candidates trigger fresh identification");
+        // Two successive inventories from the same home: product bubbles cover NO.1, 9 and 13.
+        var firstScan = new HomeIndex(BuildingsChecked: now, Buildings: [new("bench", 1, 0), new("bench", 18, 11),
+            new("furnace", 9, 2), new("furnace", 11, 3), new("furnace", 13, 6), new("foundry", 26, 20)]);
+        survey.Restore(firstScan, now);
+        Check(!survey.CanConfirm([("furnace", 13), ("foundry", 26)]), "partial title readings cannot reassign the second furnace");
+        var firstVerified = survey.ConfirmSmelters(firstScan, [("furnace", 9), ("furnace", 13), ("foundry", 26)], now);
+        survey.Clear();
+        survey.Add("cell.1", 0);
+        survey.Add("cell.9", 3);
+        survey.Add("cell.13", 7);
+        survey.Add("furnace.11", 4);
+        survey.Add("bench.18", 11);
+        survey.Add("foundry.26", 20);
+        for (int i = 0; i < 3; i++) survey.ObserveRows("row.29");
+        var covered = survey.Save(firstVerified, now.AddMinutes(9));
+        Check(survey.Numbers("bench").SequenceEqual([1, 18]) && survey.Numbers("furnace").SequenceEqual([9, 13]) &&
+            survey.Scroll("furnace", 13) == 7 && covered.SmeltVerified == now, "covered cells preserve both order groups and exclude false NO.11");
+        survey.Clear();
+        survey.Add("pot.1", 0);
+        for (int i = 0; i < 3; i++) survey.ObserveRows("row.29");
+        survey.Save(covered, now.AddHours(6));
+        Check(survey.Numbers("bench").SequenceEqual([18]) && survey.Numbers("pot").SequenceEqual([1]) && !survey.Numbers("furnace").Any(),
+            "positive readings override history and covered scans do not extend missing offsets");
         var orders = Enumerable.Repeat(new ProductionOrder(-1, 0), 12).ToArray();
         orders[8] = new(6, 500);
         Check(SmeltPlan.Valid(orders), "foundry accepts 500");

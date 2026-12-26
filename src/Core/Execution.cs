@@ -7,6 +7,7 @@ public enum StepResult { Continue, Done, Partial, Unavailable, Review }
 public interface IActivity : IDisposable
 {
     string Label { get; }
+    bool RouteBoundary => false;
     string MapId => "";
     int RetryLimit => 0;
     int Count { get; }
@@ -252,6 +253,7 @@ public sealed partial class Engine : IAsyncDisposable
     private RunState _state;
     private string _pauseStatus = "task.paused";
     private RunContext? _run;
+    private Func<Job[]>? _dueVisits;
     private Job[] _jobs = [];
     private string? _gameLocale;
     private Job[] _upcoming = [];
@@ -285,7 +287,7 @@ public sealed partial class Engine : IAsyncDisposable
             _jobs.Any(j => j.RouteId == id || j.Lines is { } lines && lines.Contains(id));
     }
 
-    private Job? CurrentJob => _flow is { Phase.Length: > 0 } or { Step.Length: 0 } ? null : _jobs.ElementAtOrDefault(_index);
+    private Job? CurrentJob => _visitJob ?? (_flow is { Phase.Length: > 0 } or { Step.Length: 0 } ? null : _jobs.ElementAtOrDefault(_index));
     public string? ActivePlugin { get { lock (_gate) return Active ? CurrentJob?.Plugin : null; } }
 
     public RunView View() => View(true, true);
@@ -331,7 +333,7 @@ public sealed partial class Engine : IAsyncDisposable
 
     // Build and release activities off the UI thread. The next queue cannot overtake a retiring decision.
     public void Start(Job[] jobs, Func<Job, IActivity> create, Workflow? workflow = null, Action? shutdown = null,
-        string? gameLocale = null)
+        string? gameLocale = null, Func<Job[]>? dueVisits = null)
     {
         if (jobs.Length > 256 || jobs.Length == 0 && workflow == null) throw new DataError("error.queue");
         FlowProgress? progress = workflow == null ? null :
@@ -346,6 +348,7 @@ public sealed partial class Engine : IAsyncDisposable
             // Zero rounds loops without an end; validation allows it only where it is meaningful.
             _jobs = jobs.Select(j => j with { Rounds = j.Rounds == 0 ? 0 : Math.Clamp(j.Rounds, 1, 999) }).ToArray();
             _gameLocale = gameLocale;
+            _dueVisits = dueVisits;
             _index = 0;
             _upcoming = [];
             _flow = progress;
@@ -514,6 +517,7 @@ public sealed partial class Engine : IAsyncDisposable
                 foreach (int index in pending.ToArray())
                 {
                     var job = jobs[index];
+                    if (job.Plugin != "home") await VisitAtBoundary(create, lifetime).ConfigureAwait(false);
                     int retry = 0;
                     while (true)
                     {
@@ -572,7 +576,7 @@ public sealed partial class Engine : IAsyncDisposable
                                 }
                                 try
                                 {
-                                    outcome = await ExecuteRound(activity, run, lifetime, current.Plan?.ResumeByRoute == true).ConfigureAwait(false);
+                                    outcome = await ExecuteRound(activity, run, lifetime, current.Plan?.ResumeByRoute == true, create).ConfigureAwait(false);
                                 }
                                 finally
                                 {
@@ -683,7 +687,8 @@ public sealed partial class Engine : IAsyncDisposable
     }
 
     // Null asks the owning slot to recreate this route without starting a new round, retry or journal entry.
-    private async Task<StepResult?> ExecuteRound(IActivity activity, RunContext run, CancellationToken lifetime, bool resumeByRoute)
+    private async Task<StepResult?> ExecuteRound(IActivity activity, RunContext run, CancellationToken lifetime, bool resumeByRoute,
+        Func<Job, IActivity>? create = null)
     {
         int consecutiveErrors = 0;
         bool reset = false, claimed = false;
@@ -691,6 +696,7 @@ public sealed partial class Engine : IAsyncDisposable
         while (true)
         {
             while (Paused(lifetime)) await Task.Delay(70, lifetime).ConfigureAwait(false);
+            if (create != null && activity.RouteBoundary) await VisitAtBoundary(create, lifetime).ConfigureAwait(false);
             CancellationToken pulse;
             long releasedAt;
             bool restart, resume;

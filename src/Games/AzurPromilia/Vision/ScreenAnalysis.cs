@@ -391,7 +391,7 @@ internal sealed partial class ScreenAnalysis(Frame frame, ScreenRules rules, Rea
         {
             string original = TextMatch.Compact(line.Text);
             string text = MatchText(original);
-            if (scope is "all" or "amount" or "queue" or "recipes" or "smeltRecipes" or "product") HomeLine(text, line.Bounds, scope);
+            if (scope is "cookAmount" or "batchTime" or "all" or "amount" or "queue" or "recipes" or "smeltRecipes" or "product") HomeLine(text, line.Bounds, scope);
             if (text.Length == 0) continue;
             if (Area("panelHeader").Contains(line.Bounds.Center) && Area("details").Contains(line.Bounds.Center))
                 panelLabels.Add(original);
@@ -412,6 +412,11 @@ internal sealed partial class ScreenAnalysis(Frame frame, ScreenRules rules, Rea
                      name == "worldTitle" && scope == "header" && !hits.ContainsKey("adventureMap") && !hits.ContainsKey("mapSwitch")))
                     rank = 1;
                 if (rank == 0) continue;
+                // The craft item description references its resale value, outside the confirmation dialog.
+                if (name == "danger" && scanSmelt && Module == "craft" &&
+                    line.Bounds.X > content.Center.X + Px(300) && line.Bounds.Center.Y > content.Y + Px(590) &&
+                    line.Bounds.Center.Y < content.Y + Px(700) && rules.Products.TryGetValue("craftDescription", out var descriptions) &&
+                    descriptions.Contains(text)) continue;
                 if (name is "idleSlot" or "readySlot") Slot(name, line.Bounds);
                 double score = line.Score + rank;
                 if (quality.TryGetValue(name, out double current))

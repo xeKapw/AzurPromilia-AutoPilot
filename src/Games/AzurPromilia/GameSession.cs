@@ -346,6 +346,43 @@ public sealed partial class GameSession : IDisposable
 
     public bool MillReady(Frame frame) => IsCurrent(frame) && _vision.MillReady(frame);
 
+    private bool ReadyFrame(Frame? frame, RunContext run, CancellationToken cancel, bool keyboard)
+    {
+        if (frame == null)
+        {
+            Lost(run, cancel);
+            return false;
+        }
+        var device = _device();
+        // Navigation requires the keyboard even if clicks and turns use background messages.
+        if (!device.Foreground && Settings.Device.Input is { Keyboard: InputChannel.SendInput } &&
+            (keyboard || Settings.Device.Input is { Click: InputChannel.SendInput, Turn: InputChannel.SendInput }))
+        {
+            _lostFocus = true;
+            Interrupt(run, "device.focus");
+            return false;
+        }
+        if (_lostFocus || _lastWindow != frame.WindowId || _captureId != frame.CaptureId || _missingSince != 0)
+        {
+            bool resumed = _missingSince != 0 || _lastWindow != 0;
+            Reset();
+            _lastWindow = frame.WindowId;
+            _captureId = frame.CaptureId;
+            _lostFocus = false;
+            if (resumed) _pageRecovery.Begin(run.NowMs, frame.Sequence);
+        }
+        long now = run.NowMs;
+        if (now < _waitUntil) return false;
+        if (_pageRecovery.Waiting(now, frame.Sequence))
+        {
+            Interrupt(run, "session.waitCapture");
+            _waitUntil = now + 120;
+            return false;
+        }
+        // A static window is a valid observation. It cannot confirm a change caused by a later command.
+        return frame.Sequence != _afterFrame || now - _waitUntil >= 800;
+    }
+
     public async ValueTask<Scene?> ObserveAsync(Frame? frame, RunContext run, CancellationToken cancel,
         bool awaitingReward = false, bool acceptTeleport = false, bool lookForInteraction = false, bool seekMap = false,
         bool bossDetail = false, string? homeTarget = null, bool pendingCard = false,
@@ -362,39 +399,8 @@ public sealed partial class GameSession : IDisposable
         }
         if (!pendingCard) _card.Reset();
         MinimumSettleMs = homeTarget is "ap.mill" or "ap.hatch" ? 1000 : 0;
-        if (frame == null)
-        {
-            Lost(run, cancel);
-            return null;
-        }
-        var device = _device();
-        // Navigation requires the keyboard even if clicks and turns use background messages.
-        if (!device.Foreground && Settings.Device.Input is { Keyboard: InputChannel.SendInput } &&
-            (position != null || Settings.Device.Input is { Click: InputChannel.SendInput, Turn: InputChannel.SendInput }))
-        {
-            _lostFocus = true;
-            Interrupt(run, "device.focus");
-            return null;
-        }
-        if (_lostFocus || _lastWindow != frame.WindowId || _captureId != frame.CaptureId || _missingSince != 0)
-        {
-            bool resumed = _missingSince != 0 || _lastWindow != 0;
-            Reset();
-            _lastWindow = frame.WindowId;
-            _captureId = frame.CaptureId;
-            _lostFocus = false;
-            if (resumed) _pageRecovery.Begin(run.NowMs, frame.Sequence);
-        }
+        if (!ReadyFrame(frame, run, cancel, position != null) || frame == null) return null;
         long now = run.NowMs;
-        if (now < _waitUntil) return null;
-        if (_pageRecovery.Waiting(now, frame.Sequence))
-        {
-            Interrupt(run, "session.waitCapture");
-            _waitUntil = now + 120;
-            return null;
-        }
-        // A static window is a valid observation. It cannot confirm a change caused by a later command.
-        if (frame.Sequence == _afterFrame && now - _waitUntil < 800) return null;
         bool crestChecked = false;
         if (position?.Teleport is { Locating: false, NextCrestAt: long due } loadingTrip)
         {

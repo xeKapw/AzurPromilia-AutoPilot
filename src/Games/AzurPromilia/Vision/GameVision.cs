@@ -67,7 +67,7 @@ public sealed partial class GameVision : IDisposable
         return reader.Read(image, area, token) ?? [];
     }
 
-    internal ValueTask<IReadOnlyList<TextHit>> ReadHudText(Frame frame, PixelRect area, string locale, CancellationToken token)
+    public ValueTask<IReadOnlyList<TextHit>> ReadHudText(Frame frame, PixelRect area, string locale, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (ocrEngine == "onnx" && Model() is { } reader)

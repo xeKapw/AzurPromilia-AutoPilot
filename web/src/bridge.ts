@@ -85,7 +85,7 @@ export function useTakenNests(mapId?: string) {
 export function useRetentionRevision() {
   return useSyncExternalStore(subscribe, () => last?.retentionRevision)
 }
-const active = () => last?.state === 'paused' || last?.state === 'running'
+const active = () => !!last?.codexActive || last?.state === 'paused' || last?.state === 'running'
 export function useRunningPlugin() {
   return useSyncExternalStore(subscribe, () => active() ? last?.plugin ?? '' : '')
 }

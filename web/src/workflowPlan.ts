@@ -1,6 +1,6 @@
-import type { FarmOverrides, Job, PartySlots, Snapshot, Summary } from './model'
+import type { FarmOverrides, HomeOptions, Job, PartySlots, Snapshot, Summary } from './model'
 
-export const kinds = ['farm_shiny', 'farm', 'patrol', 'loop', 'condition', 'wait', 'daily', 'mail', 'harvest', 'smelt', 'mill', 'hatch', 'dailyChests', 'egg', 'shutdown'] as const
+export const kinds = ['farm_shiny', 'farm', 'patrol', 'loop', 'condition', 'wait', 'daily', 'mail', 'home', 'harvest', 'smelt', 'mill', 'hatch', 'dailyChests', 'egg', 'shutdown'] as const
 export type Kind = typeof kinds[number]
 export type Rule = { source: string; field: string; op: string; value: string; otherwise?: boolean; or?: boolean }
 export type ModuleLog = { summary: string; warnings: string[]; plugin: string; category: string; stepId: string; status: string; durationMs: number
@@ -10,10 +10,11 @@ export type ModuleLog = { summary: string; warnings: string[]; plugin: string; c
   routeId: string; round: number; repeat: number; jobRound: number; retry: number; startedAt: string; outputs: Record<string, unknown> }
 export type Report = { succeeded: number; failed: number; retries: number; excluded: number; cancelled: number
   recent?: ModuleLog[] }
-export const utilityKinds = ['egg', 'dailyChests', 'harvest', 'smelt', 'mill', 'hatch', 'daily', 'mail'] as const satisfies readonly Kind[]
+export const utilityKinds = ['egg', 'dailyChests', 'home', 'daily', 'mail'] as const satisfies readonly Kind[]
 export type Row = {
   sourcePack?: Job['sourcePack']
   targets?: string[]
+  home?: Job['home']
   orders?: Job['orders']
   bindings?: Record<string, Rule>; rules?: Rule[]; alternate?: Row[]
   binding?: Rule; target?: string; when?: Rule
@@ -166,11 +167,53 @@ export type FlowProgress = {
   finished?: string; report?: Report; done: number; total: number; skipped: number; left: number; phase: string
 }
 export type RecordLine = Pick<Snapshot, 'state' | 'status'> & FlowProgress
+export const facilities = {
+  craft: ['bench', 'studio', 12, 24], cook: ['pot', 'kitchen', 40, 48],
+  smelt: ['furnace', 'foundry', 4, 7], textile: ['spinner', 'weaver', 1, 2],
+} as const
+export const homeModules = ['seed', 'craft', 'cook', 'smelt', 'mill', 'hatch', 'textile'] as const
+export const defaultSeed = { buy: true, add: true, high: false, intervalMinutes: 120 } as const
+export function revisitModules(h: HomeOptions) {
+  const repeats = h.repeatModules ?? (h.repeat ? h.modules : [])
+  return h.seed?.add === false ? repeats.filter(m => m !== 'seed') : repeats
+}
+function validHome(h: Job['home']) {
+  return !!h && typeof h.harvest === 'boolean' && typeof h.repeat === 'boolean' && Array.isArray(h.modules) &&
+    (h.seed === undefined || !!h.seed && typeof h.seed.buy === 'boolean' && typeof h.seed.add === 'boolean' &&
+      typeof h.seed.high === 'boolean' && range(h.seed.intervalMinutes, 1, 1440)) &&
+    new Set(h.modules).size === h.modules.length && h.modules.every(key => homeModules.includes(key)) &&
+    (h.repeatModules === undefined || Array.isArray(h.repeatModules) && new Set(h.repeatModules).size === h.repeatModules.length &&
+      h.repeatModules.every(key => homeModules.includes(key))) &&
+    (Object.keys(facilities) as (keyof typeof facilities)[]).every(key => Array.isArray(h[key]) && h[key].length === 12 &&
+      h[key].every((o,i) => o && range(o.recipe, -1, facilities[key][i < 8 ? 2 : 3] - 1) && range(o.quantity, 0, 500) &&
+        (o.high == null || typeof o.high === 'boolean')))
+}
+const retired = ['harvest','smelt','mill','hatch']
+export function migrateHome(rows: Row[]): Row[] {
+  const removed = new Set(flatten(rows).filter(r => retired.includes(r.kind)).map(r => r.id))
+  const unavailable = new Set(removed)
+  function keep(items: Row[]): Row[] {
+    return items.filter(r => !removed.has(r.id)).map(r => {
+      const dependent = [r.binding, r.when, ...r.rules ?? [], ...Object.values(r.bindings ?? {})].some(rule => rule && unavailable.has(rule.source))
+      if (dependent) for (const child of flatten([r])) unavailable.add(child.id)
+      return { ...r, enabled: r.enabled && !dependent, body: keep(r.body), ...(r.alternate && { alternate: keep(r.alternate) }) }
+    })
+  }
+  return removed.size ? keep(rows) : rows
+}
 export function row(kind: Kind): Row {
+  const slots = () => Array.from({ length: 12 }, () => ({ recipe: -1, quantity: 0 }))
   return { id: crypto.randomUUID(), kind, ...(kind === 'farm' ? {smart:true, collect:false} : {}), enabled: kind !== 'shutdown', repeats: kind === 'loop' ? 2 : 1,
     gap: 0, skip: false, seconds: kind === 'shutdown' ? 30 : kind === 'farm' ? 90 : 10, route: '', rounds: kind === 'farm' || utilityKinds.some(k => k === kind) ? 1 : 0, confirm: false,
+    ...(kind === 'home' && { home: { modules: [], harvest: false, repeat: false, repeatModules: [], seed: { ...defaultSeed }, craft: slots(), cook: slots(), smelt: slots(), textile: slots() } }),
     ...(kind === 'smelt' && { orders: Array.from({length: 12}, () => ({ recipe: -1, quantity: 0 })) }),
     resume: kind === 'dailyChests', body: [], recipes: [1, 2, 3, 4, 5, 6], high: false, quantity: 0, rescan: false }
+}
+export function seedAction(h: HomeOptions, action: 'buy' | 'add') {
+  const item = row('home')
+  item.home!.modules = ['seed']
+  item.home!.seed = { ...h.seed ?? defaultSeed, buy: action === 'buy', add: action === 'add' }
+  return item
 }
 export function copy(r: Row): Row {
   return copyRows([r])[0]
@@ -185,6 +228,7 @@ export function copyRows(rows: Row[]) {
   function clone(r: Row): Row {
     return { ...r, id: ids.get(r.id)!, body: r.body.map(clone), enabled: r.enabled && r.kind !== 'shutdown',
       ...(r.lines && { lines: [...r.lines] }),
+      ...(r.home && { home: structuredClone(r.home), recipes: [...r.recipes] }),
       ...(r.orders && { orders: r.orders.map(order => ({ ...order })) }),
       ...(r.alternate && { alternate: r.alternate.map(clone) }),
       ...(r.rules && { rules: r.rules.map(remap) }),
@@ -235,6 +279,7 @@ export function valid(data: Library): boolean {
   }
   function rows(list: Row[], depth: number, root = false): boolean {
     return Array.isArray(list) && list.every((r, i) => r && unique(r.id) && ruleShape(r) && kinds.includes(r.kind) &&
+      (r.kind === 'home' ? validHome(r.home) && r.rounds > 0 : r.home === undefined) &&
       (r.kind === 'smelt' ? Array.isArray(r.orders) && r.orders.length === 12 && r.orders.every((o, index) =>
         o && range(o.recipe, -1, index < 8 ? 3 : 6) && range(o.quantity, 0, 500)) : r.orders === undefined) &&
       (r.kind !== 'farm' || (validFarmOptions(r) && (r.farmRoutes === undefined || routeList(r.farmRoutes)))) &&
@@ -342,6 +387,11 @@ export function compile(plan: Plan, patrol: Job[], clock: string, routes: Summar
         break
       }
       case 'mail': case 'daily': jobs.push({ ...base, category: r.kind }); break
+      case 'home':
+        if (!r.home || !r.home.modules.length && !r.rescan && !r.home.harvest) throw new Error('hub.selectModule')
+          if (r.home.modules.includes('seed') && r.home.seed && !r.home.seed.add && !r.home.seed.buy) throw new Error('hub.seed.select')
+          jobs.push({ ...base, plugin: 'home', home: structuredClone({ ...r.home, ...(r.home.modules.includes('seed') && {seed: r.home.seed ?? defaultSeed}), repeat: false, repeatModules: revisitModules(r.home) }), recipes: [...r.recipes], rescan: r.rescan,
+          quantity: r.quantity, preferHighQuality: r.high }); break
       case 'mill': jobs.push({ ...base, plugin: 'mill', recipe: r.recipes[0], recipes: r.recipes,
         quantity: r.quantity, preferHighQuality: r.high, ...(r.millUntilEmpty && { millUntilEmpty: true, rounds: 1 }) }); break
       case 'smelt': jobs.push({ ...base, plugin: 'smelt', orders: r.orders }); break
@@ -410,6 +460,7 @@ export function fromJob(job: Job): Row {
     ...(kind === 'farm' && job.farmSettings && { sharedFarm: true }),
     ...(kind === 'egg' && { map: job.category, targets: job.targets }),
     ...(kind === 'dailyChests' && job.category && { map: job.category }),
+    ...(job.home && { home: structuredClone(job.home) }),
     ...(job.orders && { orders: job.orders }),
     deathRetryCount:job.deathRetryCount,
     smart:job.smart, soft:job.soft, collect:job.collect, axis: job.axis, delay: job.delay, cooldown: job.cooldown, dwell: job.dwell, route: kind === 'farm_shiny' ? '' : job.routeId || '', rounds: job.rounds, resume: job.resume,
@@ -451,7 +502,7 @@ export function readWorkflow(text: string, plans: Plan[]) {
       typeof file.clock !== 'string' || (file.clock && !/^([01]\d|2[0-3]):[0-5]\d$/.test(file.clock)) ||
       !file.plan || !valid({ plans: [file.plan], selected: file.plan.id })) throw new Error('wf.badFile')
   const source = file.plan
-  const fields = new Set([...Object.keys(row('wait')), 'lines', 'intervalSec', 'loopSource', 'autoVisit', 'millUntilEmpty', 'sharedFarm', 'orders', 'map', 'targets', 'smart', 'soft', 'hard', 'collect', 'farmRoutes', 'axis', 'delay', 'cooldown', 'dwell', 'deathRetryCount', 'when', 'binding', 'target', 'alternate', 'bindings', 'rules'])
+  const fields = new Set([...Object.keys(row('wait')), 'home', 'lines', 'intervalSec', 'loopSource', 'autoVisit', 'millUntilEmpty', 'sharedFarm', 'orders', 'map', 'targets', 'smart', 'soft', 'hard', 'collect', 'farmRoutes', 'axis', 'delay', 'cooldown', 'dwell', 'deathRetryCount', 'when', 'binding', 'target', 'alternate', 'bindings', 'rules'])
   const all = flatten(source.rows)
   if (all.some(r => Object.keys(r).some(key => !fields.has(key)))) throw new Error('wf.badFile')
   for (const r of all) Reflect.deleteProperty(r, 'hard')
@@ -460,7 +511,7 @@ export function readWorkflow(text: string, plans: Plan[]) {
   let name = base
   for (let i = 2; plans.some(p => p.name === name); i++) name = base + ' (' + i + ')'
   return {
-    plan: { id: crypto.randomUUID(), name, rows: copyRows(source.rows) },
+    plan: { id: crypto.randomUUID(), name, rows: copyRows(migrateHome(source.rows)) },
     clock: file.clock,
     disarmed: source.rows.some(r => r.kind === 'shutdown' && r.enabled),
   }

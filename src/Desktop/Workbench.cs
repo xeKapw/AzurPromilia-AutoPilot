@@ -20,7 +20,7 @@ internal sealed partial class Workbench : IAsyncDisposable
     private readonly string _root;
     private readonly bool _child;
     private readonly HomeSchedule _homeSchedule = new();
-    private readonly HatchAlarm _hatchAlarm = new();
+    private readonly HomeAlarm _homeAlarm = new();
     private HomeIndex? _savedIndex;
     private readonly Lock _progress = new();
     private string IndexFile => ProfileFile(_root, IsJapanese, "home-index.json");
@@ -170,6 +170,7 @@ internal sealed partial class Workbench : IAsyncDisposable
             }
         }
         _savedIndex = _homeSchedule.Index = ReadHomeIndex(IndexFile);
+        RestoreVisits(_savedIndex);
         if (File.Exists(TurnFile))
         {
             try { _savedTurn = JsonFile.Read<TurnEstimate>(TurnFile); }
@@ -241,7 +242,8 @@ internal sealed partial class Workbench : IAsyncDisposable
             state = _engine.View(false, export);
             liveFrame = export || _settings.Developer ? _device.Acquire() : null;
             InvalidateControl();
-            _hatchAlarm.Cancel();
+            _homeAlarm.Cancel();
+            _codexStop?.Cancel();
             _engine.Stop();
             UnbindIdle();
             _log.Add("task.emergency", source ?? (export ? "F11" : _settings.Device.StopKey.ToString()));
@@ -274,7 +276,7 @@ internal sealed partial class Workbench : IAsyncDisposable
 
     private void UnbindIdle()
     {
-        if (!_deviceBound || _engine.Active) return;
+        if (!_deviceBound || Automating) return;
         _exploration = null;
         BindIdle();
         _deviceBound = false;
@@ -285,7 +287,8 @@ internal sealed partial class Workbench : IAsyncDisposable
     public object Snapshot(bool withPreview, WorldPoint[]? priorCoverage, out WorldPoint[]? coverage, bool fullLogs = false)
     {
         DateTimeOffset? hatchVisit;
-        lock (_control) hatchVisit = _hatchAlarm.Due;
+        HomeVisit[] visits;
+        lock (_control) { hatchVisit = _homeAlarm.Due; visits = _homeAlarm.Visits; }
         var logs = _log.Live(withPreview && !fullLogs);
         var state = _engine.View();
         ReadMarkContext(state);
@@ -325,19 +328,23 @@ internal sealed partial class Workbench : IAsyncDisposable
         var collected = Collected;
         return new
         {
-            TakenNests = _takenNests, ChestRevision = _chestLedger.Revision,
+            CodexActive, TakenNests = _takenNests, ChestRevision = _chestLedger.Revision,
             Cleared = cleared, Screenshot = _shot, FeedbackMark = _feedbackMark, ScreenshotKeyReady = _device.ScreenshotKeyReady,
             live.ActiveLine, DiscoveryRevision,
             RetentionRevision = _journal.RetentionRevision,
             LearnedTurn = _turn.Estimate.Learned,
             FlightSpeed = _flightSpeed.Estimate == null ? (double?)null : _flightSpeed.Effective(Environment.TickCount64),
             Nests = _homeSchedule.Index.Nests ?? [], HatchVisit = hatchVisit,
+            HomeVisits = visits.Select(v => new { v.Module, v.Number, v.At, v.Estimated }).ToArray(),
+            HomeBuildings = _homeSchedule.Index.Buildings ?? [],
+            SeedBought = _homeSchedule.Index.SeedDay == GameDay.Today, _homeSchedule.Index.SeedAdded,
+            SeedPartial = _homeSchedule.Index.SeedPurchaseDay == GameDay.Today,
             OverlayOptions = _overlayOptions, OverlayStatus = _overlayStatus,
             Wiki = _wiki is { } wiki ? new { wiki.Version, wiki.Updated, Count = wiki.Points.Length, Done = collected.Count } : null,
             state.RunId, state.State, state.Workflow, StoppedFlow = withPreview && !fullLogs ? null : state.StoppedFlow,
             state.Plugin, state.RouteId, MapId = state.Plugin == EggActivity.Spec.Id ? CurrentEggs?.MapId ?? "" : chest?.Map ?? _runMaps.GetValueOrDefault(state.RouteId, ""),
             Explore = options, Coverage = coverage == priorCoverage ? null : coverage,
-            RouteName = chest?.Title ?? (state.Plugin is "rewards" or "mill" or "hatch" or "harvest" or "smelt" or "daily-chests" or "explore" ? _text(state.RouteName) : state.RouteName),
+            RouteName = chest?.Title ?? (state.Plugin is "rewards" or "home" or "daily-chests" or "explore" ? _text(state.RouteName) : state.RouteName),
             state.GoalCount, state.Round, state.Rounds, state.Queue, live.Status, live.Page, live.CompletedActions, live.MillProgress,
             PageCurrent = state.State == RunState.Running && live.PageCurrent(device, Environment.TickCount64, state.PageAfterMs),
             RemainingSeconds = Math.Max(0, live.WaitUntilMs - Environment.TickCount64 + 999) / 1000,
@@ -386,7 +393,7 @@ internal sealed partial class Workbench : IAsyncDisposable
         {
             if (_closed || _maintaining) return;
             _previewRequested = preview && _settings.ShowPreview;
-            if (_previewRequested && !_engine.Active)
+            if (_previewRequested && !Automating)
             {
                 _device.Configure(_settings.Device, previewOnly: !OverlayCapture);
                 _deviceBound = true;
@@ -397,7 +404,7 @@ internal sealed partial class Workbench : IAsyncDisposable
         }
         try
         {
-            TryHatchVisit();
+            TryHomeVisit();
             lock (_progress)
             {
                 SaveHomeIndex();
@@ -407,37 +414,6 @@ internal sealed partial class Workbench : IAsyncDisposable
             _tiles.TrimIdle();
         }
         finally { lock (_control) _maintaining = false; }
-    }
-
-    private long _nextHatchProbe;
-    private void TryHatchVisit()
-    {
-        int intent;
-        lock (_control)
-        {
-            if (_closed || _interactive || _installingOcr || _hatchAlarm.Due is not { } due || due > DateTimeOffset.UtcNow ||
-                !_engine.WhenStopped().IsCompleted || Environment.TickCount64 < _nextHatchProbe || !_changes.Wait(0)) return;
-            intent = _intent;
-        }
-        try
-        {
-            if (CheckOcr(_settings).Blocked)
-            {
-                _nextHatchProbe = Environment.TickCount64 + 15000;
-                return;
-            }
-            lock (_control)
-            {
-                if (_closed || _updating || intent != _intent || !_hatchAlarm.Take(DateTimeOffset.UtcNow, _engine.Active)) return;
-            }
-            Start([new Job("hatch", AutoVisit: true)], intent, null, revisit: true);
-            _log.Add("hatch.waking");
-        }
-        catch (Exception error) when (error is DataError or IOException or UnauthorizedAccessException)
-        {
-            _log.Add("hatch.wakeFailed", error.Message);
-        }
-        finally { _changes.Release(); }
     }
 
     private void SaveTurn(bool flush = false)
@@ -461,14 +437,6 @@ internal sealed partial class Workbench : IAsyncDisposable
     {
         _turn = new(_settings.TurnProfile());
         SaveTurn(flush: true);
-    }
-
-    private void SaveHomeIndex()
-    {
-        var current = _homeSchedule.Index;
-        if (ReferenceEquals(current, _savedIndex)) return;
-        try { JsonFile.Save(IndexFile, current); _savedIndex = current; }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DataError) { SaveFault("home", ex); }
     }
 
     private void LoadChestLedger(DateOnly cycle)
@@ -502,7 +470,7 @@ internal sealed partial class Workbench : IAsyncDisposable
         }
     }
 
-    private static readonly PluginSpec[] Plugins = [FarmBatch.Spec, Patrol.Spec, Farm.Spec, Rewards.Spec, Harvest.Spec, Smelt.Spec, HomeTask.Mill, HomeTask.Hatch, DailyChestsActivity.Spec, EggActivity.Spec];
+    private static readonly PluginSpec[] Plugins = [FarmBatch.Spec, Patrol.Spec, Farm.Spec, Rewards.Spec, HomeHub.Spec, DailyChestsActivity.Spec, EggActivity.Spec];
 
     private GameLibrary OpenLibrary(string locale) => new(_root, _content, Build, locale, _log, ValidateJob,
         pack => PackFiles.ValidateState(pack, Plugins.Select(p => p.Id), ProfileStateVersions(pack.Id)));
@@ -516,17 +484,15 @@ internal sealed partial class Workbench : IAsyncDisposable
         if (job.FarmSettings != null && job.Plugin != Farm.Spec.Id && job.Plugin != FarmBatch.Spec.Id)
             throw new DataError("error.job");
         if (job.Party != null && job.Plugin != FarmBatch.Spec.Id) throw new DataError("error.job");
-        if (job.AutoVisit && (job.Plugin != "hatch" || job.Loop)) throw new DataError("error.job");
-        if (job.MillUntilEmpty && job.Plugin != "mill") throw new DataError("error.job");
+        if (job.AutoVisit || job.MillUntilEmpty || job.Orders != null || job.Home != null && job.Plugin != HomeHub.Spec.Id) throw new DataError("error.job");
         bool valid = job.Plugin == Farm.Spec.Id ? Farm.Accepts(job) :
             job.Plugin == FarmBatch.Spec.Id ? FarmBatch.Accepts(job) :
             job.Plugin == Patrol.Spec.Id ? Patrol.Accepts(job) :
             job.Plugin == Rewards.Spec.Id ? Rewards.Accepts(job) :
-            job.Plugin == Harvest.Spec.Id ? Harvest.Accepts(job) :
-            job.Plugin == Smelt.Spec.Id ? Smelt.Accepts(job) :
+            job.Plugin == HomeHub.Spec.Id ? HomeHub.Accepts(job) :
             job.Plugin == EggActivity.Spec.Id ? EggActivity.Accepts(job) :
             job.Plugin == DailyChestsActivity.Spec.Id ? DailyChestsActivity.Accepts(job) :
-            job.Plugin is "mill" or "hatch" ? HomeTask.Accepts(job) : throw new DataError("error.plugin");
+            throw new DataError("error.plugin");
         if (!valid) throw new DataError("error.job");
     }
 
@@ -546,6 +512,7 @@ internal sealed partial class Workbench : IAsyncDisposable
         }
         lock (_control)
         {
+            if (CodexActive) throw new DataError("settings.running");
             if (_interactive) throw new DataError("session.hideFirst");
             if (_closed || intent != _intent) throw new DataError("error.cancelled");
             if (_engine.Active && _exploration == null) throw new DataError("settings.running");
@@ -624,12 +591,11 @@ internal sealed partial class Workbench : IAsyncDisposable
         var buildings = new HomeBuildings();
         buildings.Restore(_homeSchedule.Index, DateTimeOffset.UtcNow);
         long generation = 0;
-        void ArmVisit(DateTimeOffset visit)
+        void ArmVisit(HomeVisit visit)
         {
             lock (_control)
             {
-                if (!_closed && _hatchAlarm.Set(generation, visit))
-                    _log.Add("hatch.armed", visit.ToLocalTime().ToString("MM-dd HH:mm:ss"));
+                if (!_closed && !(workflow?.Shutdown > 0)) _homeAlarm.Schedule(generation, visit);
             }
         }
         IActivity Create(Job job)
@@ -668,8 +634,6 @@ internal sealed partial class Workbench : IAsyncDisposable
                 navigation: navigation) { OnBlockedFrame = (run, frame) => CaptureBlockedFrame(run, frame, target.Atlas) };
             try
             {
-                if (job.Plugin == "hatch")
-                    lock (_control) _hatchAlarm.Set(generation, null);
                 if (egg) return StartEggs(job, session, target);
                 if (dailyChests)
                 {
@@ -693,20 +657,21 @@ internal sealed partial class Workbench : IAsyncDisposable
                         };
                     return activity;
                 }
+                if (job.Home is { } home && job.Building == 0 && job.Category != "immediate")
+                    lock (_control) _homeAlarm.ApplyOptions(generation, home);
                 if (job.Plugin == Farm.Spec.Id) return new Farm(session, target.Atlas, routes[job.RouteId], job,
                     KiboCatalog(target.Atlas.Id).Sites.Where(s => s.Kind == "boss").ToArray());
                 return patrol ? new Patrol(session, target.Atlas, routes[job.RouteId],
                                   levelFlight: routes[job.RouteId].Flight, catalog: KiboCatalog(target.Atlas.Id))
                               : job.Plugin == Rewards.Spec.Id ? new Rewards(session, job.Category)
-                              : job.Plugin == Harvest.Spec.Id ? new Harvest(session, buildings, _homeSchedule)
-                              : job.Plugin == Smelt.Spec.Id ? new Smelt(session, job.Orders!, buildings, _homeSchedule)
-                              : new HomeTask(session, job, _homeSchedule, buildings, ArmVisit);
+                              : new HomeHub(session, job, buildings, _homeSchedule, ArmVisit);
             }
             catch { session.Dispose(); throw; }
         }
         var queue = jobs.Select(job => PrepareHistory(job, routes)).ToArray();
         lock (_control)
         {
+            if (CodexActive) throw new DataError("settings.running");
             if (_interactive) throw new DataError("session.hideFirst");
             if (intent != _intent || _closed) throw new DataError("error.cancelled");
             if (revisit && _engine.Active) throw new DataError("settings.running");
@@ -722,8 +687,20 @@ internal sealed partial class Workbench : IAsyncDisposable
             else UnbindIdle();
             _runMaps = routes.ToDictionary(p => p.Key, p => p.Value.MapId);
             _patrolRoutes = routes;
-            generation = _hatchAlarm.NewRun();
-            _engine.Start(queue, Create, workflow, _child ? null : GameDevice.RequestShutdown, settings.GameLocale);
+            Job[] DueVisits()
+            {
+                lock (_control)
+                {
+                    if (_closed || Environment.TickCount64 < _nextHomeProbe) return [];
+                    var due = _homeAlarm.DueGroup(DateTimeOffset.UtcNow, generation);
+                    if (due.Length > 0) _nextHomeProbe = Environment.TickCount64 + 15000;
+                    return due;
+                }
+            }
+            if (workflow?.Shutdown > 0) _homeAlarm.Cancel();
+            generation = _homeAlarm.NewRun();
+            _engine.Start(queue, Create, workflow, _child ? null : GameDevice.RequestShutdown, settings.GameLocale,
+                workflow?.Shutdown > 0 ? null : DueVisits);
         }
         if (jobs.Length > 0 && _device.FocusWindow()) _log.Add("device.focused");
     }
@@ -753,7 +730,7 @@ internal sealed partial class Workbench : IAsyncDisposable
 
     private Settings SaveSettings(Settings candidate)
     {
-        if (_engine.Active) throw new DataError("settings.running");
+        if (Automating) throw new DataError("settings.running");
         var next = ReadSettings(candidate);
         if (next.GameExe.Length > 0 && next.GameExe.Equals(next.LauncherExe, StringComparison.OrdinalIgnoreCase))
             throw new DataError("settings.sameExe");

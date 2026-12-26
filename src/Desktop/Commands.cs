@@ -72,7 +72,7 @@ internal sealed partial class Workbench
         try
         {
             if (_updating) throw new DataError("update.busy");
-            if (_engine.Active) throw new DataError("settings.running");
+            if (Automating) throw new DataError("settings.running");
             if (_installingOcr) throw new DataError("ocr.busy");
             if (locale != _settings.GameLocale) throw new DataError("error.cancelled");
             if (OcrRestartPending(locale, OcrResources.Available(locale)))
@@ -105,14 +105,14 @@ internal sealed partial class Workbench
         finally { _changes.Release(); }
         try
         {
-            if (_engine.Active) throw new DataError("settings.running");
+            if (Automating) throw new DataError("settings.running");
             if (_library.Workshop.Active("map").Any()) throw new DataError("atlas.workshop");
             var png = await AtlasDownload.FetchAsync(_root, id, source, value => _mapProgress = value, local.Token);
             await _changes.WaitAsync(local.Token);
             try
             {
                 local.Token.ThrowIfCancellationRequested();
-                if (_engine.Active) throw new DataError("settings.running");
+                if (Automating) throw new DataError("settings.running");
                 _library.InstallDownload(id, png);
                 return true;
             }
@@ -395,6 +395,13 @@ internal sealed partial class Workbench
             case "cursorCatalog":
                 return await _kiboResources.CursorCatalog(_root, BundledGameContent, body.GetProperty("refresh").GetBoolean(), cancel);
             case "kiboDetail": return KiboDetail(ReadString(body, "mapId"), body.GetProperty("id").GetInt64());
+            case "codexList": return CodexState();
+            case "codexSetSkill":
+                return CodexSetSkill(ReadString(body, "id"), body.GetProperty("skillCount").GetInt32(),
+                    body.TryGetProperty("owned", out var ownedEl) && ownedEl.GetBoolean(),
+                    body.TryGetProperty("starBondRemaining", out var starEl) && starEl.ValueKind == JsonValueKind.Number ? starEl.GetInt32() : null);
+            case "codexScanStop": return StopCodex(false);
+            case "codexFarmStop": return StopCodex(true);
             case "discoveries":
                 return MappedDiscoveries(body.GetProperty("page").GetInt32(), body.GetProperty("size").GetInt32());
             case "track":
@@ -499,21 +506,23 @@ internal sealed partial class Workbench
             }
             if (_updating) throw new DataError("update.busy");
             if (_installingOcr && command is "settings" or "applyUpdate") throw new DataError("ocr.busy");
-            if (_engine.Active && command is "chooseMap" or "selectMap" or "calibrate" or "install" or "activate" or "rollback"
+            if (Automating && command is "chooseMap" or "selectMap" or "calibrate" or "install" or "activate" or "rollback"
                 or "unsubscribe" or "importPack" or "settings" or "resetTurn") throw new DataError("settings.running");
 
             if (command is "start" or "explore")
                 await _engine.WhenStopped(retiringOnly: true).WaitAsync(TimeSpan.FromSeconds(5), cancel).ConfigureAwait(false);
             switch (command)
             {
+                case "codexScanStart": return StartCodex(false, intent);
+                case "codexFarmStart": return StartCodex(true, intent);
                 case "applyUpdate":
-                    if (_engine.Active) throw new DataError("settings.running");
+                    if (Automating) throw new DataError("settings.running");
                     _update.Install((zip, release) => UpdateInstaller.Launch(zip, release, _root, Program.Text("update.failed"), cancel));
                     _updating = true;
                     return true;
                 case "japaneseClient":
                     if (_installingOcr) throw new DataError("ocr.busy");
-                    if (_engine.Active) throw new DataError("settings.running");
+                    if (Automating) throw new DataError("settings.running");
                     await _engine.WhenStopped().WaitAsync(cancel).ConfigureAwait(false);
                     cancel.ThrowIfCancellationRequested();
                     SwitchJapanese(body.GetProperty("enabled").GetBoolean());
@@ -640,7 +649,7 @@ internal sealed partial class Workbench
                         note[..Math.Min(note.Length, 512)]);
                 case "previewStorage":
                 case "cleanStorage":
-                    if (_engine.Active) throw new DataError("settings.running");
+                    if (Automating) throw new DataError("settings.running");
                     await _engine.WhenStopped().WaitAsync(cancel).ConfigureAwait(false);
                     return await ManageStorage(command, body, cancel).ConfigureAwait(false);
                 case "reviewDiscovery":
@@ -678,7 +687,7 @@ internal sealed partial class Workbench
                     return null;
                 case "workshop":
                     if (!body.GetProperty("refresh").GetBoolean()) return workshop.Items();
-                    if (_engine.Active) throw new DataError("settings.running");
+                    if (Automating) throw new DataError("settings.running");
                     using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel))
                     {
                         timeout.CancelAfter(TimeSpan.FromSeconds(35));

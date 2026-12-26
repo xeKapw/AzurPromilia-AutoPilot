@@ -5,10 +5,8 @@ using Apap.Games.AzurPromilia.Vision;
 namespace Apap.Plugins.Home;
 
 public sealed partial class HomeTask(GameSession game, Job job, HomeSchedule schedule, HomeBuildings buildings,
-    Action<DateTimeOffset> armVisit) : IActivity
+    Action<int, DateTimeOffset, bool> armVisit) : IActivity
 {
-    public static readonly PluginSpec Mill = new("mill", "task.mill", "1.2.0", ["recipes", "quantity", "preferHighQuality", "millUntilEmpty", "loop", "intervalSec", "rounds"], OutputField.Actions);
-    public static readonly PluginSpec Hatch = new("hatch", "task.hatch", "1.2.0", ["rounds", "loop", "rescan", "autoVisit"], OutputField.Remaining, OutputField.Completion, OutputField.Visit);
     public static bool Accepts(Job job) => string.IsNullOrEmpty(job.RouteId) && !job.Resume &&
         MillOrder.ValidMode(job) &&
         (job.Plugin == "hatch" && (!job.Loop || job.Rounds == 1) || job.Plugin == "mill" && job.Recipe is >= 0 and < 7 && job.Quantity is >= 0 and <= 99 &&
@@ -16,6 +14,8 @@ public sealed partial class HomeTask(GameSession game, Job job, HomeSchedule sch
             (job.Recipes == null || job.Recipes.Length is >= 1 and <= 7 && job.Recipes.All(i => i is >= 0 and < 7) &&
                 job.Recipes.Distinct().Count() == job.Recipes.Length));
 
+    public int Actions => _hatch ? 0 : _completed;
+    private readonly QueueTime _queue = new();
     private enum Phase { Search, Enter, Inspect, Select, Quality, Quantity, RefreshQuality, Card, Result, Verify, Leave, Return, Wait, SettleQueue, Measure, Sleep }
     private Phase _phase;
     private readonly HashSet<string> _visited = [];
@@ -143,7 +143,7 @@ public sealed partial class HomeTask(GameSession game, Job job, HomeSchedule sch
         }
         if (scene == null) return StepResult.Continue;
         bool Has(string key) => scene.Hits.ContainsKey(key);
-        if (!_hatch && _phase == Phase.Search && scene.Page == Label && scene.Overlay == null) Next(Phase.Enter, run);
+        if (!_hatch && !job.MillUntilEmpty && job.Building == 0 && _phase == Phase.Search && scene.Page == Label && scene.Overlay == null) Next(Phase.Enter, run);
         if (_phase == Phase.Return)
         {
             var back = game.Navigation.Go(game, scene, "ap.world", run);
@@ -152,27 +152,24 @@ public sealed partial class HomeTask(GameSession game, Job job, HomeSchedule sch
             if (back == NavigationState.Unavailable && !_partial) run.Fail("nav.unavailable");
             if (_hatch && back == NavigationState.Ready && _visited.All(key => Plans.Any(p => key == "hatch." + p.Number)))
             {
-                if ((_targets == null || _surveyTargets) && _scanComplete)
+                if (job.Building == 0 && (_targets == null || _surveyTargets) && _scanComplete)
                     schedule.Index = schedule.Index with { Scanned = DateTimeOffset.UtcNow,
                         Nests = Plans.Where(p => _visited.Contains("hatch." + p.Number)).ToArray() };
                 if ((job.AutoVisit ? HomeSchedule.NextCompletion(Plans) : Plans.MinBy(p => p.Visit)) is { } next)
                 {
                     var visit = job.AutoVisit ? next.Ends ?? next.Visit : next.Visit;
-                    run.Submit(Hatch, OutputField.Visit, visit);
-                    if (job.AutoVisit && !_partial && !job.Loop && (_targets != null || _scanComplete))
-                        armVisit(visit);
+                    run.Submit(HomeHub.Spec, OutputField.Visit, visit);
                     if (next.Ends == null) run.Warn("hatch.unknown");
                     if (next.Ends is { } end)
                     {
-                        run.Submit(Hatch, OutputField.Completion, end);
-                        run.Submit(Hatch, OutputField.Remaining, Math.Max(0, (int)Math.Ceiling((end - DateTimeOffset.UtcNow).TotalSeconds)));
+                        run.Submit(HomeHub.Spec, OutputField.Completion, end);
+                        run.Submit(HomeHub.Spec, OutputField.Remaining, Math.Max(0, (int)Math.Ceiling((end - DateTimeOffset.UtcNow).TotalSeconds)));
                     }
                 }
                 if (job.Loop && Plans.Length > 0 && (_targets != null || _scanComplete)) return Sleep(run);
             }
             if (_partial) run.Warn("home.partial");
             if (back == NavigationState.Unavailable) run.Warn("nav.unavailable");
-            if (!_hatch) run.Submit(Mill, OutputField.Actions, _completed);
             return _partial || back == NavigationState.Unavailable ? StepResult.Partial : StepResult.Done;
         }
         if (_phase is Phase.Search or Phase.Leave)
@@ -266,11 +263,13 @@ public sealed partial class HomeTask(GameSession game, Job job, HomeSchedule sch
         }
         if (_phase == Phase.Enter)
         {
+            if (!_hatch && _number > 0 && _scrolls > 0)
+                schedule.Index = schedule.Index with { Mill = _number, MillScroll = _scrolls - 1, MillChecked = DateTimeOffset.UtcNow };
             if (_hatch && _targets != null && Plans.FirstOrDefault(p => p.Number == _number) is { } plan)
             {
                 int done = Enumerable.Range(0, 4).Count(i => Has("readySlot" + i));
                 if (!HomeSchedule.Matches(plan, 4 - free, done, Seconds(scene, "clock" + done + "."), DateTimeOffset.UtcNow))
-                    return Rescan(run, true);
+                    return job.Building > 0 ? run.Unavailable("home.incompleteScan", $"NO.{_number}") : Rescan(run, true);
             }
             Next(Phase.Inspect, run);
         }
@@ -302,11 +301,17 @@ public sealed partial class HomeTask(GameSession game, Job job, HomeSchedule sch
                     return StepResult.Continue;
                 }
             }
-            if (job.MillUntilEmpty && _order.Current == null)
-                return _order.Drained(free, Has("readySlot")) ? Finish(run) : WaitForProduction(run);
+            if (!_hatch)
+            {
+                _queue.Observe(scene, free);
+                if (job.MillUntilEmpty && (free == 0 || _order.Current == null))
+                {
+                    armVisit(_number, _queue.End, _queue.Estimated);
+                    return Finish(run);
+                }
+            }
             if (!_hatch && _order.Current == null)
                 return job.Loop && free < 4 ? WaitForProduction(run) : Finish(run);
-            if (job.MillUntilEmpty && free == 0) return WaitForProduction(run);
             if (!_hatch && CheckGray(scene, run)) return StepResult.Continue;
             if (!_hatch && job.Loop && (free == 0 || _submits >= 4)) return WaitForProduction(run);
             if (free == 0 || !job.MillUntilEmpty && _submits >= 4) return _hatch ? SettleQueue(run) : Finish(run);
@@ -417,6 +422,7 @@ public sealed partial class HomeTask(GameSession game, Job job, HomeSchedule sch
             }
         }
         if (!game.Click(run, scene, _hatch ? "incubate" : "produce", 900)) return StepResult.Continue;
+        if (!_hatch) _queue.Add(scene);
         if (_hatch) _submits++;
         else _originalQuality = Has("qualityLow") == Has("qualityHigh") ? null : Has("qualityLow") ? "qualityLow" : "qualityHigh";
         _change = -1;
@@ -479,7 +485,8 @@ public sealed partial class HomeTask(GameSession game, Job job, HomeSchedule sch
         _topAttempts = 0;
         if (_scrolls == 0) _scrolls = 1;
         int target = _targets?[_buildings] ?? 0;
-        if (target > 0 && _scrolls == 1 && !scene.Hits.ContainsKey(job.Plugin + "." + target))
+        string cell = "cell." + target;
+        if (target > 0 && _scrolls == 1 && !scene.Hits.ContainsKey(cell) && !scene.Hits.ContainsKey(job.Plugin + "." + target))
         {
             int steps = _surveyTargets ? buildings.Scroll(job.Plugin, target) :
                 _hatch ? Plans.First(p => p.Number == target).Scroll : schedule.Index.MillScroll;
@@ -490,20 +497,21 @@ public sealed partial class HomeTask(GameSession game, Job job, HomeSchedule sch
                 return StepResult.Continue;
             }
         }
-        foreach (var group in scene.Hits.Where(h => h.Key.StartsWith(job.Plugin + ".", StringComparison.Ordinal)).GroupBy(h => h.Value))
+        foreach (var group in scene.Hits.Where(h => h.Key.StartsWith(job.Plugin + ".", StringComparison.Ordinal) ||
+            target > 0 && h.Key == cell).GroupBy(h => h.Value))
         {
             if (group.Any(h => _visited.Contains(h.Key))) continue;
-            var numbered = group.FirstOrDefault(h => int.TryParse(h.Key[(job.Plugin.Length + 1)..], out _));
-            _number = numbered.Key == null ? 0 : int.Parse(numbered.Key[(job.Plugin.Length + 1)..]);
+            _number = group.Select(h => int.TryParse(h.Key[(h.Key.IndexOf('.') + 1)..], out int n) ? n : 0).FirstOrDefault(n => n > 0);
+            if (_number == 0 && (job.AutoVisit || job.MillUntilEmpty)) continue;
             if (target > 0 && target != _number) continue;
-            if (!_hatch && _number > 0) schedule.Index = schedule.Index with { Mill = _number, MillScroll = _scrolls - 1, MillChecked = DateTimeOffset.UtcNow };
-            foreach (var hit in group) _visited.Add(hit.Key);
-            game.Click(run, scene, group.First().Key, 1000);
+            if (!game.Click(run, scene, group.First().Key, 1000)) return StepResult.Continue;
+            _visited.Add(job.Plugin + "." + _number);
+            foreach (var hit in group) if (hit.Key != cell) _visited.Add(hit.Key);
             if (_hatch) run.Stage("hatch.enter", $"NO.{_number}");
             Next(Phase.Enter, run, _hatch ? 15000 : 9000);
             return StepResult.Continue;
         }
-        if (target > 0) return Rescan(run, false);
+        if (target > 0 && job.Building == 0) return Rescan(run, false);
         _stationary = list == _lastList ? _stationary + 1 : 0;
         _lastList = list;
         if (_stationary >= 2 || _scrolls >= 36)

@@ -3,13 +3,11 @@ using Apap.Games.AzurPromilia;
 
 namespace Apap.Plugins.Home;
 
-public sealed class Harvest(GameSession game, HomeBuildings buildings, HomeSchedule schedule) : IActivity
+public sealed class Harvest(GameSession game, HomeBuildings buildings, HomeSchedule schedule, bool harvest, bool scan) : IActivity
 {
-    public static readonly PluginSpec Spec = new("harvest", "task.harvest", "1.1.0", ["rounds"]);
-    public static bool Accepts(Job job) => string.IsNullOrEmpty(job.RouteId) && !job.Resume && !job.Loop;
     public string Label => "ap.harvest";
     public int Count => 2;
-    private int _completed, _escapes;
+    private int _completed = harvest ? 0 : 2, _escapes;
     private bool _returning;
     private bool _homeSettled;
     private bool _starting = true;
@@ -56,9 +54,8 @@ public sealed class Harvest(GameSession game, HomeBuildings buildings, HomeSched
         {
             var navigation = game.Navigation.Go(game, scene, "ap.buildings", run);
             if (navigation == NavigationState.Unavailable) return Fail(run, "nav.unavailable");
-            if (navigation != NavigationState.Ready || !buildings.Scan(game, scene, run)) return StepResult.Continue;
+            if (navigation != NavigationState.Ready || !buildings.Scan(game, scene, run, schedule)) return StepResult.Continue;
             if (!buildings.Complete) return Fail(run, "home.incompleteScan");
-            schedule.Index = buildings.Save(schedule.Index, DateTimeOffset.UtcNow);
             run.Stage(run.Live with { Status = "home.inventorySaved" });
             return StepResult.Done;
         }
@@ -118,6 +115,7 @@ public sealed class Harvest(GameSession game, HomeBuildings buildings, HomeSched
             _completed++;
             run.Stage(run.Live with { GoalIndex = _completed, Status = "harvest.menu" }, $"{_completed + 1}/3");
             if (_completed < Count) return StepResult.Continue;
+            if (!scan) return StepResult.Done;
             buildings.Clear();
             _deadline = run.NowMs + 90000;
             return StepResult.Continue;

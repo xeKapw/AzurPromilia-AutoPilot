@@ -6,7 +6,7 @@ namespace Apap.Plugins.Home;
 
 public sealed partial class HomeBuildings
 {
-    internal bool Scan(GameSession game, Scene scene, RunContext run)
+    internal bool Scan(GameSession game, Scene scene, RunContext run, HomeSchedule schedule)
     {
         var hits = scene.Hits;
         var center = hits["buildingList"].Center;
@@ -21,8 +21,10 @@ public sealed partial class HomeBuildings
             .OrderBy(h => h.Key).Select(h => h.Key + "@" + h.Value.Center.Y / 12));
         if (ObserveRows(rows))
         {
+            if (!Complete) return true;
+            schedule.Index = Save(schedule.Index, DateTimeOffset.UtcNow);
             run.Stage("home.inventory", string.Join(", ", _positions.OrderBy(p => p.Key.Number)
-                .Select(p => $"{p.Key.Kind} NO.{p.Key.Number}@{p.Value}")));
+                .Select(p => $"{p.Key.Kind} NO.{p.Key.Number}@{p.Value}" + (_covered.ContainsKey(p.Key.Number) ? " (history)" : ""))));
             return true;
         }
         _scrolls++;

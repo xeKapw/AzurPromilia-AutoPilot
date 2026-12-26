@@ -117,7 +117,8 @@ internal sealed partial class Workbench
             _intent++;
             _sample = null;
             LoadWikiMarks();
-            _hatchAlarm.Cancel();
+            _homeAlarm.Cancel();
+            RestoreVisits(index);
             _cleared.Clear();
             _chosenExe = null;
             _chosenLauncher = null;
