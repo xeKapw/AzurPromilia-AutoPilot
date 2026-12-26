@@ -450,6 +450,15 @@ public sealed partial class CloudDevice : IGameDevice
         if (move && y < 0) y = GameHeight / 2;
         if (!move && _pointer is { } cursor) { x = cursor.X; y = cursor.Y; }
         if (x < 0 || y < 0) return CloudDelivery.Refused;
+        // Welink only updates its pointer on mousemove: without moving first, the click lands on the stale
+        // cursor coordinate (or open-map background). Same order as InputLoop: move -> hover 90ms -> press.
+        if (move)
+        {
+            var moved = await MoveAsync(x, y, null, generation).ConfigureAwait(false);
+            if (moved is null or CloudDelivery.Skipped or CloudDelivery.Refused) return moved ?? CloudDelivery.Refused;
+            await Task.Delay(90, _life.Token).ConfigureAwait(false);
+            if (!Current(generation)) return CloudDelivery.Skipped;
+        }
         int hold = Duration(action, action.Kind == InputKind.Press ? 55 : 80, MaxHoldMs);
         var press = await PressAsync("mouse:" + button, isKey: false, button: button, key: default, x: x, y: y,
             untilEpochMs: EpochMs(Now + MaxHoldMs / 1000.0), generation).ConfigureAwait(false);
