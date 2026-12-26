@@ -9,6 +9,11 @@ public enum DriveResult { Moving, Arrived, Blocked, NoPath, Reanchor, TimedOut, 
 /// <summary>Closed-loop ground steering. Only measured points advance the path cursor.</summary>
 public sealed class Movement(Settings settings, GroundPlanner planner, TurnCalibration calibration, FlightSpeed flightSpeed)
 {
+    // Cloud capture yields usable position samples only about every 2-4 s (run-20261226-210721 log:
+    // nav.stallDetected continuous / nav.stuckFlightSide every ~5-6 s while distance kept shrinking).
+    // The local-capture 2.4 s continuous watchdog therefore fires on sample sparsity alone.
+    private const long CloudProgressWindowMs = 6000;
+
     internal MapLocator? Locator { get; init; }
     private long _nextBearingLog;
     private readonly MouseCourse _course = new();
@@ -408,7 +413,8 @@ public sealed class Movement(Settings settings, GroundPlanner planner, TurnCalib
             }
         }
         // The continuous watchdog restarts at every pulse. Accumulate actual motion time across stops too.
-        if (_moving && now - _lastProgress > 2400)
+        long progressWindow = frame.Source == CaptureMode.Cloud ? CloudProgressWindowMs : 2400;
+        if (_moving && now - _lastProgress > progressWindow)
             return Recover(p, aim, target, run, token, "continuous");
         if (_moving && _stuck.Update(p, true, now / 1000d, distance) != StuckSeverity.None)
             return Recover(p, aim, target, run, token, "pulses");
