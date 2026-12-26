@@ -71,7 +71,7 @@ public static class DailyChestsFactory
         string? segmentId = null,
         Plan? plan = null,
         ReadText? readText = null,
-        string locale = "zh-CN", ReadChestLabels? labels = null)
+        string locale = "zh-CN", ReadChestLabels? labels = null, Func<Guid, int, Frame, bool>? captureView = null)
     {
         plan ??= ReadPlan(atlas, game.NavMesh, contentRoot, userDataRoot);
 
@@ -123,7 +123,8 @@ public static class DailyChestsFactory
                     return game.NavMesh?.TryGroundHeight(atlas, p0, out float g) == true ? g : null;
                 }
             };
-            handoff = new ChestHandoffController(game, atlas, sharedSegments, vision, policy, handoffOptions, turnCalibration);
+            handoff = new ChestHandoffController(game, atlas, sharedSegments, vision, policy, handoffOptions, turnCalibration)
+                { CaptureView = captureView };
             return new DailyChestsActivity(game, atlas, sharedSegments, handoff, ledger, now, planner, combatBridge,
                 ChestFlightMath.MountedTeleportLift(plannerOptions.TakeoffInitialLiftMeters), plannerOptions);
         }

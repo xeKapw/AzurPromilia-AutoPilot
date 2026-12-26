@@ -160,7 +160,7 @@ internal sealed partial class Workbench
             if (path.StartsWith("minimap-review/") && extension is ".jpg" or ".png")
                 return extension == ".jpg" ? "review" : "legacy";
             if (extension is ".jpg" or ".png" && (path.StartsWith("screenshots/") || path.StartsWith("found/") ||
-                path.StartsWith("diagnostics/") || path.StartsWith("daily-chests/captures/"))) return "shots";
+                path.StartsWith("diagnostics/") || local.StartsWith("daily-chests/captures/"))) return "shots";
             return "other";
         }
     }

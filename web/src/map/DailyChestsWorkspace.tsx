@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
-import { CircleHelp, Eye, EyeOff, FolderInput, History, ListChecks, Package, Play, RefreshCw, Square } from 'lucide-react'
+import { Camera, CircleHelp, Eye, EyeOff, FolderInput, History, ListChecks, Package, Play, RefreshCw, Square } from 'lucide-react'
 import { request, useChestProgress, useRunId, useRunningPlugin, useTaskActive } from '../bridge'
 import { DragHandle } from '../DragHandle'
 import { LiveProgress } from './PatrolPanel'
-import type { Atlas, DailyChestSegment, DailyChestsPlan, Job, Point } from '../model'
+import type { Atlas, DailyChestMarker, DailyChestSegment, DailyChestsPlan, Job, Point } from '../model'
 import { elapsed, mapName, t, time } from '../text'
 import { Blank, IconButton, Loading, report, Switch, useAction } from '../ui'
 import { emergencyStop, useWorkspace } from '../workspace'
@@ -18,7 +18,8 @@ import './canvas.css'
 import './workspace.css'
 import './patrol.css'
 import './dailyChests.css'
-import { chestRecords } from './chestRecords'
+import { chestRecords, isUnopened } from './chestRecords'
+import { useChestViews } from './ChestViews'
 
 const keyOf = (s: DailyChestSegment) => JSON.stringify([s.mapId, s.id])
 const statusKey = { pending: 'patrol.pending', done: 'patrol.success', failed: 'patrol.failure' }
@@ -29,9 +30,10 @@ const chestSvg = '<svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="t
   '<rect x="8.3" y="8" width="3.4" height="3.8" rx="1" class="dc-chest-lock"/>' +
   '</svg>'
 
-function chestIcon(done: boolean, highlight: boolean) {
+function chestIcon(chest: DailyChestMarker, highlight: boolean, photos: boolean) {
+  const state = chest.done ? ' done' : isUnopened(chest) ? ' unopened' : ''
   return L.divIcon({
-    className: 'dc-chest' + (done ? ' done' : '') + (highlight ? ' focus' : ''),
+    className: 'dc-chest' + state + (highlight ? ' focus' : '') + (photos ? ' dc-review' : ''),
     html: chestSvg, iconSize: [18, 18], iconAnchor: [9, 9],
   })
 }
@@ -43,8 +45,9 @@ function takeoffIcon(highlight: boolean) {
   })
 }
 
-function ChestMap({ atlas, lines, focus, request, recordId, changeMap }: {
+function ChestMap({ atlas, lines, focus, request, recordId, changeMap, show, hide }: {
   request?: Point[]; atlas?: Atlas; lines: DailyChestSegment[]; focus: string; recordId?: string; changeMap: (id: string) => void
+  show: ReturnType<typeof useChestViews>['show']; hide: () => void
 }) {
   const view = useTaskMap(atlas, 'chest')
   const { map, box, prefs: { layers } } = view
@@ -82,15 +85,26 @@ function ChestMap({ atlas, lines, focus, request, recordId, changeMap }: {
         }).addTo(group)
       }
       if (layers.chests) for (const chest of segment.chests ?? []) {
-        L.marker(latLng(chest), {
+        const photos = !!chest.record?.views?.length
+        const marker = L.marker(latLng(chest), {
           pane: highlight ? mapPanes.track : mapPanes.highlight,
-          icon: chestIcon(chest.done, recordId ? recordId === chest.id : highlight), interactive: false,
+          icon: chestIcon(chest, recordId ? recordId === chest.id : highlight, photos),
+          interactive: photos, keyboard: photos,
           zIndexOffset: recordId === chest.id ? 1000 : 0,
         }).addTo(group)
+        if (photos) {
+          marker.getElement()?.setAttribute('aria-label', t('dailyChests.viewMarker', { id: chest.id }))
+          marker.on('mouseover', () => show(chest, marker.getElement()))
+          marker.on('mouseout', hide)
+          marker.on('click', () => show(chest, marker.getElement(), true))
+          marker.on('keypress', e => {
+            if (e.originalEvent.key === 'Enter' || e.originalEvent.key === ' ') show(chest, marker.getElement(), true)
+          })
+        }
       }
     }
     return () => { group.remove() }
-  }, [map, lines, focus, layers, recordId])
+  }, [map, lines, focus, layers, recordId, show, hide])
   return <div className="canvas">
     <div ref={box} className="map-surface" aria-label={t('map.title')} />
     <TaskMapControls view={view} changeMap={changeMap} points={target?.points.length ? target.points :
@@ -124,7 +138,7 @@ export default function DailyChestsWorkspace() {
   const [draft, setDraft] = useState(readDraft)
   const [only, filter] = useState(false)
   const [history, setHistory] = useState(false)
-  const progress = useChestProgress(running)
+  const progress = useChestProgress(true)
   const [recordId, setRecordId] = useState('')
   const [hovered, hover] = useState('')
   const [focused, focus] = useState('')
@@ -160,6 +174,7 @@ export default function DailyChestsWorkspace() {
 
   const current = plans.find(p => p.mapId === atlas?.id)
   const records = useMemo(() => chestRecords(current?.segments ?? []), [current])
+  const photos = useChestViews(records.rows)
   const record = history ? records.rows.find(row => row.chest.id === recordId) : undefined
   const rows = useMemo(() => {
     const priority = new Map(draft.order.map((id, i) => [id, i]))
@@ -195,7 +210,8 @@ export default function DailyChestsWorkspace() {
   return <TerrainMap atlas={atlas}><div className="map-workspace patrol-view daily-chests-workspace">
     <ChestMap key={atlas?.id + '/' + atlas?.revision} atlas={atlas} lines={history ? records.segments : lines}
       focus={history ? record ? keyOf(record.segment) : '' : preview ? keyOf(preview) : focused}
-      recordId={record?.chest.id} request={jump} changeMap={changeMap} />
+      recordId={record?.chest.id} request={jump} changeMap={changeMap} show={photos.show} hide={photos.hide} />
+    {photos.preview}
     <aside className="inspector patrol-panel">
       <div className="patrol-top">
         <div className="caption"><h2>{t('task.dailyChests')}</h2></div>
@@ -213,7 +229,9 @@ export default function DailyChestsWorkspace() {
         </div>
         {running && !history && <LiveProgress/>}
         {history ? <div className="patrol-selection">
-          <span className="fill">{t('dailyChests.summary', { opened: records.opened, empty: records.empty })}</span>
+          <span className="fill">{t('dailyChests.summary', {
+            opened: records.opened, unopened: records.unopened, empty: records.empty
+          })}</span>
           <IconButton icon={RefreshCw} label={t('common.refresh')} disabled={loading} onClick={() => refresh(n => n + 1)} />
         </div> : <div className="patrol-selection">
           <label className="check"><input type="checkbox" checked={all} disabled={locked || !rows.length}
@@ -233,16 +251,20 @@ export default function DailyChestsWorkspace() {
       </div>
       {history ? <div key="history" className="route-list panel-scroll" aria-label={t('dailyChests.records')}>
         {!records.rows.length ? loading ? <Loading/> : <Blank icon={Package} title={t('dailyChests.noRecords')}/> :
-          records.rows.map(({ segment, chest, index, entry }) =>
+          records.rows.map(({ segment, chest, index, entry, unopened }) =>
             <button key={chest.id} className={'route-card chest-record' + (chest.id === recordId ? ' current checked' : '')}
               onClick={() => { setRecordId(chest.id); setJump([chest]) }}>
-              <Package size={17}/>
+              {entry.views?.length ? <Camera size={17} aria-label={t('dailyChests.viewTitle')}
+                onMouseEnter={e => photos.show(chest, e.currentTarget)} onMouseLeave={photos.hide}
+                onClick={e => { e.stopPropagation(); photos.show(chest, e.currentTarget, true) }}/> : <Package size={17}/>}
               <span className="route-brief">
                 <strong className="line" title={segment.title}>{segment.title}</strong>
                 <small>{t('dailyChests.number', { n: index + 1 })} · {time(entry.recordedAtUtc)} · {elapsed(entry.elapsedSeconds * 1000)}
                   {entry.attempts > 1 && ' · ' + t('dailyChests.entries', { n: entry.attempts })}</small>
               </span>
-              <span className={'chest-outcome ' + entry.status}>{t('dailyChests.record.' + entry.status)}</span>
+              <span className={'chest-outcome ' + (unopened ? 'unopened' : entry.status)}>
+                {unopened ? t('dailyChests.unopened') : t('dailyChests.record.' + entry.status)}
+              </span>
             </button>)}
       </div> : <div key="plan" data-sort-list className="route-list panel-scroll" aria-label={t('task.dailyChests')}>
         {!current && loading ? <Loading /> : !visible.length ?

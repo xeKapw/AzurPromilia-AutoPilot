@@ -141,7 +141,8 @@ internal sealed partial class Workbench
                             done = entry != null && DailyChestLedger.IsCollectedStatus(entry.Status),
                             record = entry == null ? null : new
                             {
-                                status = entry.Status.ToString(), entry.Attempts, entry.ElapsedSeconds, entry.RecordedAtUtc
+                                status = entry.Status.ToString(), entry.Unopened, entry.Attempts, entry.ElapsedSeconds, entry.RecordedAtUtc,
+                                views = ChestImages(cycleDate, entry.Views)
                             }
                         };
                     }).ToArray();

@@ -24,12 +24,60 @@
 .daily-chests-workspace .dc-chest.done .dc-chest-box { fill: #2ecc71; stroke: #ecfdf5; }
 .daily-chests-workspace .dc-chest.done .dc-chest-band { stroke: #0d5c32; }
 .daily-chests-workspace .dc-chest.done .dc-chest-lock { fill: #ecfdf5; stroke: #0d5c32; }
+.daily-chests-workspace .dc-chest.unopened .dc-chest-box { fill: #ef3645; }
+.daily-chests-workspace .dc-chest.unopened .dc-chest-band { stroke: #851120; }
+.daily-chests-workspace .dc-chest.unopened .dc-chest-lock { fill: #fff; stroke: #851120; }
 .daily-chests-workspace .dc-chest.focus svg { transform: scale(1.16); }
+.daily-chests-workspace .dc-chest.dc-review { pointer-events: auto; cursor: zoom-in; }
+.dc-review::after {
+  content: ''; position: absolute; right: -6px; top: -5px; width: 14px; height: 14px; border-radius: 50%;
+  background: #165949 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2.3'%3E%3Cpath d='M3 7h4l2-3h6l2 3h4v13H3z'/%3E%3Ccircle cx='12' cy='13' r='3.5'/%3E%3C/svg%3E") center / 12px no-repeat;
+  border: 1px solid white; pointer-events: none;
+}
+.dc-review:is(:focus-visible,:hover) svg { scale: 1.25; }
+.daily-chests-workspace .chest-record svg[aria-label] { pointer-events: auto; cursor: zoom-in; }
+.chest-view-hover {
+  position: fixed; z-index: 1190; top: 50%; transform: translateY(-50%); padding: 12px;
+  border-radius: 15px; color: var(--ink); background: var(--panel); border: 1px solid var(--stroke);
+  box-shadow: var(--elevated); max-width: calc((100vh - 125px) * 1.76); max-height: 96vh; overflow: auto;
+}
+.chest-view-hover header, .chest-view-meta { display: flex; align-items: center; gap: 10px; }
+.chest-view-hover header { padding: 0 0 8px 3px; }
+.chest-view-meta { flex-wrap: wrap; color: var(--sub); font-size: 12px; font-variant-numeric: tabular-nums; width: 100%; }
+.chest-view-meta span:last-child { margin-left: auto; }
+.chest-view-hover .chest-view-meta { padding: 10px 3px 1px; }
+.chest-view-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.chest-view-grid button {
+  position: relative; overflow: hidden; border-radius: 9px; aspect-ratio: 16/9; background: #101721;
+  padding: 0; display: grid; place-items: center; cursor: zoom-in; color: white;
+}
+.chest-view-grid button:not(:disabled):is(:hover,:focus-visible) { outline: 2px solid var(--green); outline-offset: 1px; }
+.chest-view-grid button:disabled { cursor: default; }
+.chest-view-grid img { width: 100%; height: 100%; object-fit: contain; position: absolute; inset: 0; }
+.chest-view-bearing, .chest-view-grid button > svg {
+  position: absolute; padding: 4px 8px; border-radius: 6px; font-weight: 600; font-size: 12px;
+  color: #fff; background: #0b1527c9; top: 9px; left: 9px; line-height: 1.35;
+}
+.chest-view-grid button > svg { left: auto; right: 9px; padding: 4px; width: 24px; height: 24px; }
+.chest-view-empty { display: flex; align-items: center; justify-content: center; gap: 6px; color: #ccd5e3; height: 100%; }
+.chest-view-modal .shade {
+  position: fixed; z-index: 1260; background: #07101fc2; grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+.chest-view-modal .chest-view-four { width: min(1280px, 96vw, calc((100vh - 145px) * 1.77)); }
+.chest-view-modal .chest-view-large {
+  width: min(98vw, 100%); height: 100%; display: grid; grid-template-rows: auto minmax(0,1fr) auto;
+}
+.chest-view-large .dialog-body { min-width: 0; min-height: 0; }
+.chest-view-modal .chest-view-image { flex: 1; overflow: auto; border-radius: 10px; background: #0a1018; }
+.chest-view-image img { width: 100%; height: 100%; display: block; object-fit: contain; }
+.chest-view-image.actual img { width: auto; height: auto; max-width: none; max-height: none; margin: auto; }
+.chest-view-large footer > button:first-child { margin-right: auto; }
 .daily-chests-workspace .chest-record { width: 100%; text-align: left; gap: 10px; align-items: center; }
 .chest-record .route-brief { grid-template-columns: minmax(0,1fr); }
 .chest-record small, .chest-outcome { font-size: 11px; color: var(--sub); }
 .chest-record svg, .chest-outcome:is(.CollectedNormal,.CollectedMimic) { color: var(--green-text); }
 .chest-outcome.Review { color: var(--amber); }
+.chest-outcome.unopened, .chest-record:has(.chest-outcome.unopened) svg { color: var(--red); }
 @media (max-width: 1120px) {
   .daily-chests-workspace .job-buttons .button { padding-inline: 5px; font-size: 12px; }
 }

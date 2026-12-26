@@ -15,3 +15,14 @@ test('chest records count distinct ledger outcomes and preserve the plan and che
   assert.equal(chests.length, 3)
   assert.equal(chestRecords([]).rows.length, 0)
 })
+
+test('only positive sightings without confirmed rewards are red on both maps', () => {
+  const chest = (id, status, unopened, done = false) => ({ id, done, record: { status, unopened } })
+  const chests = [chest('drift', 'Review'), chest('miss', 'Empty'), chest('stuck', 'Review', true),
+    chest('retry', 'Empty', true), chest('reward', 'CollectedNormal', true, true)]
+  const result = chestRecords([{ chests }, { chests }])
+  assert.deepEqual(result.rows.filter(r => r.unopened).map(r => r.chest.id), ['stuck', 'retry'])
+  assert.equal(result.unopened, 2)
+  assert.equal(result.opened, 1)
+  assert.equal(result.empty, 1)
+})

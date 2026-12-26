@@ -6,6 +6,8 @@ namespace Apap.Plugins.DailyChests;
 
 public sealed partial class ChestHandoffController
 {
+    // Survives loss of the target while walking, dismounting or retrying an interaction.
+    private bool _chestDetected;
     private readonly ChestSweepWindow _window = new();
     private readonly MouseCourse _course = new();
     private bool _courseSeeded;
@@ -24,6 +26,7 @@ public sealed partial class ChestHandoffController
 
     private void ResetCameraCourse()
     {
+        _viewSettled = false;
         _course.Reset(keep: false);
         _courseSeeded = false;
         _stationaryHeadingDeg = null;
@@ -34,7 +37,7 @@ public sealed partial class ChestHandoffController
 
     private double? ObserveFusedCamera(Frame frame, Scene scene, RunContext run, CancellationToken cancel)
     {
-        bool stationary = scene.Flying && !_dashing;
+        bool stationary = _stage == HandoffStage.CaptureViews || scene.Flying && !_dashing;
         if (!_courseSeeded)
         {
             _courseSeeded = true;
@@ -55,6 +58,13 @@ public sealed partial class ChestHandoffController
         var mapCam = _game.Locator?.ReadCamera(frame, scene, _position, run.Live.Confidence);
         double? initialArrow = !stationary ? scene.HeadingDeg : null;
         double? facing = _course.Observe(mapCam, null, initialArrow, frame.CapturedMs, stationaryFlight: stationary);
+        // The player arrow can stay fixed while the camera turns after dismounting.
+        if (_stage == HandoffStage.CaptureViews && !_course.Visual && scene.CameraDeg is double cone &&
+            double.IsFinite(cone) && (facing == null || Math.Abs(Geometry.Turn(facing.Value, cone)) <= _options.SweepAimToleranceDeg))
+        {
+            _course.Seed(cone, frame.CapturedMs);
+            facing = cone;
+        }
         if (facing is { } liveFacing)
         {
             _untrackedBlindYawDeg = 0;
@@ -111,6 +121,7 @@ public sealed partial class ChestHandoffController
 
     private void RememberChest(ChestDetectionBox box, double? facing, long nowMs, bool resetAimTurns = true)
     {
+        _chestDetected = true;
         int prevAimTurns = _aimTurns;
         ResetAim();
         if (!resetAimTurns) _aimTurns = prevAimTurns;

@@ -207,9 +207,11 @@ internal sealed partial class Workbench : IAsyncDisposable
         _device.Configure(new DeviceOptions(StopKey: _settings.Device.StopKey));
         _log.OnAdded = OnLogAdded;
         StartQuickCaptureWriter();
+        _chestViewWriter = Task.Run(WriteChestViewsAsync);
         LoadOverlay();
         ExpirePatrolHistory();
         _recordCleanup = Task.WhenAll(
+            Task.Run(() => ExpireChestViewsAsync(_shotStop.Token)),
             Task.Run(() => _kiboResources.ExpireReviewsAsync(_root, _log, _shotStop.Token)),
             MaintainHistoryAsync(_shotStop.Token));
     }
@@ -329,7 +331,7 @@ internal sealed partial class Workbench : IAsyncDisposable
         var collected = Collected;
         return new
         {
-            CodexActive, TakenNests = _takenNests, ChestRevision = _chestLedger.Revision,
+            CodexActive, TakenNests = _takenNests, ChestRevision = _chestLedger.Revision + Volatile.Read(ref _chestViewRevision),
             Cleared = cleared, Screenshot = _shot, FeedbackMark = _feedbackMark, ScreenshotKeyReady = _device.ScreenshotKeyReady,
             live.ActiveLine, DiscoveryRevision,
             RetentionRevision = _journal.RetentionRevision,
@@ -642,11 +644,13 @@ internal sealed partial class Workbench : IAsyncDisposable
                     var now = DateTimeOffset.UtcNow;
                     var cycle = _chestLedger.ResolveCycleDate(now);
                     var plan = PrepareChests(job, target, cycle);
+                    bool japanese = IsJapanese;
                     var activity = DailyChestsFactory.Create(session, target.Atlas, _content, _root, _chestLedger, combatBridge!,
                         calibration, now, job.RouteId, plan,
                         session.ReadHudText,
                         settings.GameLocale,
-                        IsJapanese ? JapaneseClient.ChestRules(_content) : null);
+                        japanese ? JapaneseClient.ChestRules(_content) : null,
+                        (set, direction, frame) => QueueChestView(japanese, cycle, set, direction, frame));
                     if (activity is DailyChestsActivity chests && _chestDisplay is { } display)
                         chests.SegmentStarted += (run, segment) =>
                         {

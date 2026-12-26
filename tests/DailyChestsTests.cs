@@ -252,7 +252,8 @@ internal static partial class Program
 
         // Review and Cancelled are NOT completed; CollectedNormal and Empty ARE completed.
         ledger.RecordOutcome("chest-100-100701", cycleCurr,
-            new ChestOutcome(ChestOutcomeStatus.Review, RecoveryHint.NearPointMounted, "timeout"), atReset);
+            new ChestOutcome(ChestOutcomeStatus.Review, RecoveryHint.NearPointMounted, "timeout") { Detected = true }, atReset);
+        Check(ledger.GetEntry("chest-100-100701", cycleCurr)?.Unopened == true, "detected without reward is red");
         Check(!ledger.IsCompletedForCycle("chest-100-100701", cycleCurr), "review outcome remains resumable");
 
         var validReward = new RewardEvidence(RewardKind.Yuni, YuniAmount: 240, ConfirmedAtMs: 2000, EvidenceSource: "4k");
@@ -266,7 +267,7 @@ internal static partial class Program
         ledger.RecordOutcome("chest-100-100701", cycleCurr,
             new ChestOutcome(ChestOutcomeStatus.Empty, RecoveryHint.InPlaceMounted, "revisit"), atReset.AddSeconds(30));
         var entry = ledger.GetEntry("chest-100-100701", cycleCurr);
-        Check(entry is { Status: ChestOutcomeStatus.CollectedNormal, Attempts: 3 }, "collected entry resists downgrade");
+        Check(entry is { Status: ChestOutcomeStatus.CollectedNormal, Attempts: 3, Unopened: false }, "reward clears red and resists downgrade");
 
         // Round-trip JSON export/import and corrupt JSON rejection.
         string json = ledger.ExportJson(cycleCurr);
@@ -278,7 +279,9 @@ internal static partial class Program
         restored.ImportJson(json, cycleCurr);
         Check(restored.IsCompletedForCycle("chest-100-100701", cycleCurr), "ledger snapshot round-trips");
         var empty = new ChestOutcome(ChestOutcomeStatus.Empty, RecoveryHint.InPlaceMounted, "empty");
-        restored.RecordOutcome("other", cycleCurr, empty, atReset);
+        var views = new ChestViewSet(Guid.NewGuid(), 2);
+        restored.RecordOutcome("other", cycleCurr, empty with { Views = views }, atReset);
+        Check(restored.GetEntry("other", cycleCurr)?.Unopened == false, "photos alone are not evidence of a chest");
         restored.RecordOutcome("chest-100-100701", cyclePrev, empty, atReset.AddDays(-1));
         long beforeClear = restored.Revision;
         Check(restored.CompletedChestIds(cycleCurr, collectedOnly: true).SequenceEqual(["chest-100-100701"]) &&
@@ -290,6 +293,10 @@ internal static partial class Program
             "clearing a route invalidates pickup pins");
         var saved = new DailyChestLedger();
         saved.ImportJson(restored.ExportJson(cycleCurr));
+        Check(saved.GetEntry("other", cycleCurr)?.Views == views && saved.HasViews(cycleCurr, views.Id) &&
+            !saved.HasViews(cyclePrev, views.Id), "chest views round-trip with their own point and day");
+        saved.RecordOutcome("other", cycleCurr, empty, atReset.AddMinutes(1));
+        Check(!saved.HasViews(cycleCurr, views.Id), "a new sweep cannot reuse another attempt's pictures");
         Check(saved.CompletedChestIds(cycleCurr).SequenceEqual(["other"]) &&
             restored.IsCompletedForCycle("chest-100-100701", cyclePrev), "partial reset preserves other segments and cycles");
         Check(restored.ClearChests(cycleCurr.AddDays(1), ["other"]) == 0, "absent cycle stays empty");

@@ -26,7 +26,11 @@ public sealed record ChestLedgerEntry(
     bool MimicTriggered,
     RewardEvidence Reward,
     string Reason,
-    DateTimeOffset RecordedAtUtc);
+    DateTimeOffset RecordedAtUtc)
+{
+    public ChestViewSet? Views { get; init; }
+    public bool Unopened { get; init; }
+}
 
 public sealed record DailyChestLedgerSnapshot(
     int SchemaVersion,
@@ -155,7 +159,12 @@ public sealed class DailyChestLedger : IDailyChestLedger
                 outcome.MimicTriggered,
                 reward,
                 outcome.Reason ?? string.Empty,
-                recordedAtUtc);
+                recordedAtUtc)
+            {
+                Views = outcome.IsCollected ? null : outcome.Views,
+                // Another sweep can miss the box. Only reward evidence clears a positive sighting.
+                Unopened = !outcome.IsCollected && (outcome.Detected || existing?.Unopened == true)
+            };
         }
     }
 
@@ -177,6 +186,13 @@ public sealed class DailyChestLedger : IDailyChestLedger
             result.Sort(StringComparer.Ordinal);
             return result;
         }
+    }
+
+    public bool HasViews(DateOnly cycle, Guid set)
+    {
+        lock (_gate)
+            return _byCycle.TryGetValue(cycle, out var entries) &&
+                entries.Values.Any(e => e.Views?.Id == set && !IsCollectedStatus(e.Status));
     }
 
     public ChestLedgerEntry? GetEntry(string chestId, DateOnly cycleDate)
@@ -338,6 +354,10 @@ public sealed class DailyChestLedger : IDailyChestLedger
             return incoming with { Attempts = attempts };
 
         var chosen = incoming.RecordedAtUtc >= existing.RecordedAtUtc ? incoming : existing;
-        return chosen with { Attempts = attempts };
+        return chosen with
+        {
+            Attempts = attempts,
+            Unopened = !existingCollected && (existing.Unopened || incoming.Unopened)
+        };
     }
 }

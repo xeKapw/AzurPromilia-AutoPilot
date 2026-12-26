@@ -200,9 +200,12 @@ export type EggPreview = {
     attempts: number; attemptId?: number | null; interactions?: number | null
   } }[]
 }
+export type ChestView = { direction: number; estimated: boolean; url?: string | null }
 export type DailyChestMarker = Point & { id: string; done: boolean; record?: {
   status: 'Empty' | 'CollectedNormal' | 'CollectedMimic' | 'Review' | 'Cancelled'
+  unopened?: boolean
   attempts: number; elapsedSeconds: number; recordedAtUtc: string
+  views?: ChestView[] | null
 } | null }
 export type DailyChestSegment = {
   id: string; title: string; mapId: string; chestCount: number; waypointCount: number

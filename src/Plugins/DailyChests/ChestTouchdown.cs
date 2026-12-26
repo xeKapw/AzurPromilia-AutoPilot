@@ -98,6 +98,7 @@ public sealed partial class ChestHandoffController
             LogWait(run, now, "touchdown_snap_mismatch", scene, snap);
             return Pending;
         }
+        if (snap.InteractPromptVisible) _chestDetected = true;
         if (snap.MountHudVisible == false)
         {
             run.Release();

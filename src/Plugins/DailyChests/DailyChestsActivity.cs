@@ -143,6 +143,14 @@ public sealed partial class DailyChestsActivity : IActivity
         Count = _segments.Sum(s => s.CheckpointsByWaypointIndex.Count);
     }
 
+    private void InterruptHandoff()
+    {
+        if (_activeCheckpoint is { } point && _handoff is ChestHandoffController controller &&
+            controller.InterruptedOutcome() is { } outcome)
+            _ledger.RecordOutcome(point.ChestId, _cycleDate, outcome, DateTimeOffset.UtcNow);
+        _handoff.Reset();
+    }
+
     public void Reset(long releasedAt)
     {
         _heightContinuity = -1;
@@ -155,7 +163,7 @@ public sealed partial class DailyChestsActivity : IActivity
         _travelBoss.Reset();
         _escape?.Reset(_escapeAnchor, departure: _escapeDeparture, requireTeleport: true);
         _travel?.Reobserve(releasedAt);
-        _handoff.Reset();
+        InterruptHandoff();
         _combatBridge?.SetHandoffActive(_escape != null);
         _mode = Mode.Traveling;
         _activeCheckpoint = null;
@@ -299,6 +307,8 @@ public sealed partial class DailyChestsActivity : IActivity
                 }
                 else
                 {
+                    if (outcome.Detected || outcome is { Status: ChestOutcomeStatus.Review, Views: not null })
+                        _ledger.RecordOutcome(_activeCheckpoint!.ChestId, _cycleDate, outcome, DateTimeOffset.UtcNow);
                     _skippedChests++;
                 }
             }
@@ -759,7 +769,7 @@ public sealed partial class DailyChestsActivity : IActivity
     public void Dispose()
     {
         _combatBridge?.SetHandoffActive(false);
-        _handoff.Reset();
+        InterruptHandoff();
         if (_handoff is IDisposable disposableHandoff)
             disposableHandoff.Dispose();
         _game.Dispose();

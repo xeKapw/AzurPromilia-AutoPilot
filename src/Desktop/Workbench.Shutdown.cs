@@ -67,6 +67,8 @@ internal sealed partial class Workbench
         // A failure in StopLocked can precede the engine's own worker wait.
         if (!_engine.WhenStopped().IsCompleted) await Drain("engine.worker", () => _engine.WhenStopped()).ConfigureAwait(false);
         Step("exports.complete", StopQuickCaptureWriter);
+        _chestViews.Writer.TryComplete();
+        await Drain("chestViews", () => _chestViewWriter).ConfigureAwait(false);
         await Drain("exports", () => _quickCaptureWriter).ConfigureAwait(false);
         await Drain("anomalyMarks", () => _anomalyMarkWriter).ConfigureAwait(false);
         await Drain("blockedFrame", _diagnostics.FinishBlockedFrame).ConfigureAwait(false);

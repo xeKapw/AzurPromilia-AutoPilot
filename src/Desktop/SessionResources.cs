@@ -2,14 +2,14 @@ using System.Globalization;
 
 namespace Apap.Desktop;
 
-internal enum ResourceKind { Icon, Cursor, Kibo, Codex, Overview, Tile, InvalidTile, Found, Current }
+internal enum ResourceKind { Icon, Cursor, Kibo, Codex, Overview, Tile, InvalidTile, Found, Current, ChestView }
 
 internal sealed record SessionResource(ResourceKind Kind, string Name = "", string? Map = null,
     int Z = 0, int X = 0, int Y = 0, bool Versioned = false)
 {
     public string ContentType => Kind switch
     {
-        ResourceKind.Found => "image/jpeg",
+        ResourceKind.Found or ResourceKind.ChestView => "image/jpeg",
         ResourceKind.Kibo when Name.EndsWith(".jpg", StringComparison.Ordinal) => "image/jpeg",
         ResourceKind.Icon when Name.EndsWith(".webp", StringComparison.Ordinal) => "image/webp",
         _ => "image/png"
@@ -43,6 +43,7 @@ internal sealed record SessionResource(ResourceKind Kind, string Name = "", stri
     {
         ResourceKind.Icon => workspace.IconPath(Name),
         ResourceKind.Found => workspace.FoundImage(Name),
+        ResourceKind.ChestView => workspace.ChestImagePath(Name),
         ResourceKind.Current => workspace.AtlasPath(Map),
         _ => null
     };
@@ -65,6 +66,7 @@ internal sealed record SessionResource(ResourceKind Kind, string Name = "", stri
         return path switch
         {
             "/found.jpg" => new(ResourceKind.Found, query["name"] ?? ""),
+            "/chest.jpg" => new(ResourceKind.ChestView, query["name"] ?? ""),
             "/current.png" => new(ResourceKind.Current, Map: query["map"], Versioned: versioned),
             "/overview.jpg" => new(ResourceKind.Overview, Map: query["map"], Versioned: versioned),
             "/tile" when Coord("z", out int z) && Coord("x", out int x) && Coord("y", out int y)

@@ -63,7 +63,8 @@ public enum HandoffStage
     SweepVisual,
     ApproachAndInteract,
     RecoverFlight,
-    Complete
+    Complete,
+    CaptureViews
 }
 
 public enum ChestExitPolicy
@@ -331,6 +332,9 @@ public sealed record ChestCheckpointContext(
     bool? FlyingHint = null,
     ActionReceipt? LastReceipt = null);
 
+// Slots 0..3 follow the atlas bearings north, east, south, west.
+public sealed record ChestViewSet(Guid Id, int Estimated);
+
 public sealed record ChestOutcome(
     ChestOutcomeStatus Status,
     RecoveryHint Recovery,
@@ -341,6 +345,8 @@ public sealed record ChestOutcome(
     int? MinSingleYuniChecked = null)
 {
     public bool IsCollected => Status is ChestOutcomeStatus.CollectedNormal or ChestOutcomeStatus.CollectedMimic;
+    public bool Detected { get; init; }
+    public ChestViewSet? Views { get; init; }
 
     public void Validate()
     {
