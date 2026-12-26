@@ -35,6 +35,8 @@ public sealed class CloudDevice : IDisposable
         public CloudKey Key { get; init; }
         public double Expires { get; set; }
         public bool Releasing { get; set; }
+        public bool Unconfirmed { get; set; }
+        public bool Superseded { get; set; }
         public CancellationTokenSource? Timer { get; set; }
         public Task? ReleaseTask { get; set; }
         public Dictionary<string, object?>? Fields { get; init; }
@@ -87,7 +89,8 @@ public sealed class CloudDevice : IDisposable
     };
 
     // 云模式没有窗口前台：用户切走窗口、Edge 在后台跑时任务必须照常推进。
-    private bool Drivable => !_closing && Volatile.Read(ref _owner) != 0 && _browser.IsOpen;
+    // 泵已经停了就不会再有任何动作发出去，此时必须自称不可驱动，让上层停在等待而不是空转。
+    private bool Drivable => !_closing && Volatile.Read(ref _owner) != 0 && _browser.IsOpen && !_pump.IsCompleted;
 
     public bool FocusWindow() => false;
 
@@ -174,28 +177,35 @@ public sealed class CloudDevice : IDisposable
     private async Task PumpAsync()
     {
         var reader = _queue.Reader;
-        while (await reader.WaitToReadAsync(_life.Token).ConfigureAwait(false))
+        try
         {
-            while (reader.TryRead(out var action))
+            while (await reader.WaitToReadAsync(_life.Token).ConfigureAwait(false))
             {
-                long generation = Interlocked.Read(ref _generation);
-                try
+                while (reader.TryRead(out var action))
                 {
-                    var delivery = await DispatchAsync(action, generation).ConfigureAwait(false);
-                    if (delivery is CloudDelivery.Refused or CloudDelivery.Ambiguous)
+                    long generation = Interlocked.Read(ref _generation);
+                    try
                     {
-                        Interlocked.Increment(ref _refused);
-                        Report("cloud.sendRefused", $"{action.Kind} {action.Key} {delivery}");
+                        var delivery = await DispatchAsync(action, generation).ConfigureAwait(false);
+                        if (delivery is CloudDelivery.Refused or CloudDelivery.Ambiguous)
+                        {
+                            Interlocked.Increment(ref _refused);
+                            Report("cloud.sendRefused", $"{action.Kind} {action.Key} {delivery}");
+                        }
+                    }
+                    catch (OperationCanceledException) { return; }
+                    catch (Exception error)
+                    {
+                        // CDP 层还会抛 InvalidDataException / InvalidOperationException / ObjectDisposedException；
+                        // 漏掉任何一种都会让这个泵静默停掉，而队列照旧收活，所以这里不按类型挑。
+                        Interlocked.Increment(ref _errors);
+                        Report("cloud.sendError", $"{action.Kind} {error.GetType().Name}");
                     }
                 }
-                catch (Exception error) when (error is CloudCdpException or TimeoutException or System.Net.WebSockets.WebSocketException)
-                {
-                    Interlocked.Increment(ref _errors);
-                    Report("cloud.sendError", $"{action.Kind} {error.GetType().Name}");
-                }
-                catch (OperationCanceledException) { return; }
             }
         }
+        catch (OperationCanceledException) { }
+        finally { Report("cloud.pumpStopped", _closing ? "closing" : "unexpected"); }
     }
 
     private async Task<CloudDelivery> DispatchAsync(InputAction action, long generation)
@@ -441,7 +451,12 @@ public sealed class CloudDevice : IDisposable
                 if (untilEpochMs is { } extended) Schedule(existing, Now + Math.Max(0, (extended - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) / 1000.0));
                 return existing;
             }
-            if (existing is not null) await ReleaseCoreAsync(existing, closing: false).ConfigureAwait(false);
+            if (existing is not null)
+            {
+                // 同控件的新 press 顶掉旧的：复用同一条释放任务，避免定时器释放与本次释放各起一条 keyUp 循环。
+                existing.Superseded = true;
+                await ReleaseAsync(existing, closing: false).ConfigureAwait(false);
+            }
             var grant = await ArmAsync("down", id, x, y, untilEpochMs).ConfigureAwait(false);
             if (grant is null) return null;
 
@@ -522,52 +537,36 @@ public sealed class CloudDevice : IDisposable
     private async Task<bool> AwaitRelease(Task task, Press press)
     {
         try { await task.WaitAsync(TimeSpan.FromSeconds(ReleaseTimeoutSeconds)).ConfigureAwait(false); return !_held.ContainsKey(press.Id); }
-        catch (Exception error) when (error is TimeoutException or CloudCdpException or System.Net.WebSockets.WebSocketException) { return false; }
+        catch (Exception error) when (error is TimeoutException or CloudCdpException or System.Net.WebSockets.WebSocketException or OperationCanceledException or ObjectDisposedException) { return false; }
     }
 
+    private enum ReleaseOutcome { Confirmed, Pending }
+
     // 确认释放：向页面问「这个 token 还能不能抬」，拿到本次释放要用的坐标/修饰键后再派发 up。
+    // 只有页面回 replaced/unpressed、回执 true、浏览器已关闭、被同控件新 press 顶掉或本设备关闭才放弃；
+    // 其余情况按 0.15s 一直重试并把 press 留在 _held 里（Unconfirmed）：宁可断一次，也不假装按住的键已经松开（C7）。
     private async Task ReleaseCoreAsync(Press press, bool closing)
     {
+        int attempt = 0;
         try
         {
-            for (int attempt = 0; attempt < 3; attempt++)
+            while (!_life.IsCancellationRequested && !press.Superseded)
             {
+                attempt++;
                 if (!_browser.IsOpen) break;
-                var expression = $"window.__apapCloud ? window.__apapCloud.releaseState({Json(press.Id)},{press.Stamp.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)},{press.Owner},{press.X},{press.Y}) : null";
-                var reply = await _browser.Page.EvaluateAsync(expression, 3000).ConfigureAwait(false);
-                if (reply is { ValueKind: JsonValueKind.String } text && text.GetString() is "replaced" or "unpressed") break;
-                if (reply is not { ValueKind: JsonValueKind.Object } grant) { await Task.Delay((int)(ReleaseRetrySeconds * 1000)).ConfigureAwait(false); continue; }
-                if (!grant.TryGetProperty("token", out var token) || token.ValueKind != JsonValueKind.Number) break;
-                long owner = token.GetInt64();
-                var payload = new Dictionary<string, object?>();
-                if (press.IsKey)
-                {
-                    payload["type"] = "keyUp";
-                    payload["key"] = press.Key.Key;
-                    payload["code"] = press.Key.Code;
-                    payload["windowsVirtualKeyCode"] = press.Key.VirtualKey;
-                    payload["timestamp"] = owner;
-                    payload["modifiers"] = grant.TryGetProperty("modifiers", out var modifiers) ? modifiers.GetInt32() : 0;
-                }
-                else
-                {
-                    payload["type"] = "mouseReleased";
-                    payload["x"] = grant.TryGetProperty("x", out var gx) ? gx.GetInt32() : press.X;
-                    payload["y"] = grant.TryGetProperty("y", out var gy) ? gy.GetInt32() : press.Y;
-                    payload["button"] = press.Button;
-                    payload["buttons"] = grant.TryGetProperty("buttons", out var buttons) ? buttons.GetInt32() : 0;
-                    payload["clickCount"] = 1;
-                    payload["timestamp"] = owner;
-                    payload["modifiers"] = grant.TryGetProperty("modifiers", out var pm) ? pm.GetInt32() : 0;
-                }
-                await _browser.Page.SendAsync(press.IsKey ? "Input.dispatchKeyEvent" : "Input.dispatchMouseEvent", payload, 4000).ConfigureAwait(false);
-                var receipt = await ReceiptAsync("up", press.Id, owner).ConfigureAwait(false);
-                if (receipt == CloudDelivery.Delivered) break;
-                await Task.Delay((int)(ReleaseRetrySeconds * 1000)).ConfigureAwait(false);
+                if (await ReleaseOnceAsync(press).ConfigureAwait(false) == ReleaseOutcome.Confirmed) { Forget(press); return; }
+                press.Unconfirmed = true;
+                Interlocked.Increment(ref _errors);
+                // 首次失败和之后每 10 次各记一条：0.15s 周期下每秒 6-7 行会淹没诊断日志。
+                if (attempt == 1 || attempt % 10 == 0) Report("cloud.releaseError", $"{press.Id} attempt={attempt}");
+                if (closing) break;
+                await Task.Delay((int)(ReleaseRetrySeconds * 1000), _life.Token).ConfigureAwait(false);
             }
         }
-        catch (Exception error) when (error is CloudCdpException or TimeoutException or System.Net.WebSockets.WebSocketException or ObjectDisposedException or OperationCanceledException)
+        catch (OperationCanceledException) { }
+        catch (Exception error)
         {
+            press.Unconfirmed = true;
             Interlocked.Increment(ref _errors);
             Report("cloud.releaseError", $"{press.Id} {error.GetType().Name}");
         }
@@ -576,9 +575,47 @@ public sealed class CloudDevice : IDisposable
             press.Timer?.Cancel();
             press.Timer?.Dispose();
             press.Timer = null;
-            press.ReleaseTask = null;
-            if (_held.TryGetValue(press.Id, out var current) && ReferenceEquals(current, press)) _held.TryRemove(press.Id, out _);
         }
+    }
+
+    private async Task<ReleaseOutcome> ReleaseOnceAsync(Press press)
+    {
+        var expression = $"window.__apapCloud ? window.__apapCloud.releaseState({Json(press.Id)},{press.Stamp.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)},{press.Owner},{press.X},{press.Y}) : null";
+        var reply = await _browser.Page.EvaluateAsync(expression, 3000).ConfigureAwait(false);
+        if (reply is { ValueKind: JsonValueKind.String } text && text.GetString() is "replaced" or "unpressed") return ReleaseOutcome.Confirmed;
+        if (reply is not { ValueKind: JsonValueKind.Object } grant) return ReleaseOutcome.Pending;
+        if (!grant.TryGetProperty("token", out var token) || token.ValueKind != JsonValueKind.Number) return ReleaseOutcome.Pending;
+        long owner = token.GetInt64();
+        var payload = new Dictionary<string, object?>();
+        if (press.IsKey)
+        {
+            payload["type"] = "keyUp";
+            payload["key"] = press.Key.Key;
+            payload["code"] = press.Key.Code;
+            payload["windowsVirtualKeyCode"] = press.Key.VirtualKey;
+            payload["timestamp"] = owner;
+            payload["modifiers"] = grant.TryGetProperty("modifiers", out var modifiers) ? modifiers.GetInt32() : 0;
+        }
+        else
+        {
+            payload["type"] = "mouseReleased";
+            payload["x"] = grant.TryGetProperty("x", out var gx) ? gx.GetInt32() : press.X;
+            payload["y"] = grant.TryGetProperty("y", out var gy) ? gy.GetInt32() : press.Y;
+            payload["button"] = press.Button;
+            payload["buttons"] = grant.TryGetProperty("buttons", out var buttons) ? buttons.GetInt32() : 0;
+            payload["clickCount"] = 1;
+            payload["timestamp"] = owner;
+            payload["modifiers"] = grant.TryGetProperty("modifiers", out var pm) ? pm.GetInt32() : 0;
+        }
+        await _browser.Page.SendAsync(press.IsKey ? "Input.dispatchKeyEvent" : "Input.dispatchMouseEvent", payload, 4000).ConfigureAwait(false);
+        var receipt = await ReceiptAsync("up", press.Id, owner).ConfigureAwait(false);
+        return receipt == CloudDelivery.Delivered ? ReleaseOutcome.Confirmed : ReleaseOutcome.Pending;
+    }
+
+    // 只有确认释放、浏览器关闭或被放弃时才把 press 移出 _held；当前记录已经不是它就不动（被新 press 顶掉了）。
+    private void Forget(Press press)
+    {
+        if (_held.TryGetValue(press.Id, out var current) && ReferenceEquals(current, press)) _held.TryRemove(press.Id, out _);
     }
 
     private async Task ReleaseAllAsync(bool closing)
@@ -586,6 +623,7 @@ public sealed class CloudDevice : IDisposable
         var presses = _held.Values.ToArray();
         if (presses.Length == 0) return;
         await Task.WhenAll(presses.Select(p => ReleaseAsync(p, closing))).ConfigureAwait(false);
-        if (closing) Report("cloud.releaseAll", presses.Length.ToString());
+        int confirmed = presses.Count(p => !_held.ContainsKey(p.Id));
+        Report("cloud.releaseAll", $"confirmed={confirmed} unconfirmed={presses.Length - confirmed}");
     }
 }
