@@ -6,6 +6,8 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="ChildDialogWords.json" LogicalName="ChildDialogWords.json"/>
+    <EmbeddedResource Include="Cloud/CloudGuard.js" LogicalName="CloudGuard.js"/>
+    <EmbeddedResource Include="Cloud/CloudState.js" LogicalName="CloudState.js"/>
     <EmbeddedResource Include="../../tools/ChildHost.sha256" LogicalName="ChildHost.sha256" />
     <ProjectReference Include="../Core/Core.csproj" />
     <PackageReference Include="Vortice.Direct3D11" Version="3.9.0" />

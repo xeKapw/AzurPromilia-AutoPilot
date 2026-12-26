@@ -1,4 +1,4 @@
-import { CircleCheck, Download, Layers, Monitor, Package, RefreshCw, ScanText, ShieldCheck } from 'lucide-react'
+import { CircleCheck, Cloud as CloudIcon, Download, Layers, Monitor, Package, RefreshCw, ScanText, ShieldCheck } from 'lucide-react'
 import { request, useActive } from './bridge'
 import type { Commands } from './model'
 import { mapName, t } from './text'
@@ -56,11 +56,12 @@ export function OcrLine() {
 }
 
 export default function Readiness() {
-  const { home, downloadingMap, downloadMissingMap, starting, switchingMap, resources } = useWorkspace()
+  const { home, cloud, cloudError, downloadingMap, downloadMissingMap, starting, switchingMap, resources } = useWorkspace()
   const active = useActive()
   const { check, recheck } = resources
 
   const missing = home?.atlases.filter(a => !a.hasImage) ?? []
+  const cloudMode = cloud.savedEnabled || cloud.runtimeEnabled
   const unknown = t(check === null ? 'ready.error' : 'ready.check')
   const pass = <span className="resource-pass"><CircleCheck size={14} />{t('ready.pass')}</span>
   return <section className="resources" aria-label={t('ready.title')}>
@@ -70,7 +71,7 @@ export default function Readiness() {
     </header>
     <div className="resource-list">
     <OcrLine />
-    <SessionResources />
+    {!cloudMode && <SessionResources />}
     <div className="resource-line" data-issue={check?.runtime === false}>
       <Package size={15} />{t('ready.runtime')}
       {!check ? <small>{unknown}</small> : check.runtime ? pass :
@@ -86,11 +87,16 @@ export default function Readiness() {
           <Download size={13} />{downloadingMap === a.id ? t('ready.loading') : mapName(a.id)}
         </button>)}</div>}
     </div>
-    <div className="resource-line" data-issue={check?.display === false}>
+    {cloudMode ? <div className="resource-line" data-issue={cloudError || cloud.state === 'error'}>
+      <CloudIcon size={15} />{t('ready.cloud')}
+      {!cloud.loaded ? <small>{t(cloudError ? 'cloud.statusError' : 'common.loading')}</small> : cloud.ready ? <span className="resource-pass">
+        <CircleCheck size={14} />{t(cloud.labelKey)}</span> :
+        <small role="status">{t(cloud.labelKey)}{cloud.detailKey && ` · ${t(cloud.detailKey)}`}</small>}
+    </div> : <div className="resource-line" data-issue={check?.display === false}>
       <Monitor size={15} />{t('ready.game')}
       {!check ? <small>{unknown}</small> : check.display == null ? <small>{t('ready.wait')}</small> :
         check.display ? pass : <span className="resource-requirement">{t('ready.window')}</span>}
-    </div>
+    </div>}
     </div>
   </section>
 }

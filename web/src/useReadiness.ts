@@ -4,7 +4,7 @@ import type { Commands, SessionCheck } from './model'
 import { t } from './text'
 import { notify, report } from './ui'
 
-export function useReadiness(ready: boolean, dashboard: boolean, child: boolean) {
+export function useReadiness(ready: boolean, dashboard: boolean, child: boolean, cloud: boolean) {
   const [session, setSession] = useState<SessionCheck | null>()
   const sessionRevision = useRef(0)
   function updateSession(result: SessionCheck) {
@@ -24,7 +24,7 @@ export function useReadiness(ready: boolean, dashboard: boolean, child: boolean)
   }
   useEffect(() => {
     if (!ready) return
-    let live = true, busy = false, checkSession = dashboard, timer: ReturnType<typeof setTimeout>
+    let live = true, busy = false, checkSession = dashboard && !cloud, timer: ReturnType<typeof setTimeout>
     async function probe() {
       if (document.hidden || busy) return
       clearTimeout(timer)
@@ -53,7 +53,7 @@ export function useReadiness(ready: boolean, dashboard: boolean, child: boolean)
       clearTimeout(timer)
       document.removeEventListener('visibilitychange', probe)
     }
-  }, [ready, polling, revision, child, dashboard])
+  }, [ready, cloud, polling, revision, child, dashboard])
 
   function handleStartError(error: unknown) {
     if (!(error instanceof Error) || error.message !== 'ocr.required') throw error

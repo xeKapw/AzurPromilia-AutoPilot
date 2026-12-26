@@ -4,7 +4,7 @@ using Apap.Core;
 namespace Apap.Windows;
 
 /// <summary>One client binding, one replaceable BGRA slot and one independently scheduled input owner.</summary>
-public sealed partial class GameDevice : IDisposable
+public sealed partial class GameDevice : IGameDevice
 {
     public static bool ShiftDown() => InputLoop.ShiftDown();
     public static void RequestShutdown()

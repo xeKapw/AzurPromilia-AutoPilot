@@ -12,6 +12,7 @@ internal sealed partial class Shell
     private const string Host = "next.local";
     private const string Origin = "https://" + Host + "/";
     private WebView2? _web;
+    private System.Windows.Controls.Canvas? _cloudLayer;
     private bool _ready;
     private bool _visible = true;
     private Task? _publisher;
@@ -81,7 +82,21 @@ internal sealed partial class Shell
                 new CoreWebView2EnvironmentOptions("--disk-cache-size=67108864"));
             if (_closing.IsCancellationRequested) return;
             var browser = _web = new WebView2 { AllowExternalDrop = false };
-            _frame.Body.Content = new System.Windows.Controls.Grid { Children = { browser } };
+            var layer = new System.Windows.Controls.Canvas
+            {
+                ClipToBounds = true,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Stretch,
+                IsHitTestVisible = true,
+            };
+            System.Windows.Controls.Panel.SetZIndex(browser, 0);
+            System.Windows.Controls.Panel.SetZIndex(layer, 1);
+            var grid = new System.Windows.Controls.Grid();
+            grid.Children.Add(browser);
+            grid.Children.Add(layer);
+            _frame.Body.Content = grid;
+            _cloudLayer = layer;
+            _workspace?.AttachCloudLayer(_cloudLayer);
             await browser.EnsureCoreWebView2Async(environment);
             if (browser != _web || _closing.IsCancellationRequested) return;
             var core = browser.CoreWebView2;
@@ -116,7 +131,10 @@ internal sealed partial class Shell
                 _ready = e.IsSuccess;
                 _pageGeneration++;
                 if (!_ready) ShowProblem(T("app.webview"));
-                else SendEpoch();
+                else
+                {
+                    SendEpoch();
+                }
             };
             core.Navigate(Origin + "index.html");
             if (_publisher == null)
@@ -145,6 +163,16 @@ internal sealed partial class Shell
         var uri = new Uri(args.Request.Uri);
         if (uri.Scheme is "blob" or "data") return;
         if (uri.Scheme == "https" && uri.Host == Host && uri.IsDefaultPort && args.Request.Method == "GET") return;
+        if (uri.Scheme == "https" && uri.Host == "atlas.next.invalid" && uri.IsDefaultPort &&
+            uri.AbsolutePath == "/cloud.jpg" && args.Request.Method == "GET" && _remote == null)
+        {
+            var bytes = _workspace?.CloudPreview;
+            const string headers = "Content-Type: image/jpeg\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff";
+            args.Response = bytes == null
+                ? core.Environment.CreateWebResourceResponse(null, 204, "No Content", headers)
+                : core.Environment.CreateWebResourceResponse(new MemoryStream(bytes, writable: false), 200, "OK", headers);
+            return;
+        }
         // The static WebView folder mapping takes precedence over handlers. Keep private image data on its own origin.
         if (args.Request.Method != "GET" || SessionResource.Parse(uri) is not { } image)
         {
@@ -401,6 +429,28 @@ internal sealed partial class Shell
             {
                 await HubView(body);
                 reply = JsonSerializer.Serialize(new { id, ok = true, data = true });
+            }
+            else if (command == "cloudView")
+            {
+                bool preview = body.TryGetProperty("preview", out var mirror) && mirror.GetBoolean();
+                bool muted = body.TryGetProperty("muted", out var mute) && mute.GetBoolean();
+                int x = body.GetProperty("x").GetInt32(), y = body.GetProperty("y").GetInt32();
+                int width = body.GetProperty("width").GetInt32(), height = body.GetProperty("height").GetInt32();
+                bool interactive = body.GetProperty("interactive").GetBoolean();
+                if (width <= 0 || height <= 0)
+                {
+                    x = 0;
+                    y = 0;
+                    width = 0;
+                    height = 0;
+                }
+                if (_workspace is { } workspace)
+                {
+                    if (Dispatcher.CheckAccess()) await workspace.CloudViewAsync(x, y, width, height, interactive, muted, preview);
+                    else await await Dispatcher.InvokeAsync(() => workspace.CloudViewAsync(x, y, width, height, interactive, muted, preview),
+                        DispatcherPriority.Normal);
+                }
+                reply = JsonSerializer.Serialize(new { id, ok = true, data = true }, JsonFile.Options);
             }
             else if (command == "desktopShortcut")
             {

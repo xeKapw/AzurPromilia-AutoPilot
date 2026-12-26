@@ -31,7 +31,7 @@ public sealed class EggActivity : IActivity
     private bool _connect, _assigned, _jumped, _alternate, _closing;
     private long _until, _deadline, _lastFrame = -1, _nextRead;
     private int _discontinuity, _turns, _scrolls, _hoverPulseMs;
-    private bool _groundChecked, _walkIn, _facingTapped;
+    private bool _groundChecked, _walkIn, _facingTapped, _pendingBlindStep;
     private int _pickupFallbacks, _blindAttempts, _lastBlindStep, _lastBlindTurns;
     public bool RouteBoundary => _stage == Stage.Depart && _index > 0;
     private Stage _stage;
@@ -327,7 +327,19 @@ public sealed class EggActivity : IActivity
         bool offsetDescent = _stage == Stage.Center && _waypoint == _leg.Route.Points.Length - 1 && Aim != Current.At;
         bool precise = _leg.Narrow || offset || offsetDescent;
         var stable = _fine.Stable(p, frame.CapturedMs, precise ? .22 : .35, scene.HeadingDeg);
-        if (stable is not { } here) return StepResult.Continue;
+        // An already selected pickup can be used while the position window fills.
+        // Keep scrolling, blind input and walking behind the three-fix check.
+        if (stable is not { } here)
+        {
+            if (ground && !fix.Ambiguous && fix.Score >= .60 && _atlas.DistanceMeters(p, Aim) <= 1.5 &&
+                _interactions < MaxInteractions && frame.CapturedMs >= _menuUntil &&
+                _reader.Prompt(frame) is { Selected: true } selected && Usable(frame, run))
+            {
+                _measured = p;
+                await StartPickup(frame, scene, run, selected, token).ConfigureAwait(false);
+            }
+            return StepResult.Continue;
+        }
         _measured = here;
         double distance = _atlas.DistanceMeters(here, Aim);
         int limit = ground && !_leg.WalkFrom.HasValue ? 10 : _stage == Stage.Hover && precise && distance <= .65 ? 18 : 14;
@@ -356,17 +368,23 @@ public sealed class EggActivity : IActivity
             }
         }
         if (!Usable(frame, run)) return StepResult.Continue;
-        bool blind = ground && prompt.Rows == 0 && !fix.Ambiguous && fix.Score >= .45 && _blindAttempts < MaxBlind &&
-            frame.CapturedMs >= _menuUntil && (_interactions == 0 || frame.CapturedMs - _interactedAt >= BlindIntervalMs) &&
+        bool noPrompt = ground && prompt.Rows == 0 && !fix.Ambiguous && fix.Score >= .45 &&
+            frame.CapturedMs >= _menuUntil;
+        if (noPrompt && !_facingTapped && _steps == 0 && _turns == 0 && !walkingIn &&
+            FineApproach.LandingKeys(distance, bearing, Geometry.Bearing(p, Aim), camera, scene.HeadingDeg) is { } keys)
+        {
+            token.ThrowIfCancellationRequested();
+            FaceOnFoot(scene, run, keys, distance, bearing, camera);
+            return StepResult.Continue;
+        }
+        bool blind = noPrompt && _blindAttempts < MaxBlind &&
+            (_interactions == 0 || frame.CapturedMs - _interactedAt >= BlindIntervalMs) &&
             FineApproach.BlindOpportunity(_steps, _lastBlindStep,
                 _turns > _lastBlindTurns && yaw is >= -30 and <= 30, _steps >= limit) &&
             FineApproach.CanReachNest(distance, bearing, scene.HeadingDeg);
         if (blind || prompt.TryPickup(_pickupFallbacks, _scrolls))
         {
-            _before = await _reader.Reward(frame, token).ConfigureAwait(false);
-            token.ThrowIfCancellationRequested();
-            if (!Usable(frame, run)) return StepResult.Continue;
-            Interact(scene, run, prompt);
+            await StartPickup(frame, scene, run, prompt, token).ConfigureAwait(false);
             return StepResult.Continue;
         }
         if (prompt.Wheel != 0)
@@ -475,6 +493,27 @@ public sealed class EggActivity : IActivity
         return StepResult.Continue;
     }
 
+    private void FaceOnFoot(Scene scene, RunContext run, string[] keys, double distance, double bearing, double? camera)
+    {
+        int ms = _leg.Narrow || distance <= .38 ? 30 : 40;
+        foreach (var key in keys) run.Send(new(InputKind.Tap, _game.Settings.Bindings[key], ms));
+        _steps++;
+        _facingTapped = true;
+        // Only forward motion can realign the character with the camera.
+        if (keys is ["forward"]) _fine.AfterFacingTap(scene.HeadingDeg);
+        else _fine.AfterTurn();
+        if (_stage == Stage.Ground) _until = run.NowMs + ms + 320;
+        run.Stage("egg.align", $"{Current.Id} {_stage} face={ms}ms keys={string.Join('+', keys)} d={distance:F2} " +
+            $"bearing={bearing:F0} camera={camera:F0} heading={scene.HeadingDeg:F0}");
+    }
+
+    private async ValueTask StartPickup(Frame frame, Scene scene, RunContext run, EggPrompt prompt, CancellationToken token)
+    {
+        _before = await _reader.Reward(frame, token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        if (Usable(frame, run)) Interact(scene, run, prompt);
+    }
+
     private void Dismount(Scene scene, RunContext run)
     {
         _landings++;
@@ -499,6 +538,8 @@ public sealed class EggActivity : IActivity
     {
         _interactions++;
         bool blind = prompt.Rows == 0;
+        _pendingBlindStep = blind && !_walkIn && _steps < (_leg.WalkFrom.HasValue ? 14 : 10) &&
+            _measured is { } here && _atlas.DistanceMeters(here, Current.At) > .38;
         if (blind)
         {
             _blindAttempts++;
@@ -518,6 +559,19 @@ public sealed class EggActivity : IActivity
             $"mode={(blind ? "blind" : prompt.Selected ? "selected" : "fallback")} blind={_blindAttempts} steps={_steps}");
     }
 
+    private void AdjustWhileWaiting(Frame frame, Scene scene, RunContext run, CancellationToken token)
+    {
+        if (_measured is not { } here || _game.Locator!.LocatePrecise(frame, scene, here, token) is not
+            { Position: { } p, Score: >= .60, Ambiguous: false } fix || _atlas.DistanceMeters(here, p) > .22) return;
+        var cone = _game.Locator.ReadCamera(frame, scene, p, fix.Score);
+        double? camera = cone is { Reliable: true } seen ? seen.Angle : scene.CameraDeg;
+        double distance = _atlas.DistanceMeters(here, Current.At), bearing = Geometry.Bearing(here, Current.At);
+        var keys = FineApproach.LandingKeys(distance, bearing, Geometry.Bearing(p, Current.At), camera,
+            scene.HeadingDeg, afterBlind: true);
+        token.ThrowIfCancellationRequested();
+        if (keys != null && Usable(frame, run)) FaceOnFoot(scene, run, keys, distance, bearing, camera);
+    }
+
     private async ValueTask<StepResult> CheckReward(Frame frame, RunContext run, CancellationToken token)
     {
         _nextRead = frame.CapturedMs + 250;
@@ -530,13 +584,16 @@ public sealed class EggActivity : IActivity
             // Herbs share the pickup icon. Keep the original reward baseline across the whole list.
             var prompt = _reader.Prompt(frame);
             bool pickup = prompt.TryPickup(_pickupFallbacks, _scrolls);
-            // Give a disappearing icon the complete reward window. Further blind attempts
-            // require a new position/facing check in the ground search.
-            if (prompt.Rows == 0 || !pickup && _scrolls >= MaxScrolls) return StepResult.Continue;
+            // Keep checking the original receipt. A missed blind interaction may overlap
+            // one short ground adjustment, never a camera turn, menu key or second blind F.
+            bool adjust = prompt.Rows == 0 && _pendingBlindStep && frame.CapturedMs - _interactedAt <= 2500;
+            _pendingBlindStep = false;
+            if (!adjust && (prompt.Rows == 0 || !pickup && _scrolls >= MaxScrolls)) return StepResult.Continue;
             if (await _game.ReadWorldAsync(frame, token).ConfigureAwait(false) is not
                 { InCombat: false, Mounted: false } scene || !Usable(frame, run)) return StepResult.Continue;
             token.ThrowIfCancellationRequested();
-            if (pickup) Interact(scene, run, prompt);
+            if (adjust) AdjustWhileWaiting(frame, scene, run, token);
+            else if (pickup) Interact(scene, run, prompt);
             else Scroll(frame, scene, run, prompt);
             return StepResult.Continue;
         }

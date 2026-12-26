@@ -13,6 +13,7 @@ internal sealed class FlightProgress
     private long _lastSample;
     private long _limit;
     private bool _replanned;
+    private bool _approachExtended;
     private long? _lastFrame;
     internal long ActiveMs { get; private set; }
 
@@ -29,10 +30,17 @@ internal sealed class FlightProgress
         _lastFrame = capturedMs;
     }
 
-    internal FlightAction Observe(WorldPoint here, double remaining, double speed)
+    internal FlightAction Observe(WorldPoint here, double remaining, double speed, bool cloudFlight = false)
     {
         // Allow a fixed manoeuvre window plus travel time with a margin for speed variation.
         if (_limit == 0) _limit = Math.Max(24000, 12000 + (long)(2500 * remaining / Math.Clamp(speed, .5, 10)));
+        // One short final approach only if recent measurements still show progress.
+        if (ActiveMs >= _limit && cloudFlight && !_approachExtended && remaining <= 20 &&
+            ActiveMs - _lastGain <= 4000 && remaining <= _best + 1)
+        {
+            _approachExtended = true;
+            _limit += 12000;
+        }
         if (ActiveMs >= _limit) return FlightAction.Timeout;
         if (remaining <= _best - 2)
         {

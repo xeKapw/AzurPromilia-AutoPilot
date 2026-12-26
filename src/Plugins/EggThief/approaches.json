@@ -83,7 +83,7 @@
   "promilia:101:egg:150231": {"via": [], "roof": null, "legs": {"tp:1010005": 290.45, "promilia:101:egg:150240": 290.09, "promilia:101:egg:150247": 290.09, "promilia:101:boss:200397": 290.45}},
   "promilia:101:egg:150232": {"via": [], "roof": null, "legs": {"tp:1010012": 341.66, "promilia:101:boss:200397": 298.91}},
   "promilia:101:egg:150233": {"via": [], "roof": null, "legs": {"tp:1010008": 319.55, "tp:1010004": 292.71, "promilia:101:egg:150234": 298.91}},
-  "promilia:101:egg:150234": {"via": [[1674.742, 5251.847, 264.45], [1652.71, 5279.7, 264.45]], "roof": 267.63, "legs": {"tp:1010008": 312.84, "tp:1010004": 298.53, "promilia:101:egg:150233": 298.91, "promilia:101:egg:150235": 312.63, "promilia:101:egg:150237": 319.9, "promilia:101:egg:150238": 312.84}},
+  "promilia:101:egg:150234": {"via": [[1634.133, 5251.214, 263.0]], "roof": 267.63, "levelFinish": true, "legs": {"tp:1010008": 312.84, "tp:1010004": 298.53, "promilia:101:egg:150233": 298.91, "promilia:101:egg:150235": 312.63, "promilia:101:egg:150237": 319.9, "promilia:101:egg:150238": 312.84}},
   "promilia:101:egg:150235": {"via": [], "roof": null, "legs": {"tp:1010004": 312.41, "tp:1010007": 312.41, "promilia:101:egg:150234": 312.63}},
   "promilia:101:egg:150236": {"via": [], "roof": null, "legs": {"tp:1010007": 272.07, "tp:1010004": 283.72, "promilia:101:egg:150204": 292.76, "promilia:101:egg:150211": 275.84, "promilia:101:egg:150212": 292.2, "promilia:101:egg:150216": 266.24}},
   "promilia:101:egg:150237": {"via": [], "roof": null, "legs": {"tp:1010008": 323.35, "tp:1010004": 317.65, "promilia:101:egg:150234": 319.9, "promilia:101:egg:150238": 323.35}},

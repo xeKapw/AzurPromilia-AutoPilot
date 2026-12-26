@@ -79,10 +79,7 @@ internal sealed partial class Workbench
         if (!_child) GameDevice.CheckShortcuts(_overlayOptions.Shortcuts, next.Device.StopKey);
         var library = OpenLibrary(next.GameLocale);
         if (enabled && (!library.OcrModelAvailable() || ReadJapaneseNames().Count == 0)) throw new DataError("jp.resources");
-        T? Read<T>(string name) where T : class => File.Exists(PathFor(name)) ? JsonFile.Read<T>(PathFor(name)) : null;
-        var turn = new TurnCalibration(next.TurnProfile(), Read<TurnEstimate>("turn-calibration.json"));
-        var speed = Read<FlightEstimate>("flight-speed.json");
-        var flight = new FlightSpeed(speed);
+        var calibration = LoadCalibration(next);
         string flag = Path.Combine(_root, "japanese-client.flag");
         var index = ReadHomeIndex(PathFor("home-index.json"));
         lock (_progress)
@@ -107,10 +104,7 @@ internal sealed partial class Workbench
             _chestDisplay = null;
             _lastChestTarget = "";
             _library = library;
-            _turn = turn;
-            _savedTurn = turn.Estimate;
-            _flightSpeed = flight;
-            _savedFlight = speed;
+            _calibration = calibration;
         }
         lock (_control)
         {
@@ -123,9 +117,7 @@ internal sealed partial class Workbench
             _chosenExe = null;
             _chosenLauncher = null;
             _exploration = null;
-            BindIdle();
         }
-        _processTuning.Configure(next.Device, next.ExcludeFirstCore, next.GamePriority);
         _log.Add("settings.saved", next.GameLocale);
     }
 }

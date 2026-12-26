@@ -59,6 +59,7 @@
     <EmbeddedResource Include="../src/Games/AzurPromilia/mapCatalog.json" LogicalName="mapCatalog.json" />
     <Compile Include="../src/Games/AzurPromilia/Vision/OverlayStillness.cs" Link="OverlayStillness.cs"/>
     <Compile Include="../src/Games/AzurPromilia/OverlayEdge.cs" Link="OverlayEdge.cs"/>
+    <Compile Include="../src/Desktop/CalibrationCache.cs" Link="CalibrationCache.cs"/>
     <Compile Include="../src/Games/AzurPromilia/TurnCalibration.cs" Link="TurnCalibration.cs"/>
     <Compile Include="../src/Games/AzurPromilia/Vision/CameraBearing.cs" Link="CameraBearing.cs"/>
     <Compile Include="../src/Games/AzurPromilia/Vision/CameraQuality.cs" Link="CameraQuality.cs"/>

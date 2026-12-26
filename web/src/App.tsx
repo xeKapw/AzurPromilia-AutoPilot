@@ -1,7 +1,7 @@
 import { utilityKinds } from './workflowPlan'
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
-  Archive, BookMarked, Boxes, ChevronRight, CircleAlert, CirclePause, Compass, Download, Ellipsis, House, ListOrdered, Activity, MapPin,
+  Archive, BookMarked, Boxes, ChevronRight, CircleAlert, CirclePause, Cloud as CloudIcon, Compass, Download, Ellipsis, House, ListOrdered, Activity, MapPin,
   Egg, LayoutGrid, Monitor, Package, PanelLeftClose, PanelLeftOpen, Play, Puzzle, Settings, Square, Swords, Waypoints,
 } from 'lucide-react'
 import { desktop, receive, request, syncDialogTheme, useActive, useRunningPlugin, useRunningMap, useSnapshot } from './bridge'
@@ -12,7 +12,9 @@ import Dashboard from './Dashboard'
 import { appearanceKey, currentIcon, iconUrl, readAppearance, readColorMode, resolveTheme, skinFor } from './appearance'
 import { QuickAppearance, type AppearanceProps } from './AppearancePanel'
 import { OcrDialog } from './Readiness'
+import { gameDisplay } from './gameDisplay'
 import { SessionSwitch, SessionWindow } from './Session'
+import { CloudSwitch, CloudWindow } from './Cloud'
 
 const MapWorkspace = lazy(() => import('./map/MapWorkspace'))
 const EggWorkspace = lazy(() => import('./map/EggWorkspace'))
@@ -77,6 +79,7 @@ function Rail({ folded, toggle, logo }: { folded: boolean; toggle: () => void; l
       <div className="rail-group"><span className="group-label">{t('nav.overview')}</span>
         {item('home', 'home', House)}
         {home?.sessionChild && item('session', 'session', Monitor)}
+        {!home?.sessionChild && home?.settings.cloud?.enabled === true && item('cloud', 'cloud', CloudIcon)}
       </div>
       <div className="rail-group"><span className="group-label">{t('nav.jobs')}</span>
         {!hidden.includes('patrol') && item('map', 'patrol', Compass)}
@@ -137,7 +140,7 @@ function MapPicker() {
 }
 
 function Header({ appearance }: { appearance: AppearanceProps }) {
-  const { page, go, configure, home, starting, historyTab } = useWorkspace()
+  const { page, go, configure, home, starting, historyTab, cloud } = useWorkspace()
   const data = useSnapshot()
   const shot = data?.screenshot
   const feedbackMark = data?.feedbackMark
@@ -172,6 +175,11 @@ function Header({ appearance }: { appearance: AppearanceProps }) {
   if (status === 'device.live' && data?.pageCurrent) {
     status = data.overlay ? 'vision.overlay' : !data.page || data.page === 'ap.unknown' ? 'vision.unread' : 'vision.recognized'
   }
+  const cloudMode = cloud.savedEnabled
+  const display = gameDisplay(!!home?.sessionChild, data ? data.device.capture === 'cloud' : cloudMode, data?.displaySize)
+  const warning = display.warning && t(display.warning)
+  if (cloudMode && !cloud.ready) status = cloud.labelKey
+  else if (cloudMode && starting) status = 'cloud.wait.scene'
   const indicator = ['vision.recognized', 'session.connected'].includes(status) ? 'good'
     : ['device.noFrame', 'device.black', 'session.captureError'].includes(status) ? 'failed'
       : status === 'session.waitingGame' || data?.device.windowId ? 'paused' : ''
@@ -186,13 +194,23 @@ function Header({ appearance }: { appearance: AppearanceProps }) {
         <button aria-pressed={page === 'workshop'} onClick={() => go('workshop')}>{t('nav.workshop')}</button>
       </div>
     </> : <h1>{t('nav.' + (page === 'map' ? 'patrol' : page === 'history' ? historyTab === 'discoveries' ? 'discover' : 'runs' : page))}</h1>}
-    <div className="topbar-spacer" />
+    <div className="topbar-spacer game-display" role="status" aria-atomic="true">
+      {warning && <span className="display-warning" data-brief={t('display.alert')} title={warning}>{warning}</span>}
+      <span className="display-badge" data-warning={!!warning}
+        title={warning || t(display.resolution ? 'display.requirement' : 'display.pendingHint')}>
+        <span>{t(display.mode)}</span>
+        <span>{display.resolution || t('display.pending')}</span>
+      </span>
+    </div>
     {data?.hatchVisit && <small className="line" title={t('home.autoVisitHint')}>{t('home.visitAt', {
       time: new Date(data.hatchVisit).toLocaleString(undefined, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
     })}</small>}
-    {page === 'home' && <SessionSwitch />}
-    {page === 'home' ? <MapPicker /> : <button className="device-link" onClick={() => configure('device')} title={`${t(status)} · ${t('settings.device')}`}>
-      <Monitor size={16} /><i className={'dot ' + indicator} />
+    {page === 'home' && (home?.sessionChild || !home?.settings.cloud?.enabled) && <SessionSwitch />}
+    {page === 'home' && <CloudSwitch />}
+    {page === 'home' ? <MapPicker /> : <button className="device-link"
+      onClick={() => cloudMode && page !== 'cloud' ? go('cloud') : configure(cloudMode ? 'cloud' : 'device')}
+      title={t(status) + ' · ' + t(cloudMode ? 'settings.cloud' : 'settings.device')}>
+      {cloudMode ? <CloudIcon size={16} /> : <Monitor size={16} />}<i className={'dot ' + indicator} />
       <span>{t(status)}</span><ChevronRight size={14} />
     </button>}
     {page === 'home' && <QuickAppearance {...appearance} settings={() => configure('appearance')} />}
@@ -276,6 +294,7 @@ function Shell() {
             {home?.awaitingStartup && <ConfirmStartup />}
             {page === 'home' && <Dashboard />}
             {page === 'session' && home?.sessionChild && <SessionWindow />}
+            {page === 'cloud' && !home?.sessionChild && home?.settings.cloud?.enabled && <CloudWindow />}
             {page === 'egg' && <EggWorkspace />}
             {page === 'dailyChests' && <DailyChestsWorkspace />}
             {page === 'codex' && !hidden.includes('codex') && <KiboCodex />}

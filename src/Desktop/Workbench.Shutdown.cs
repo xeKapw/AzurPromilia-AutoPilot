@@ -17,6 +17,7 @@ internal sealed partial class Workbench
             if (_closed) return;
             _closed = true;
             Step("input.revoke", _device.BeginStopInput);
+            if (_cloud is not null) Step("hotkeys.revoke", _local.BeginStopInput);
             // A command already holding _control must not stall the dispatcher or the urgent pipe.
             _cancellations = Task.Run(StopAsync);
         }
@@ -28,6 +29,7 @@ internal sealed partial class Workbench
         {
             _intent++;
             _codexStop?.Cancel();
+            _ = _cloudStarting?.CancelAsync();
             Step("engine.stop", _engine.Stop);
             return Task.WhenAll(
                 Drain("screenshots.cancel", _shotStop.CancelAsync),
@@ -54,6 +56,7 @@ internal sealed partial class Workbench
     {
         // Physical stop callbacks may still enqueue exports. Join outside _control.
         Step("input.join", _device.StopInput);
+        if (_cloud is not null) Step("hotkeys.join", _local.StopInput);
         Step("update.cancel", _update.Cancel);
         await _cancellations.ConfigureAwait(false);
         await Drain("commands", WaitForCommands).ConfigureAwait(false);
@@ -73,6 +76,7 @@ internal sealed partial class Workbench
         await Drain("anomalyMarks", () => _anomalyMarkWriter).ConfigureAwait(false);
         await Drain("blockedFrame", _diagnostics.FinishBlockedFrame).ConfigureAwait(false);
         Step("tiles", _tiles.Dispose);
+        await Drain("cloud", CloudShutdownAsync).ConfigureAwait(false);
         Step("device", _device.Dispose);
         await Drain("capture", _device.WaitForCaptureAsync).ConfigureAwait(false);
         Step("processTuning", _processTuning.Dispose);

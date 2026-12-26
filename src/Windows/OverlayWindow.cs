@@ -3,10 +3,19 @@ using Apap.Core;
 
 namespace Apap.Windows;
 
+public sealed record GameDisplaySize(int Width, int Height);
+
 public static class OverlayWindow
 {
     public static PixelRect? Bounds(long id) => id != 0 && WindowTarget.TryMeasure((nint)id, out var c) &&
         c.Foreground && c.Width > 0 && c.Height > 0 ? new(c.X, c.Y, c.Width, c.Height) : null;
+
+    public static GameDisplaySize? IdleClientSize(DeviceOptions target)
+    {
+        using var dpi = new WindowTarget.PhysicalPixels();
+        return WindowTarget.TryMeasure(WindowTarget.Find(target), out var client) && client.Width > 0 && client.Height > 0
+            ? new(client.Width, client.Height) : null;
+    }
 
     // Read the physical client without enabling capture or focusing the game.
     public static bool? MeetsDisplayRequirement(DeviceOptions target, long boundWindow)

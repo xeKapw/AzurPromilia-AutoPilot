@@ -1,7 +1,7 @@
 import { isFarm } from './map/discoveryFilters'
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { desktop, receive, request } from './bridge'
-import type { Atlas, Discovery, HistoryGroup, HistoryRow, Home, Job, ReviewState, Settings, Summary, TrackPage, SavedPlan, UpdateStatus, WorkflowResult } from './model'
+import type { Atlas, CloudStatus, Discovery, HistoryGroup, HistoryRow, Home, Job, ReviewState, Settings, Summary, TrackPage, SavedPlan, UpdateStatus, WorkflowResult } from './model'
 import { message, t } from './text'
 import { notify, report } from './ui'
 import { usePatrol, useToday } from './map/usePatrol'
@@ -10,10 +10,11 @@ import { initialPlans, savePlans } from './workflowMemory'
 import { appendJobs, type Library } from './workflowPlan'
 import { routesFor } from './routes'
 import { useFarmShiny } from './useFarmShiny'
+import { cloudView, type CloudPending } from './cloudView'
 import { useReadiness } from './useReadiness'
 
-export type Page = 'egg' | 'farm_shiny' | 'farm' | 'dailyChests' | 'codex' | 'tools' | 'plugins' | 'home' | 'session' | 'map' | 'editor' | 'workflow' | 'history' | 'workshop' | 'resources' | 'settings' | 'diagnostics'
-export type Preferences = 'appearance' | 'device' | 'keys' | 'map' | 'general' | 'storage'
+export type Page = 'egg' | 'farm_shiny' | 'farm' | 'dailyChests' | 'codex' | 'tools' | 'plugins' | 'home' | 'session' | 'cloud' | 'map' | 'editor' | 'workflow' | 'history' | 'workshop' | 'resources' | 'settings' | 'diagnostics'
+export type Preferences = 'appearance' | 'device' | 'cloud' | 'keys' | 'map' | 'general' | 'storage'
 export type HistoryTab = 'history' | 'discoveries'
 export type Highlight = { row: Pick<HistoryRow, "mapId" | "routeId"> & { emptyMap?: boolean }; track: TrackPage[]; plans: SavedPlan[]; loaded: boolean }
 type DiscoveryTarget = { group?: 'patrol' | 'farm'; mapId?: string; mark?: Discovery }
@@ -37,8 +38,13 @@ export function useWorkspaceState() {
   const [attempt, retry] = useState(0)
   const [tab, setTab] = useState<Preferences>('device')
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>()
+  const [cloudStatus, setCloudStatus] = useState<CloudStatus>()
+  const [cloudPending, setCloudPending] = useState<CloudPending>('')
+  const [cloudError, setCloudError] = useState(false)
+  const cloudPendingRef = useRef<CloudPending>('')
+  const cloudSequence = useRef(0)
   const ready = !!home
-  const resources = useReadiness(ready, page === 'home', !!home?.sessionChild)
+  const resources = useReadiness(ready, page === 'home', !!home?.sessionChild, !!home?.settings.cloud?.enabled && !home.sessionChild)
   useEffect(() => {
     if (!ready) return
     let live = true
@@ -108,6 +114,66 @@ export function useWorkspaceState() {
     }, err => { if (live) setFailure(message(err)) })
     return () => { live = false }
   }, [attempt])
+
+  const cloudWatching = ready && !home.sessionChild && home.settings.cloud?.enabled === true
+  function observeCloudStatus(next: CloudStatus) {
+    setCloudStatus(next)
+    setCloudError(false)
+  }
+  useEffect(() => {
+    if (!cloudWatching) return
+    let live = true, busy = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    async function probe() {
+      if (!live || document.hidden || busy) return
+      clearTimeout(timer)
+      if (cloudPendingRef.current) {
+        timer = setTimeout(probe, 1000)
+        return
+      }
+      busy = true
+      const sequence = ++cloudSequence.current
+      try {
+        const next = await request('cloudStatus')
+        if (live && sequence === cloudSequence.current) observeCloudStatus(next)
+      } catch {
+        if (live && sequence === cloudSequence.current) setCloudError(true)
+      } finally {
+        busy = false
+        if (live) timer = setTimeout(probe, starting || (page === 'cloud' && !cloudStatus?.ready) ? 1500 : 5000)
+      }
+    }
+    void probe()
+    const visible = () => { if (!document.hidden) void probe() }
+    document.addEventListener('visibilitychange', visible)
+    return () => {
+      live = false
+      if (timer) clearTimeout(timer)
+      document.removeEventListener('visibilitychange', visible)
+    }
+  }, [cloudWatching, home?.settings.cloud?.profileDirectory, page, cloudStatus?.ready, starting])
+
+  async function cloudAction(kind: 'connect' | 'disconnect', call: () => Promise<CloudStatus>) {
+    if (cloudPendingRef.current) return
+    cloudPendingRef.current = kind
+    setCloudPending(kind)
+    const sequence = ++cloudSequence.current
+    try {
+      const next = await call()
+      if (sequence === cloudSequence.current) observeCloudStatus(next)
+    } catch (error) {
+      if (sequence === cloudSequence.current) setCloudError(true)
+      throw error
+    } finally {
+      if (cloudPendingRef.current === kind) {
+        cloudPendingRef.current = ''
+        setCloudPending('')
+      }
+    }
+  }
+  const cloudConnect = () => cloudAction('connect', () => request('cloudConnect'))
+  const cloudDisconnect = () => cloudAction('disconnect', () => request('cloudDisconnect'))
+  const cloud = cloudView(home?.sessionChild ? null : home?.settings.cloud, cloudWatching ? cloudStatus : undefined, cloudPending)
 
   const scrollToAtlas = useRef(false)
   const configure = (view: Preferences | 'atlas') => {
@@ -185,6 +251,12 @@ export function useWorkspaceState() {
     setSavingSettings(true)
     try {
       const updated = await request('settings', { settings })
+      if (updated.cloud?.enabled !== home?.settings.cloud?.enabled ||
+          updated.cloud?.profileDirectory !== home?.settings.cloud?.profileDirectory) {
+        cloudSequence.current++
+        setCloudStatus(undefined)
+        setCloudError(false)
+      }
       resources.recheck()
       setHome(prev => prev && { ...prev, settings: updated })
       if (commitDraft) setSettingsEdits(current => current === settingsEdits ? undefined : current)
@@ -279,6 +351,7 @@ export function useWorkspaceState() {
   }
   return {
     updateStatus, setUpdateStatus, resources, japanese, switchJapanese, sessionLogin,
+    cloud, cloudError, cloudPending, cloudConnect, cloudDisconnect,
     page, go, shareId, setShareId, tab, setTab, configure, scrollToAtlas, historyTab, setHistory, home, patrol, farmShiny, today, failure, retry: () => retry(n => n + 1),
     settingsEdits, setSettingsEdits, savingSettings, saveSettings,
     discoveryTarget, showDiscoveries, allDates, setAllDates, eggTarget, setEggTarget,

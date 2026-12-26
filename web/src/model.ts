@@ -120,6 +120,19 @@ export type DeviceOptions = {
   input: Record<'keyboard' | 'click' | 'drag' | 'scroll' | 'turn', Channel>
   stopKey: string
 }
+export type CloudSettings = { enabled: boolean; browserPath: string; profileDirectory: string }
+export type CloudStatus = {
+  enabled: boolean
+  connected: boolean
+  ready: boolean
+  captureId: number
+  fps: number
+  phase: string
+  phaseKey: string
+  waitKey?: string
+  profile: string
+  browser: string
+}
 export type OcrEngine = 'windows' | 'hybrid' | 'onnx'
 export type Settings = {
   device: DeviceOptions
@@ -150,6 +163,7 @@ export type Settings = {
   switchParty: boolean
   switchSeconds: number
   partyKeys: string
+  cloud?: CloudSettings | null
 }
 export type FarmOverrides = Partial<Omit<NonNullable<Route['farmOptions']>, 'rounds'>> & {
   findAction?: 'off' | 'skip' | 'pause'
@@ -241,6 +255,7 @@ export type OverlayOptions = {
 }
 export type LogLine = { time: string; key: string; detail: string; level?: 'error' | 'warning'; hint?: string }
 export type Snapshot = {
+  displaySize?: import('./gameDisplay').GameDisplaySize | null
   activeLine?: string
   discoveryRevision?: number
   takenNests?: Record<string, string[]>
@@ -298,6 +313,7 @@ export type Snapshot = {
     fps: number
     inputErrors: number
     heldCount: number
+    captureId?: number
   }
   spatial?: SpatialFix | null
   heightObservation?: {
@@ -495,6 +511,7 @@ export interface Commands {
   sessionSwitch: [void, SessionCheck | true]
   sessionLaunch: [void, boolean]
   sessionView: [{ x: number; y: number; width: number; height: number; interactive: boolean }, boolean]
+  cloudView: [{ x: number; y: number; width: number; height: number; interactive: boolean; muted: boolean; preview: boolean }, boolean]
   checkUpdate: [{ startup?: boolean }, UpdateStatus]
   setAutoCheck: [{ enabled: boolean }, UpdateStatus]
   setUpdateProxy: [UpdateProxy, UpdateStatus]
@@ -527,6 +544,9 @@ export interface Commands {
   installOcr: [{ locale: string }, { restart: boolean; available: boolean }]
   downloadRuntime: [void, boolean]
   windows: [void, WindowItem[]]
+  cloudStatus: [void, CloudStatus]
+  cloudConnect: [void, CloudStatus]
+  cloudDisconnect: [void, CloudStatus]
   settings: [{ settings: Settings }, Settings]
   chooseExe: [void, string | null]
   chooseLauncher: [void, string | null]
