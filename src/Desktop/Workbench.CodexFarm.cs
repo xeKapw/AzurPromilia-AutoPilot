@@ -155,6 +155,7 @@ internal sealed partial class Workbench
             // Outer loop: fill empty/reached Kibo slots -> enter stage -> loop skill cycles -> replace ONLY slots that hit 50/50
             var slotKibos = new (string Id, string Name)?[3];
             var slotsToFill = new List<int> { 0, 1, 2 };
+            bool housesExhausted = false;
             int totalRounds = 0;
 
             while (!cancel.IsCancellationRequested)
@@ -184,8 +185,9 @@ internal sealed partial class Workbench
                         return;
                     }
 
-                    bool isInitialFill = slotKibos.All(k => !k.HasValue);
                     int filled = await FillKiboSlotsAsync(runId, dev, slotKibos, slotsToFill, nextHouseTpl, ocr, locale, cancel).ConfigureAwait(false);
+                    if (filled < slotsToFill.Count)
+                        housesExhausted = true;
                     int activeUnreached = slotKibos.Count(k => k.HasValue && GetCodexSkillCount(k.Value.Id) < CodexSkillGoalMax);
 
                     if (activeUnreached == 0)
@@ -194,18 +196,11 @@ internal sealed partial class Workbench
                         return;
                     }
 
-                    // On the initial empty team, require filling all min(3, unreached) slots before starting
-                    int requiredInitial = Math.Min(3, unreachedMap.Count);
-                    if (isInitialFill && filled < requiredInitial)
-                    {
-                        var names = slotKibos.Where(k => k.HasValue).Select(k => $"{k!.Value.Id} {k.Value.Name}");
-                        CodexLog(string.Format(Program.Text("codex.message75"), filled, requiredInitial, string.Join("、", names)));
-                        return;
-                    }
-
                     slotsToFill.Clear();
                     var teamDesc = string.Join("、", slotKibos.Select((k, i) => k.HasValue ? string.Format(Program.Text("codex.message76"), i + 1, k.Value.Id, k.Value.Name) : string.Format(Program.Text("codex.message77"), i + 1)));
-                    CodexLog(string.Format(Program.Text("codex.message78"), teamDesc));
+                    CodexLog(activeUnreached < 3
+                        ? string.Format(Program.Text("codex.message75"), activeUnreached, teamDesc)
+                        : string.Format(Program.Text("codex.message78"), teamDesc));
                 }
 
                 // Step 13: Click 开始挑战 -> wait for loading/animation -> dismiss 星沙颂痕 popup
@@ -245,7 +240,7 @@ internal sealed partial class Workbench
                             slotKibos.Where((k, i) => k.HasValue && !newlyReachedSlots.Contains(i))
                                      .Select(k => NormalizeCodexId(k!.Value.Id)),
                             StringComparer.OrdinalIgnoreCase);
-                        bool hasReplacementCandidates = stillLeft.Values.Any(v => !keptIds.Contains(NormalizeCodexId(v.Id)));
+                        bool hasReplacementCandidates = !housesExhausted && stillLeft.Values.Any(v => !keptIds.Contains(NormalizeCodexId(v.Id)));
                         bool anyKeptStillUnreached = slotKibos.Where((k, i) => k.HasValue && !newlyReachedSlots.Contains(i))
                             .Any(k => GetCodexSkillCount(k!.Value.Id) < CodexSkillGoalMax);
 

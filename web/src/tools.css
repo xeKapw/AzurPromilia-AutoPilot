@@ -82,6 +82,7 @@
 .hud-lines label + label::before { border-top: 3px solid #08baca; }
 .tool-card p { margin-top: 3px; font-size: 12px; line-height: 1.5; }
 .tool-card .plugin-options { align-content: start; gap: 12px; background: var(--muted); padding: 13px; }
+.tool-card .plugin-options > label > select { margin-left: auto; min-width: 0; max-width: 72%; }
 .tool-card .plugin-options input[type=number] { width: 72px; min-height: 32px; padding: 5px 8px; margin-left: auto; }
 .tool-card .wf-recipes { padding-bottom: 12px; border-bottom: 1px solid var(--edge); }
 .tool-card .wf-recipes label { font-size: 12px; gap: 5px; }

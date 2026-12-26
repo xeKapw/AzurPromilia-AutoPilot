@@ -28,6 +28,8 @@ internal sealed partial class ScreenAnalysis(Frame frame, ScreenRules rules, Rea
         bool probeRevive, bool pendingCard = false)
     {
         if (content.Width < 2 || content.Height < 2) return Scene("ap.unknown");
+        bool worldLevel = target == "ap.worldLevel";
+        if (worldLevel) target = "ap.map";
         scanSmelt = target is "ap.smelt" or "ap.buildings";
         isHomeTarget = scanSmelt || target is "ap.home" or "ap.buildings" or "ap.mill" or "ap.hatch";
         bool bossDetail = detail == TeleportRead.Boss;
@@ -63,7 +65,7 @@ internal sealed partial class ScreenAnalysis(Frame frame, ScreenRules rules, Rea
         {
             // At startup a snowy map can lose both labels in the full-frame OCR pass.
             // Require the same positive map evidence as a subsequent frame.
-            bool mapProbe = previous is "ap.map" or "ap.region" || previous is null && target is null;
+            bool mapProbe = worldLevel || previous is "ap.map" or "ap.region" || previous is null && target is null;
             if (mini is null && !hits.ContainsKey("menuBadge") && !popup && !isHomeTarget &&
                 mapProbe && !HasPanel(allowCard: true))
             {
@@ -245,6 +247,21 @@ internal sealed partial class ScreenAnalysis(Frame frame, ScreenRules rules, Rea
             return Scene(page, layers);
         }
 
+        if (worldLevel && mini == null && overlay is null && !hits.ContainsKey("danger"))
+        {
+            if (OverlayRegion.Overview(hits.Keys))
+            {
+                foreach (var region in MapCatalog.Game.Maps)
+                    if (region.LevelShape != null && Shape(region.LevelShape + "Card") is { } card) hits[region.Card] = card;
+            }
+            else if (page is "ap.map" or "ap.region" && Shape("levelEntry") is { } entryButton)
+            {
+                hits["levelEntry"] = entryButton;
+                foreach (var region in MapCatalog.Game.Maps)
+                    if (region.LevelShape != null && Shape(region.LevelShape) is { } title) hits["mapName." + region.Id] = title;
+            }
+            else if (ReadWorldLevel()) return Scene("ap.worldLevel");
+        }
         if (overlay is not null)
         {
             hits.Remove("combat");
@@ -259,6 +276,24 @@ internal sealed partial class ScreenAnalysis(Frame frame, ScreenRules rules, Rea
         if (overlay != "ap.reconnect") hits.Remove("reconnect");
         if (overlay is not ("ap.settlement" or "ap.blocker")) hits.Remove("dismiss");
         return Scene(page, layers);
+    }
+
+    private bool ReadWorldLevel()
+    {
+        bool found = false;
+        for (int level = 1; level <= MapCatalog.Game.Levels.Length; level++)
+        {
+            string key = "level" + level;
+            if (Shape(key) is not { } title) continue;
+            hits[key] = title;
+            found = true;
+        }
+        if (!found) return false;
+        if (Shape("levelCurrent") is { } current) hits["levelCurrent"] = current;
+        if (Shape("levelEnable") is { } enable) hits["levelEnable"] = enable;
+        hits["levelLower"] = Area("levelLower");
+        hits["levelHigher"] = Area("levelHigher");
+        return true;
     }
 
     private Scene Scene(string page, params string[] layers) =>

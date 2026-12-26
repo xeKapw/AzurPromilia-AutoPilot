@@ -1,0 +1,7 @@
+{
+  "levels": ["I", "II", "III", "IV", "V"],
+  "maps": [
+    { "id": "sprout-valley", "card": "sproutCard", "levelShape": "levelSprout" },
+    { "id": "felis", "card": "felisCard", "levelShape": "levelFelis" }
+  ]
+}

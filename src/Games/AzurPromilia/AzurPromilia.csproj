@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="flightCalibration.json" LogicalName="flightCalibration.json" />
+    <EmbeddedResource Include="mapCatalog.json" LogicalName="mapCatalog.json" />
     <InternalsVisibleTo Include="VisionInspector" />
     <ProjectReference Include="../../Core/Core.csproj" />
     <PackageReference Include="OpenCvSharp4" Version="4.14.0.20261127" />

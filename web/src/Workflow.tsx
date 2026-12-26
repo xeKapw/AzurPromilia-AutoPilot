@@ -163,14 +163,14 @@ export default function Workflow() {
     run(async () => viewDetails({ id, page, items: await request('flowLogs', { id, page }) }))
   }
   const records = past ? history() : []
-  const idleRoutes = current?.kind === 'farm_shiny'
+  const idleRoutes = current?.kind === 'worldLevel' ? [] : current?.kind === 'farm_shiny'
     ? current.lines?.flatMap(id => farmShiny.routes.filter(r => r.id === id)) ?? farmShiny.checked.filter(r => !current.map || r.mapId === current.map)
     : current?.kind === 'patrol' && current.route ? patrol.routes.filter(r => r.id === current.route) : patrol.checked.filter(r => !current?.map || r.mapId === current.map)
-  const maps = [...new Set(idleRoutes.map(r => mapName(r.mapId)))].join('、') || mapName(home?.atlas.id)
+  const maps = current?.kind === 'worldLevel' ? mapName(current.map) : [...new Set(idleRoutes.map(r => mapName(r.mapId)))].join('、') || mapName(home?.atlas.id)
   const state = flow && data ? data.state === 'done' ? data.status : 'task.' + data.state : 'wf.pending'
   function entry(e: ModuleLog) {
     const name = e.plugin === 'rewards' ? 'task.' + e.category : home?.plugins.find(p => p.id === e.plugin)?.nameKey ?? 'task.' + e.plugin
-    return [time(e.startedAt, true), t(name), e.routeId,
+    return [time(e.startedAt, true), t(name), e.plugin === 'worldLevel' ? mapName(e.category) : e.routeId,
       e.attemptId && t('history.attemptId', { id: e.attemptId }), packLabel(e.sourcePack),
       e.completedActions && e.outputs.actions == null && t('history.confirmedActions', { n: e.completedActions }),
       t('wf.iteration', { round: e.round, repeat: e.repeat, job: e.jobRound, retry: e.retry }), t(e.status), e.summary !== e.status && t(e.summary), ...e.warnings.map(w => t(w)), e.durationMs + ' ms',

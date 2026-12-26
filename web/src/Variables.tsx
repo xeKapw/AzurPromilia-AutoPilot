@@ -23,7 +23,7 @@ export function Variables({ r, patch }: { r: Row; patch: (changes: Partial<Row>)
   const outputs = (item: Row) => home?.plugins.find(p => p.id === (['mail','daily'].includes(item.kind) ? 'rewards' : item.kind))?.outputs ?? []
   const fields = flat.slice(0, Math.max(0, flat.findIndex(item => item.id === r.id))).flatMap((s,i) => !s.enabled ? [] :
     outputs(s).map(f => ({ ...f, source: s.id, label: (i+1) + ' · ' + t('task.'+s.kind) + ' · ' + t('var.'+f.key) })))
-  const options = r.kind === 'wait' ? ['seconds'] : [...(r.millUntilEmpty ? [] : ['rounds']), ...(
+  const options = r.kind === 'wait' ? ['seconds'] : [...(r.millUntilEmpty || r.kind === 'worldLevel' ? [] : ['rounds']), ...(
     r.kind === 'home' ? ['quantity','high','rescan'] : resumable ? ['resume'] : [])]
   const bindings = r.bindings ?? (r.binding && r.target ? { [r.target]: r.binding } : {})
   const rules = r.rules ?? (r.when ? [r.when] : [])

@@ -11,7 +11,7 @@ public sealed class GameLibrary
     public const string GameId = "azur-promilia";
     // Only resource lookup shares Simplified Chinese. Windows OCR uses the client locale.
     public static string ResourceLocale(string locale) => locale is "zh-TW" or "ja-JP" ? "zh-CN" : locale;
-    public static bool Supported(string? id) => id is "sprout-valley" or "felis";
+    public static bool Supported(string? id) => MapCatalog.Game.Find(id) != null;
     private string _localMap = "sprout-valley";
     private string SelectedFile => Path.Combine(_home, "maps", "selected.json");
     private string _atlasDirectory => Path.Combine(_home, "maps", _localMap);
@@ -169,8 +169,9 @@ public sealed class GameLibrary
         return loaded;
     }
 
-    public AtlasInfo[] Atlases() => new[] { "sprout-valley", "felis" }.Select(id =>
+    public AtlasInfo[] Atlases() => MapCatalog.Game.Maps.Select(map =>
     {
+        string id = map.Id;
         try { return AssetsFor(id).Atlas; }
         catch (Exception e) when (e is JsonException or DataError or IOException)
         {

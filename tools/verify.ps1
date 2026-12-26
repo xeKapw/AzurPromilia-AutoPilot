@@ -46,7 +46,18 @@ $codexAssets = @("$codex/kibo_codex.json") + @($catalog | ForEach-Object {
     "$codex/templates/next_page_btn.png",
     "$codex/templates/star_codex_btn.png"
 )
-$required = $codexAssets + $flightRoutes + $terrain + @($profiles.Keys) + @(
+$maps = Get-Content "$PSScriptRoot/../src/Games/AzurPromilia/mapCatalog.json" -Raw -Encoding utf8 | ConvertFrom-Json
+$shapes = (Get-Content "$PSScriptRoot/../content/games/azur-promilia/visual/zh-CN/screens.json" -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable).shapes
+$levelKeys = @('levelEntry', 'levelCurrent', 'levelEnable') + @(1..$maps.levels.Count | ForEach-Object { "level$_" })
+foreach ($region in $maps.maps) {
+    if ($region.levelShape) { $levelKeys += @($region.levelShape, ($region.levelShape + 'Card')) }
+}
+$levelAssets = @($levelKeys | ForEach-Object {
+    $file = $shapes[$_].file
+    if ($file -cnotmatch '^level-[a-z0-9-]+\.png$') { throw "Invalid world level template: $_" }
+    "content/games/azur-promilia/icons/zh-CN/$file"
+})
+$required = $levelAssets + $codexAssets + $flightRoutes + $terrain + @($profiles.Keys) + @(
     'APAP-NEXT.exe', 'APAP-NEXT.runtimeconfig.json', 'coreclr.dll', 'WebView2Loader.dll',
     'Apap.Core.dll', 'Apap.Windows.dll', 'Apap.Plugins.Patrol.dll', 'Apap.Plugins.Farm.dll', 'Apap.Plugins.Rewards.dll', 'Apap.Plugins.Home.dll',
     'Apap.Plugins.ShinyFarm.dll', 'Apap.Plugins.DailyChests.dll', 'Apap.Plugins.JapaneseClient.dll',
@@ -77,6 +88,7 @@ $required = $codexAssets + $flightRoutes + $terrain + @($profiles.Keys) + @(
     'content/games/azur-promilia/icons/zh-CN/main_guide_book_1920x1080_0_0.png',
     'content/games/azur-promilia/icons/zh-CN/home_kibo_manage_1920x1080_1776_943.png',
     'content/games/azur-promilia/icons/zh-CN/home_bench.png',
+    'Apap.Plugins.WorldLevel.dll',
     'content/games/azur-promilia/icons/zh-CN/home_studio.png',
     'content/games/azur-promilia/icons/zh-CN/home_pot.png',
     'content/games/azur-promilia/icons/zh-CN/home_kitchen.png',

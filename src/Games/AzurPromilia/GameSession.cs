@@ -388,7 +388,7 @@ public sealed partial class GameSession : IDisposable
         bool bossDetail = false, string? homeTarget = null, bool pendingCard = false,
         bool pendingHatchResult = false, bool insideMill = false, bool insideHatch = false, bool returningFromHarvest = false,
         bool identifyingBuilding = false, Positioning? position = null, bool fighting = false, bool millLocal = false,
-        bool checkParty = false, bool readingPin = false, bool waitingPin = false)
+        bool checkParty = false, bool readingPin = false, bool waitingPin = false, bool worldLevel = false)
     {
         CombatViewMissing = false;
         BlockedReason = null;
@@ -418,7 +418,7 @@ public sealed partial class GameSession : IDisposable
         }
         seekMap |= readingPin || position?.InMap == true;
         acceptTeleport |= readingPin || position?.AwaitingDetail == true;
-        string? target = homeTarget ?? (lookForInteraction ? "ap.interact" : Navigation.Goal ?? (seekMap ? "ap.map" : null));
+        string? target = worldLevel ? "ap.worldLevel" : homeTarget ?? (lookForInteraction ? "ap.interact" : Navigation.Goal ?? (seekMap ? "ap.map" : null));
         var scene = await _vision.ObserveAsync(frame, _previousPage, target, cancel,
             readingPin ? TeleportRead.Marker : position?.ReadDetail ?? (bossDetail ? TeleportRead.Boss : acceptTeleport ? TeleportRead.Options : TeleportRead.None),
             _wipeUntil > now || _reviveClicks > 0, millLocal, pendingCard).ConfigureAwait(false);
@@ -545,6 +545,14 @@ public sealed partial class GameSession : IDisposable
         {
             CombatViewMissing = true;
             Interrupt(run, "farmShiny.waitHud");
+            return null;
+        }
+        // Carousel animations can hide every label. Wait for the next frame without
+        // sending Escape or discarding the verified region and expected difficulty.
+        if (worldLevel && scene.Overlay == null && (scene.Transition || scene.Page == "ap.unknown") &&
+            !scene.Hits.ContainsKey("danger"))
+        {
+            _waitUntil = now + 180;
             return null;
         }
         if (scene.Transition && scene.Overlay == null && !hatchResult)

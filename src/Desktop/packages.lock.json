@@ -207,6 +207,13 @@
           "Apap.Games.AzurPromilia": "[0.1.0, )"
         }
       },
+      "Apap.Plugins.WorldLevel": {
+        "type": "Project",
+        "dependencies": {
+          "Apap.Core": "[0.1.0, )",
+          "Apap.Games.AzurPromilia": "[0.1.0, )"
+        }
+      },
       "Apap.Windows": {
         "type": "Project",
         "dependencies": {

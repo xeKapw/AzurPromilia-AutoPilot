@@ -4,14 +4,14 @@ import { useEffect, useState } from 'react'
 import { request } from './bridge'
 import type { DailyChestsPlan } from './model'
 import { FarmShinyRecords, useFoundEvents } from './FarmShinyRecords'
-import { GitBranch, Sparkles, Swords, ArrowDown, ArrowUp, ChevronDown, Hourglass, Compass, Copy, Egg, Factory, Gift, Mail, Package, Power, Repeat2, Sprout, Trash2 } from 'lucide-react'
+import { GitBranch, Sparkles, Swords, ArrowDown, ArrowUp, ChevronDown, Hourglass, Compass, Copy, Egg, Factory, Gift, Mail, MapPinned, Package, Power, Repeat2, Sprout, Trash2 } from 'lucide-react'
 import { Variables } from './Variables'
 import { DragHandle } from './DragHandle'
 import { mapName, t } from './text'
 import { useWorkspace } from './workspace'
-import { copy, insert, packLabel, patrolSelection, revisitModules, utilityKinds, type Row } from './workflowPlan'
+import { copy, insert, levelNames, packLabel, patrolSelection, revisitModules, utilityKinds, worldLevels, worldMaps, type Row } from './workflowPlan'
 
-export const icons = { condition: GitBranch, farm: Swords, farm_shiny: Sparkles, patrol: Compass, loop: Repeat2, wait: Hourglass, daily: Gift, mail: Mail, home: Factory, harvest: Sprout, smelt: Factory, mill: Factory, hatch: Egg, egg: Egg, dailyChests: Package, shutdown: Power }
+export const icons = { condition: GitBranch, farm: Swords, farm_shiny: Sparkles, patrol: Compass, loop: Repeat2, wait: Hourglass, daily: Gift, mail: Mail, home: Factory, harvest: Sprout, smelt: Factory, mill: Factory, hatch: Egg, egg: Egg, dailyChests: Package, worldLevel: MapPinned, shutdown: Power }
 type Props = {
   list: Row[]; set: (list: Row[]) => void; open: string[]; toggle: (id: string) => void
   locked: boolean; current?: string; pick: (id: string) => void; out?: (item: Row, position?: number, nest?: number) => void
@@ -99,7 +99,18 @@ export function Settings({ r, patch, direct, compact, startOne }: {
         {t('egg.dynamic', { n: r.targets.length })}</button> : <small>{t('egg.auto')}</small>}
     </>}
     {r.kind === 'dailyChests' && check('resume', 'dailyChests.resume')}
-    {r.kind !== 'egg' && !r.millUntilEmpty && utilityKinds.some(kind => kind === r.kind) && number('rounds', 1, 999, 'task.rounds')}
+    {r.kind === 'worldLevel' && <>
+      <label>{t('wf.map')}<select value={r.map} onChange={e => {
+        const map = e.target.value
+        patch({ map, quantity: worldLevels(map).includes(r.quantity) ? r.quantity : 1 })
+      }}>
+        {worldMaps.map(id => <option key={id} value={id}>{mapName(id)}</option>)}
+      </select></label>
+      <label>{t('worldLevel.target')}<select value={r.quantity} onChange={e => patch({ quantity: Number(e.target.value) })}>
+        {worldLevels(r.map).map(n => <option key={n} value={n}>{levelNames[n - 1]}</option>)}
+      </select></label>
+    </>}
+    {r.kind !== 'egg' && r.kind !== 'worldLevel' && !r.millUntilEmpty && utilityKinds.some(kind => kind === r.kind) && number('rounds', 1, 999, 'task.rounds')}
     {r.kind === 'wait' && number('seconds', 1, 86400)}
     {direct ? null : compact ? <details>
       <summary>{r.repeats === 1 && !r.gap && !r.skip ? t('tools.advanced') :
@@ -138,6 +149,7 @@ export function WorkflowRows(props: Props) {
         !r.route && t('wf.routes', { n: routes.length }), t('task.roundCount', { n: r.rounds || (r.route ? 1 : patrol.rounds) }),
         r.confirm && t('wf.confirmPatrol')].filter(Boolean).join(' · ')
       : r.kind === 'egg' ? mapName(r.map || 'sprout-valley') + ' · ' + (r.targets ? t('egg.fixed', { n: r.targets.length }) : t('egg.auto'))
+      : r.kind === 'worldLevel' ? mapName(r.map) + ' · ' + levelNames[r.quantity - 1]
       : r.kind === 'dailyChests' && (r.route || r.map) ? [mapName(chestMap),
         chests.find(p => p.mapId === chestMap)?.segments.find(s => s.id === r.route)?.title || r.route || t('dailyChests.all')].join(' · ')
       : r.kind === 'farm_shiny' && r.lines ? t('wf.routes', { n: r.lines.length })

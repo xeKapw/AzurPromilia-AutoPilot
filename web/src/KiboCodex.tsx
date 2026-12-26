@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { CheckCircle2, Circle, Play, RefreshCw, Search, Sparkles, Square, Swords } from 'lucide-react'
 import { desktop, request, useActive } from './bridge'
 import type { CodexEntry, CodexState } from './model'
-import { report } from './ui'
+import { Dialog, report } from './ui'
 
 type FilterMode = 'all' | 'unreached' | 'reached' | 'needStarBond' | 'normal' | 'variant' | 'unowned'
 
@@ -17,7 +17,14 @@ const FILTER_LABELS: Record<FilterMode, string> = {
   unowned: t('codex.unowned'),
 }
 
+let noticeDismissed = false
+
 export default function KiboCodex() {
+  const [showNotice, setShowNotice] = useState(!noticeDismissed)
+  function dismissNotice() {
+    noticeDismissed = true
+    setShowNotice(false)
+  }
   const [state, setState] = useState<CodexState>({ entries: [], scanning: false, farming: false, logs: [] })
   const active = useActive()
   const [query, setQuery] = useState('')
@@ -107,6 +114,10 @@ export default function KiboCodex() {
 
   return (
     <div className="page page-scroll" style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+      {showNotice && <Dialog title={t('nav.codex')} close={dismissNotice}
+        footer={<button className="button primary" onClick={dismissNotice}>{t('dialog.acknowledge')}</button>}>
+        <p style={{ fontSize: '1.1em', fontWeight: 600 }}>{t('codex.startNotice')}</p>
+      </Dialog>}
       <section className="panel" style={{ padding: '12px 14px', display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flex: '1 1 200px' }}>
           <Search size={15} style={{ opacity: 0.7 }} />

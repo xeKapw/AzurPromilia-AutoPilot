@@ -1,6 +1,7 @@
 using Apap.Core;
 using Apap.Games.AzurPromilia;
 using Apap.Games.AzurPromilia.Vision;
+using Apap.Plugins.WorldLevel;
 
 namespace Apap.Algorithms;
 
@@ -15,6 +16,18 @@ internal static partial class Program
         Close(diagonal.X, 136 + 8 / Math.Sqrt(2), "icon inside rounded corner");
         Close(diagonal.X, diagonal.Y, "corner preserves diagonal bearing");
         string? Region(params string[] keys) => OverlayRegion.Read(keys, false);
+        var expanded = new MapCatalog(["I", "II", "III", "IV", "V", "VI"],
+            [new("a", "aCard", "levelA"), new("b", "bCard", "levelB", 3), new("c", "cCard")]);
+        Check(expanded.SupportsLevel("a", 6) && !expanded.SupportsLevel("a", 7) &&
+            expanded.SupportsLevel("b", 3) && !expanded.SupportsLevel("b", 4) &&
+            !expanded.SupportsLevel("c", 1), "difficulty availability follows each region's resources");
+        Check(LevelReading.Confirm(["level5", "levelCurrent"], 0) == 5 &&
+            LevelReading.Confirm(["level2", "levelEnable"], 0) == null, "only active difficulty proves the initial and verified levels");
+        Check(LevelReading.Confirm(["level4", "levelEnable"], 4) == 4 &&
+            LevelReading.Confirm(["level5", "levelCurrent"], 4) == null, "ignore stale carousel frame");
+        Check(LevelReading.Confirm(["level1", "level2", "levelEnable"], 1) == null &&
+            LevelReading.Confirm(["level1", "levelCurrent", "levelEnable"], 1) == null &&
+            LevelReading.Confirm(["level1"], 1) == null, "ignore ambiguous difficulty and animation");
         Check(Region("mapSwitch", "mapName.sprout-valley") == "sprout-valley", "browse valley over selected city");
         Check(Region("mapSwitch", "mapName.felis") == "felis", "browse city over selected valley");
         Check(Region("worldTitle", "felisCard", "mapName.felis") == null, "world card is not a region title");

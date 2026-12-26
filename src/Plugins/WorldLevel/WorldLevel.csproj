@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Apap.Plugins.WorldLevel</RootNamespace>
+    <AssemblyName>Apap.Plugins.WorldLevel</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../Core/Core.csproj" />
+    <ProjectReference Include="../../Games/AzurPromilia/AzurPromilia.csproj" />
+  </ItemGroup>
+</Project>

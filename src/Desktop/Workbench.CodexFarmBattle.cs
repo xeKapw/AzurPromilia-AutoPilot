@@ -48,7 +48,32 @@ internal sealed partial class Workbench
             // Allow up to 30s for slower PCs to load the dungeon & show the 星沙颂痕 popup
             popupShown = await PollScreenAsync<bool>(
                 dev,
-                async (f, ct) => await IsStageIntroPopupVisibleAsync(f, ocr, locale, ct).ConfigureAwait(false) ? true : null,
+                async (f, ct) =>
+                {
+                    if (await IsStageIntroPopupVisibleAsync(f, ocr, locale, ct).ConfigureAwait(false)) return true;
+
+                    int fw = f.Width, fh = f.Height;
+                    var buttons = await ocr(f, new PixelRect((int)(fw * 0.54), (int)(fh * 0.57), (int)(fw * 0.22), (int)(fh * 0.12)), locale, ct).ConfigureAwait(false);
+                    var ok = buttons.FirstOrDefault(hit =>
+                    {
+                        string text = CompactText(hit.Text);
+                        return text.Contains(Program.Text("codex.term185"), StringComparison.Ordinal) || text.Contains(Program.Text("codex.term186"), StringComparison.Ordinal);
+                    });
+                    if (ok == null) return null;
+
+                    var body = await ocr(f, new PixelRect((int)(fw * 0.32), (int)(fh * 0.45), (int)(fw * 0.36), (int)(fh * 0.12)), locale, ct).ConfigureAwait(false);
+                    string prompt = string.Concat(body.Select(hit => CompactText(hit.Text)));
+                    if (prompt.Contains(Program.Text("codex.team"), StringComparison.Ordinal) ||
+                        prompt.Contains(Program.Text("codex.incomplete"), StringComparison.Ordinal) ||
+                        prompt.Contains(Program.Text("codex.term119"), StringComparison.Ordinal))
+                    {
+                        var pos = ok.Bounds.Center;
+                        CodexLog(string.Format(Program.Text("codex.confirmTeam"), pos.X, pos.Y));
+                        SendCodexClick(runId, pos);
+                        await Task.Delay(600, ct).ConfigureAwait(false);
+                    }
+                    return null;
+                },
                 timeoutMs: 30000,
                 intervalMs: 450,
                 cancel).ConfigureAwait(false) == true;
@@ -95,24 +120,29 @@ internal sealed partial class Workbench
 
         SendCodexAction(runId, new InputAction(InputKind.Release, "W"));
         SendCodexAction(runId, new InputAction(InputKind.ReleaseAll));
-        await Task.Delay(180, cancel).ConfigureAwait(false);
+        await Task.Delay(250, cancel).ConfigureAwait(false);
 
         CodexLog(Program.Text("codex.message177"));
-        SendCodexTap(runId, "Q", 50);
-        await Task.Delay(220, cancel).ConfigureAwait(false);
-
-        SendCodexTap(runId, "2", 50);
-        await Task.Delay(160, cancel).ConfigureAwait(false);
-
-        SendCodexTap(runId, "Q", 50);
-        // 160 ms after switching to slot 2 + 1040 ms after Q = 1200 ms between switches.
-        await Task.Delay(1040, cancel).ConfigureAwait(false);
-
-        SendCodexTap(runId, "3", 50);
-        await Task.Delay(160, cancel).ConfigureAwait(false);
-
-        SendCodexTap(runId, "Q", 50);
+        await DoubleQAsync().ConfigureAwait(false);
         await Task.Delay(260, cancel).ConfigureAwait(false);
+
+        SendCodexTap(runId, "2", 65);
+        await Task.Delay(220, cancel).ConfigureAwait(false);
+        await DoubleQAsync().ConfigureAwait(false);
+        // Slot 2 to 3: 220 + 80 + 500 = 800 ms.
+        await Task.Delay(500, cancel).ConfigureAwait(false);
+
+        SendCodexTap(runId, "3", 65);
+        await Task.Delay(220, cancel).ConfigureAwait(false);
+        await DoubleQAsync().ConfigureAwait(false);
+        await Task.Delay(550, cancel).ConfigureAwait(false);
+
+        async Task DoubleQAsync()
+        {
+            SendCodexTap(runId, "Q", 65);
+            await Task.Delay(80, cancel).ConfigureAwait(false);
+            SendCodexTap(runId, "Q", 65);
+        }
     }
 
     private static async Task<bool> IsBattlePauseScreenVisibleAsync(
@@ -182,7 +212,7 @@ internal sealed partial class Workbench
 
             if (closed)
             {
-                await Task.Delay(700, cancel).ConfigureAwait(false);
+                await Task.Delay(850, cancel).ConfigureAwait(false);
                 return true;
             }
         }
