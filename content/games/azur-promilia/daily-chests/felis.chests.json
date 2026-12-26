@@ -29,6 +29,7 @@
   ],
   "excluded_chest_ids": [
     "chest-101-102011",
+    "chest-101-102106",
     "chest-101-102205",
     "chest-101-151001"
   ],
@@ -215,8 +216,8 @@
     {
       "chest_id": "chest-101-102013",
       "viewpoint_override_map_xy": [
-        -2600.6,
-        188.3
+        -2599.9,
+        194.4
       ],
       "viewpoint_altitude_above_chest_meters": 1.6,
       "exit_policy": "InPlaceTakeoff"
@@ -262,15 +263,6 @@
       "viewpoint_override_map_xy": [
         572.5,
         1135.1
-      ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
-      "exit_policy": "InPlaceTakeoff"
-    },
-    {
-      "chest_id": "chest-101-102106",
-      "viewpoint_override_map_xy": [
-        371.4,
-        1311.2
       ],
       "viewpoint_altitude_above_chest_meters": 1.6,
       "exit_policy": "InPlaceTakeoff"
@@ -451,6 +443,15 @@
       "viewpoint_override_map_xy": [
         394.8,
         545.5
+      ],
+      "viewpoint_altitude_above_chest_meters": 1.6,
+      "exit_policy": "InPlaceTakeoff"
+    },
+    {
+      "chest_id": "chest-101-3002101",
+      "viewpoint_override_map_xy": [
+        -477.5,
+        1518.7
       ],
       "viewpoint_altitude_above_chest_meters": 1.6,
       "exit_policy": "InPlaceTakeoff"

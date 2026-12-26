@@ -736,16 +736,16 @@ public sealed partial class ChestHandoffController : IChestHandoffController, ID
                 return Dismount(run);
             case ChestIntent.TurnYaw:
                 return Turn(run, decision.YawDeltaDeg, decision.Phase == ChestPhase.Combat ? _options.CombatTurnSettleMs : _options.TurnSettleMs);
-            case ChestIntent.NudgeWasd when snap.MountHudVisible == false && !scene.Flying:
+            case ChestIntent.NudgeWasd when ChestFlightMath.CanRunGroundCombatAction(snap.MountHudVisible, scene.Flying, decision.Phase == ChestPhase.Combat):
                 int faceMs = Math.Clamp((int)Math.Round(1000 * decision.HoldSeconds), 40, 150);
                 run.Log.Add("dailyChests.combat", $"{_spec.ChestId} action=face_{decision.NudgeKey} ms={faceMs} note={decision.Note}");
                 return Key(run, decision.NudgeKey switch { "A" => "left", "S" => "backward", "D" => "right", _ => "forward" }, faceMs, 70);
-            case ChestIntent.CastSkillE when snap.MountHudVisible == false && !scene.Flying:
+            case ChestIntent.CastSkillE when ChestFlightMath.CanRunGroundCombatAction(snap.MountHudVisible, scene.Flying, isCombatPhase: true):
                 run.Send(new(InputKind.Tap, _options.SkillEKey, _options.TapMs));
                 _ready = run.NowMs + _options.TapMs + _options.SkillESettleMs;
                 run.Log.Add("dailyChests.combat", $"{_spec.ChestId} action=cast_E note={decision.Note}");
                 return Pending;
-            case ChestIntent.AttackLmb when snap.MountHudVisible == false && !scene.Flying:
+            case ChestIntent.AttackLmb when ChestFlightMath.CanRunGroundCombatAction(snap.MountHudVisible, scene.Flying, isCombatPhase: true):
                 int burst = (int)Math.Round(1000 * decision.AttackBurstSeconds);
                 run.Send(new(InputKind.Click, DurationMs: burst, From: frame.Content.Center));
                 _ready = run.NowMs + burst + _options.ClickHoverMs + _options.AttackCooldownMs;

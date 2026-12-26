@@ -134,19 +134,19 @@ internal sealed class MimicSandboxActivity : IActivity
                     run.Log.Add("dailyChests.combat", $"sandbox action=turn yaw={decision.YawDeltaDeg:F1} note={decision.Note}");
                 }
                 break;
-            case ChestIntent.NudgeWasd when snap.MountHudVisible == false && !scene.Flying:
+            case ChestIntent.NudgeWasd when ChestFlightMath.CanRunGroundCombatAction(snap.MountHudVisible, scene.Flying, isCombatPhase: true):
                 int faceMs = Math.Clamp((int)Math.Round(1000 * decision.HoldSeconds), 40, 150);
                 string binding = decision.NudgeKey switch { "A" => "left", "S" => "backward", "D" => "right", _ => "forward" };
                 run.Send(new(InputKind.Hold, _game.Settings.Bindings[binding], faceMs));
                 _readyMs = now + faceMs + 70;
                 run.Log.Add("dailyChests.combat", $"sandbox action=face_{decision.NudgeKey} ms={faceMs} note={decision.Note}");
                 break;
-            case ChestIntent.CastSkillE when snap.MountHudVisible == false && !scene.Flying:
+            case ChestIntent.CastSkillE when ChestFlightMath.CanRunGroundCombatAction(snap.MountHudVisible, scene.Flying, isCombatPhase: true):
                 run.Send(new(InputKind.Tap, _options.SkillEKey, _options.TapMs));
                 _readyMs = now + _options.TapMs + _options.SkillESettleMs;
                 run.Log.Add("dailyChests.combat", $"sandbox action=cast_E note={decision.Note}");
                 break;
-            case ChestIntent.AttackLmb when snap.MountHudVisible == false && !scene.Flying:
+            case ChestIntent.AttackLmb when ChestFlightMath.CanRunGroundCombatAction(snap.MountHudVisible, scene.Flying, isCombatPhase: true):
                 int burst = (int)Math.Round(1000 * decision.AttackBurstSeconds);
                 run.Send(new(InputKind.Click, DurationMs: burst, From: frame.Content.Center));
                 _readyMs = now + burst + _options.ClickHoverMs + _options.AttackCooldownMs;
