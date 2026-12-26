@@ -207,14 +207,14 @@ public sealed partial class CloudDevice
         }
     }
 
-    private async Task<Frame> CaptureSerializedAsync(CloudBrowser browser, CancellationToken token)
+    private async Task<Frame> CaptureSerializedAsync(ICloudBrowser browser, CancellationToken token)
     {
         await _captureGate.WaitAsync(token).ConfigureAwait(false);
         try { return await CaptureFrameAsync(browser, token).ConfigureAwait(false); }
         finally { _captureGate.Release(); }
     }
 
-    private async Task<Frame> CaptureFrameAsync(CloudBrowser browser, CancellationToken token)
+    private async Task<Frame> CaptureFrameAsync(ICloudBrowser browser, CancellationToken token)
     {
         var before = await browser.SurfaceAsync(token).ConfigureAwait(false)
             ?? throw new DataError("device.noFrame");

@@ -95,6 +95,7 @@
     if (at - focusNoticeAt < 250) return;
     focusNoticeAt = at;
     try { console.debug('__apapCloudFocusLost__'); } catch (_) { }
+    try { window.chrome?.webview?.postMessage({ event: 'cloudFocusLost' }); } catch (_) { }
   }
 
   // Welink 的键盘门控：窗口失焦或鼠标离开游戏区后，keydown 会被忽略，

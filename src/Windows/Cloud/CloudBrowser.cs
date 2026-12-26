@@ -32,7 +32,7 @@ public sealed record CloudSurface(double Stamp, double X, double Y, double Width
 
 // 专用 Edge 进程 + 页面 CDP 会话 + 两个注入脚本。
 // 只负责「起浏览器、连页面、注入脚本、报当前阶段」，取帧与输入在 CloudDevice 里。
-public sealed class CloudBrowser : IAsyncDisposable
+public sealed class CloudBrowser : ICloudBrowser
 {
     public const string LobbyUrl = "https://azurpromilia.manjuu.com/cloudgame";
     public const string Origin = "https://azurpromilia.manjuu.com";
@@ -50,6 +50,7 @@ public sealed class CloudBrowser : IAsyncDisposable
     public string ExecutablePath { get; }
     public string ProfileDirectory { get; }
     public CloudCdp Page => _page;
+    ICloudPage ICloudBrowser.Page => _page;
     public bool IsOpen => _page.IsOpen;
     public event Action? InputFocusLost;
 

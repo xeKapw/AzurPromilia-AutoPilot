@@ -457,6 +457,7 @@ export interface Commands {
   sessionSwitch: [void, SessionCheck | true]
   sessionLaunch: [void, boolean]
   sessionView: [{ x: number; y: number; width: number; height: number; interactive: boolean }, boolean]
+  cloudView: [{ x: number; y: number; width: number; height: number; interactive: boolean }, boolean]
   checkUpdate: [{ startup?: boolean }, UpdateStatus]
   setAutoCheck: [{ enabled: boolean }, UpdateStatus]
   setUpdateProxy: [UpdateProxy, UpdateStatus]

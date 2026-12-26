@@ -12,6 +12,7 @@ internal sealed partial class Shell
     private const string Host = "next.local";
     private const string Origin = "https://" + Host + "/";
     private WebView2? _web;
+    private System.Windows.Controls.Canvas? _cloudLayer;
     private bool _ready;
     private bool _visible = true;
     private Task? _publisher;
@@ -81,7 +82,21 @@ internal sealed partial class Shell
                 new CoreWebView2EnvironmentOptions("--disk-cache-size=67108864"));
             if (_closing.IsCancellationRequested) return;
             var browser = _web = new WebView2 { AllowExternalDrop = false };
-            _frame.Body.Content = new System.Windows.Controls.Grid { Children = { browser } };
+            var layer = new System.Windows.Controls.Canvas
+            {
+                ClipToBounds = true,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Stretch,
+                IsHitTestVisible = true,
+            };
+            System.Windows.Controls.Panel.SetZIndex(browser, 0);
+            System.Windows.Controls.Panel.SetZIndex(layer, 1);
+            var grid = new System.Windows.Controls.Grid();
+            grid.Children.Add(browser);
+            grid.Children.Add(layer);
+            _frame.Body.Content = grid;
+            _cloudLayer = layer;
+            _workspace?.AttachCloudLayer(_cloudLayer);
             await browser.EnsureCoreWebView2Async(environment);
             if (browser != _web || _closing.IsCancellationRequested) return;
             var core = browser.CoreWebView2;
@@ -116,7 +131,10 @@ internal sealed partial class Shell
                 _ready = e.IsSuccess;
                 _pageGeneration++;
                 if (!_ready) ShowProblem(T("app.webview"));
-                else SendEpoch();
+                else
+                {
+                    SendEpoch();
+                }
             };
             core.Navigate(Origin + "index.html");
             if (_publisher == null)
@@ -401,6 +419,26 @@ internal sealed partial class Shell
             {
                 await HubView(body);
                 reply = JsonSerializer.Serialize(new { id, ok = true, data = true });
+            }
+            else if (command == "cloudView")
+            {
+                int x = body.GetProperty("x").GetInt32(), y = body.GetProperty("y").GetInt32();
+                int width = body.GetProperty("width").GetInt32(), height = body.GetProperty("height").GetInt32();
+                bool interactive = body.GetProperty("interactive").GetBoolean();
+                if (width <= 0 || height <= 0)
+                {
+                    x = 0;
+                    y = 0;
+                    width = 0;
+                    height = 0;
+                }
+                if (_workspace is { } workspace)
+                {
+                    if (Dispatcher.CheckAccess()) await workspace.CloudViewAsync(x, y, width, height, interactive);
+                    else await await Dispatcher.InvokeAsync(() => workspace.CloudViewAsync(x, y, width, height, interactive),
+                        DispatcherPriority.Normal);
+                }
+                reply = JsonSerializer.Serialize(new { id, ok = true, data = true }, JsonFile.Options);
             }
             else if (command == "desktopShortcut")
             {

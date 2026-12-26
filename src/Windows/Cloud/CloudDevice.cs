@@ -20,11 +20,12 @@ public sealed partial class CloudDevice : IGameDevice
     private static readonly double TicksToSeconds = 1.0 / Stopwatch.Frequency;
     private static double Now => Stopwatch.GetTimestamp() * TicksToSeconds;
 
-    private volatile CloudBrowser? _browser;
+    private volatile ICloudBrowser? _browser;
     private readonly Channel<InputAction> _queue = Channel.CreateUnbounded<InputAction>(new UnboundedChannelOptions { SingleReader = true });
     private readonly CancellationTokenSource _life = new();
     private readonly Task _pump;
     private readonly Action<string, string>? _log;
+    private readonly Func<CancellationToken, Task<ICloudBrowser>>? _start;
     private DeviceOptions _options = new();
     private volatile DeviceStatus _status = new(State: "device.starting");
     private long _owner;
@@ -49,12 +50,14 @@ public sealed partial class CloudDevice : IGameDevice
         Volatile.Read(ref _captureId) != 0;
 
     // 连接由 ConnectAsync 建立（用户点「连接」或登录窗口关掉之后）；构造时只记住 profile 与浏览器路径。
-    public CloudDevice(string profileDirectory, string? browserPath = null, Action<string, string>? log = null)
+    public CloudDevice(string profileDirectory, string? browserPath = null, Action<string, string>? log = null,
+        Func<CancellationToken, Task<ICloudBrowser>>? start = null)
     {
         if (string.IsNullOrWhiteSpace(profileDirectory)) throw new ArgumentException("profileDirectory", nameof(profileDirectory));
         ProfileDirectory = profileDirectory;
         BrowserPath = browserPath;
         _log = log;
+        _start = start;
         _pump = Task.Run(PumpAsync);
     }
 
@@ -66,7 +69,7 @@ public sealed partial class CloudDevice : IGameDevice
         AttachBrowser(browser);
     }
 
-    private CloudBrowser Require => _browser ?? throw new DataError("cloud.notConnected");
+    private ICloudBrowser Require => _browser ?? throw new DataError("cloud.notConnected");
 
     // 起专用 Edge 并连上页面。同一 profile 已被占用时 StartAsync 抛 cloud.profileBusy。
     // 单次探针不能当结论（页面加载与登录控件渲染有先后），这里探到阶段稳定或超时为止；超时还停在 lobby 就 reload 一次再探。
@@ -74,7 +77,12 @@ public sealed partial class CloudDevice : IGameDevice
     {
         if (_closing || Volatile.Read(ref _inputClosed) != 0) throw new ObjectDisposedException(nameof(CloudDevice));
         if (_browser is not { IsOpen: true })
-            AttachBrowser(await CloudBrowser.StartAsync(ProfileDirectory, BrowserPath, null, cancel).ConfigureAwait(false));
+        {
+            var browser = _start is { } start
+                ? await start(cancel).ConfigureAwait(false)
+                : await CloudBrowser.StartAsync(ProfileDirectory, BrowserPath, null, cancel).ConfigureAwait(false);
+            AttachBrowser(browser);
+        }
 
         var deadline = Now + CloudBrowser.ReadyTimeout.TotalSeconds;
         bool reloaded = false;
@@ -186,7 +194,7 @@ public sealed partial class CloudDevice : IGameDevice
         if (Phase == CloudPhase.Play) UpdateState();
     }
 
-    private void AttachBrowser(CloudBrowser browser)
+    private void AttachBrowser(ICloudBrowser browser)
     {
         _browser = browser;
         browser.InputFocusLost += OnInputFocusLost;

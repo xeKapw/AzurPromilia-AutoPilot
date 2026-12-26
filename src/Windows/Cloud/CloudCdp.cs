@@ -27,7 +27,7 @@ public sealed class CloudCdpException : Exception
 // 发送方向用信号量串行化（ClientWebSocket 不允许并发 SendAsync），接收方向单循环按 id 唤醒等待中的 TaskCompletionSource。
 // Event 回调在接收循环线程上执行：不要在回调里阻塞或同步等待 SendAsync 的结果（SendAsync(...).GetAwaiter().GetResult() 会死锁），
 // 需要发命令时 fire-and-forget 或丢给队列。
-public sealed class CloudCdp : IDisposable, IAsyncDisposable
+public sealed class CloudCdp : IDisposable, IAsyncDisposable, ICloudPage
 {
     // 只访问 127.0.0.1，不走系统代理；超时由各方法自己的取消令牌控制。
     private static readonly HttpClient Http = new() { Timeout = Timeout.InfiniteTimeSpan };

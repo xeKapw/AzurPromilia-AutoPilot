@@ -1,7 +1,7 @@
 import { utilityKinds } from './workflowPlan'
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
-  Archive, BookMarked, Boxes, ChevronRight, CircleAlert, CirclePause, Compass, Download, Ellipsis, House, ListOrdered, Activity, MapPin,
+  Archive, BookMarked, Boxes, ChevronRight, CircleAlert, CirclePause, Cloud as CloudIcon, Compass, Download, Ellipsis, House, ListOrdered, Activity, MapPin,
   Egg, LayoutGrid, Monitor, Package, PanelLeftClose, PanelLeftOpen, Play, Puzzle, Settings, Square, Swords, Waypoints,
 } from 'lucide-react'
 import { desktop, receive, request, syncDialogTheme, useActive, useRunningPlugin, useRunningMap, useSnapshot } from './bridge'
@@ -13,6 +13,7 @@ import { appearanceKey, currentIcon, iconUrl, readAppearance, readColorMode, res
 import { QuickAppearance, type AppearanceProps } from './AppearancePanel'
 import { OcrDialog } from './Readiness'
 import { CloudSwitch, SessionSwitch, SessionWindow } from './Session'
+import { CloudWindow } from './Cloud'
 
 const MapWorkspace = lazy(() => import('./map/MapWorkspace'))
 const EggWorkspace = lazy(() => import('./map/EggWorkspace'))
@@ -76,6 +77,7 @@ function Rail({ folded, toggle, logo }: { folded: boolean; toggle: () => void; l
       <div className="rail-group"><span className="group-label">{t('nav.overview')}</span>
         {item('home', 'home', House)}
         {home?.sessionChild && item('session', 'session', Monitor)}
+        {!home?.sessionChild && home?.settings.cloud?.enabled === true && item('cloud', 'cloud', CloudIcon)}
       </div>
       <div className="rail-group"><span className="group-label">{t('nav.jobs')}</span>
         {!hidden.includes('patrol') && item('map', 'patrol', Compass)}
@@ -287,6 +289,7 @@ function Shell() {
             {home?.awaitingStartup && <ConfirmStartup />}
             {page === 'home' && <Dashboard />}
             {page === 'session' && home?.sessionChild && <SessionWindow />}
+            {page === 'cloud' && !home?.sessionChild && home?.settings.cloud?.enabled && <CloudWindow />}
             {page === 'egg' && <EggWorkspace />}
             {page === 'dailyChests' && <DailyChestsWorkspace />}
             {page === 'history' && <DiscoveryMap />}

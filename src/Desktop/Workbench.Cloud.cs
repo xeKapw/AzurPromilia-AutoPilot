@@ -24,12 +24,38 @@ internal sealed partial class Workbench
     private CloudDevice? _cloud;
     private GameDevice? _hotkeys;
     private int _cloudStatusProbing;
+    private volatile CloudWebHost? _cloudWeb;
+    private System.Windows.Controls.Canvas? _cloudLayer;
+    private CloudViewPlacement _cloudView;
+    private readonly Lock _cloudViewGate = new();
+
+    private CloudViewPlacement CloudViewSnapshot()
+    {
+        lock (_cloudViewGate) return _cloudView;
+    }
+
+    internal void AttachCloudLayer(System.Windows.Controls.Canvas? layer)
+    {
+        var previous = _cloudLayer;
+        _cloudLayer = layer;
+        if (ReferenceEquals(previous, layer)) return;
+        var host = _cloudWeb;
+        _cloudWeb = null;
+        if (host is not null) _ = DisposeCloudHostAsync(host);
+    }
+
+    private static async Task DisposeCloudHostAsync(CloudWebHost host)
+    {
+        try { await host.DisposeAsync().ConfigureAwait(false); }
+        catch (Exception error) when (error is not OutOfMemoryException) { }
+    }
 
     private IGameDevice CreateDevice(bool child)
     {
         if (_settings.Cloud is not { Enabled: true } cloud)
             return new GameDevice(Emergency, ScreenshotShortcut, QuickCaptureShortcut, globalHotkeys: !child, onAnomalyMark: MarkAnomaly);
-        _cloud = new CloudDevice(cloud.ProfileDirectory, cloud.BrowserPath);
+        _cloud = new CloudDevice(cloud.ProfileDirectory, cloud.BrowserPath, null,
+            cancel => StartCloudBrowserAsync(cloud.ProfileDirectory, cancel));
         if (!child)
         {
             // Global stop/export hotkeys only: no window binding, no capture, no input of its own.
@@ -37,6 +63,20 @@ internal sealed partial class Workbench
             _hotkeys.Configure(new DeviceOptions(StopKey: _settings.Device.StopKey));
         }
         return _cloud;
+    }
+
+    private async Task<ICloudBrowser> StartCloudBrowserAsync(string profileDirectory, CancellationToken cancel)
+    {
+        if (_cloudWeb is { IsOpen: true } existing) return existing;
+        var previous = _cloudWeb;
+        var placement = CloudViewSnapshot();
+        var host = await CloudWebHost.StartAsync(profileDirectory, placement, false, _cloudLayer, cancel).ConfigureAwait(false);
+        _cloudWeb = host;
+        if (previous is not null && !ReferenceEquals(previous, host))
+            await previous.DisposeAsync().ConfigureAwait(false);
+        var latest = CloudViewSnapshot();
+        if (latest != placement) host.Place(latest);
+        return host;
     }
 
     private void CloudEmergency()
@@ -128,7 +168,16 @@ internal sealed partial class Workbench
     {
         if (_cloud is null) return CloudStatus();
         await _cloud.DisconnectAsync().ConfigureAwait(false);
+        _cloudWeb = null;
         return CloudStatus();
+    }
+
+    internal Task CloudViewAsync(int x, int y, int width, int height, bool interactive)
+    {
+        var placement = new CloudViewPlacement(x, y, width, height, interactive);
+        lock (_cloudViewGate) _cloudView = placement;
+        if (_cloudWeb is { } host) host.Place(placement);
+        return Task.CompletedTask;
     }
 
     private async Task EnsureCloudReadyAsync(CancellationToken cancel)
@@ -267,13 +316,52 @@ internal sealed partial class Workbench
     internal bool CloudLoginWindow()
     {
         if (_settings.Cloud is not { Enabled: true } cloud) throw new DataError("cloud.notEnabled");
-        return CloudBrowser.OpenLoginWindow(cloud.ProfileDirectory, cloud.BrowserPath);
+        if (_cloudWeb is { IsOpen: true } host)
+        {
+            host.ShowLogin();
+            return true;
+        }
+        var previous = _cloudWeb;
+        var placement = CloudViewSnapshot();
+        _ = StartCloudLoginAsync(cloud.ProfileDirectory, placement, previous, _cloudLayer);
+        return true;
     }
 
-    // 停机序列里排在设备 Dispose 之前：先确认放键并关掉自己起的浏览器。
+    private async Task StartCloudLoginAsync(string profileDirectory, CloudViewPlacement placement,
+        CloudWebHost? previous, System.Windows.Controls.Canvas? layer)
+    {
+        try
+        {
+            var host = await CloudWebHost.StartAsync(profileDirectory, placement, true, layer, CancellationToken.None)
+                .ConfigureAwait(false);
+            if (_closed)
+            {
+                await host.DisposeAsync().ConfigureAwait(false);
+                return;
+            }
+            _cloudWeb = host;
+            if (previous is not null && !ReferenceEquals(previous, host))
+                await previous.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            _log.Add("cloud.browserStart", RecentLog.ExceptionDetail(error));
+        }
+    }
+
+    // 停机序列里排在设备 Dispose 之前：先确认放键并关掉自己起的浏览器/内嵌视图。
     private async Task CloudShutdownAsync()
     {
         _hotkeys?.Dispose();
-        if (_cloud is not null) await _cloud.DisconnectAsync().ConfigureAwait(false);
+        try
+        {
+            if (_cloud is not null) await _cloud.DisconnectAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            // DisconnectAsync 已释放被设备持有（已 Dispose）的 host；这里补掉未接管的内嵌登录窗口。
+            if (_cloudWeb is { Disposed: false } host) await host.DisposeAsync().ConfigureAwait(false);
+            _cloudWeb = null;
+        }
     }
 }
