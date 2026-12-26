@@ -186,11 +186,14 @@ public sealed class Positioning(GameSession game)
         }
         if (InTransit && scene.Overlay != "ap.teleport" && scene.Page is "ap.map" or "ap.region")
         {
-            // Require actual terrain or an explicit region control. A map-like
-            // loading image must not disarm the black-screen guard.
+            // A map-like loading image is not evidence that the click failed.
             if (!scene.Hits.ContainsKey("mapSwitch") && !OverlayRegion.Overview(scene.Hits.Keys) &&
                 game.ReadMap(frame, scene, token) == null)
-                return Teleport!.WaitForLoading(run.NowMs, false) ? LocationState.Observing : LocationState.Unavailable;
+            {
+                if (Teleport!.ShouldReportUnknown(run.NowMs, false))
+                    run.Stage("nav.teleportUnknown", $"page={scene.Page}");
+                return LocationState.Observing;
+            }
             Teleport = null;
             _requestedDetail = false;
             _detailSeenAt = 0;

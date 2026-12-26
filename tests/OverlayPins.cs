@@ -46,23 +46,25 @@ internal static partial class Program
         Check(Geometry.AwaitTeleport(100, 1768) && Geometry.AwaitTeleport(100, 3099) &&
             !Geometry.AwaitTeleport(100, 3100), "allow three seconds of captured frames after a teleport click");
         var trip = new TeleportWindow(100);
-        Check(trip.NextCrestAt == null && trip.WaitForLoading(600, false), "observe full scenes until a crest appears");
+        Check(trip.NextCrestAt == null && !trip.ShouldReportUnknown(600, false), "observe full scenes until a crest appears");
         trip.ObserveCrest(900, true);
         Check(trip.NextCrestAt == 1900, "first crest starts one-second polling");
         trip.ObserveCrest(1900, true);
         Check(trip.NextCrestAt == 2900, "continued loading renews only the crest poll");
         trip.ObserveCrest(2900, false);
-        Check(trip.NextCrestAt == null && trip.WaitForLoading(2900, false) && trip.WaitForLoading(5899, false),
+        Check(trip.NextCrestAt == null && !trip.ShouldReportUnknown(2900, false) && !trip.ShouldReportUnknown(5899, false),
             "a missed crest resumes full observation immediately with fresh fade tolerance");
         trip = new TeleportWindow(100);
-        Check(trip.WaitForLoading(600, false) && trip.WaitForLoading(1100, true) &&
-            trip.WaitForLoading(201000, true) && !trip.Expired(201000), "confirmed loading has no time limit");
-        Check(trip.WaitForLoading(202000, false) && trip.WaitForLoading(204999, false) &&
-            trip.WaitForLoading(205000, true) && trip.WaitForLoading(206000, false) &&
-            !trip.WaitForLoading(209000, false), "brief fades recover but unrelated unknown screens cannot stall forever");
-        trip.World(210000);
-        trip.World(245000);
-        Check(trip.Locating && !trip.Expired(269999) && trip.Expired(270000), "reopening the map cannot renew the landing minute");
+        Check(!trip.ShouldReportUnknown(600, false) && !trip.ShouldReportUnknown(1100, true) &&
+            !trip.ShouldReportUnknown(201000, true) && !trip.Expired(201000), "confirmed loading has no time limit");
+        Check(!trip.ShouldReportUnknown(202000, false) && !trip.ShouldReportUnknown(204999, false) &&
+            trip.ShouldReportUnknown(205000, false) && !trip.ShouldReportUnknown(205245, false) &&
+            !trip.ShouldReportUnknown(405000, false) && !trip.Expired(405000), "unknown transit reports once without expiring");
+        Check(!trip.ShouldReportUnknown(406000, true) && !trip.ShouldReportUnknown(407000, false) &&
+            trip.ShouldReportUnknown(410000, false), "recognized loading resets the diagnostic for a new unknown interval");
+        trip.World(411000);
+        trip.World(445000);
+        Check(trip.Locating && !trip.Expired(470999) && trip.Expired(471000), "reopening the map cannot renew the landing minute");
         var direct = new TeleportWindow(100);
         direct.World(900);
         Check(!direct.Expired(60899) && direct.Expired(60900), "direct world return starts a fresh minute without loading evidence");
