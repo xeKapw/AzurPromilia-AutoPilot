@@ -1,5 +1,6 @@
 using Apap.Core;
 using Apap.Games.AzurPromilia;
+using Apap.Games.AzurPromilia.Vision;
 using Apap.Windows;
 
 namespace Apap.Desktop;
@@ -9,6 +10,15 @@ namespace Apap.Desktop;
 internal sealed partial class Workbench
 {
     private const int CloudStatusProbeMs = 900;
+    private const int CloudEnterObserveMs = 5000;
+    private const int CloudEnterBudgetMs = 25000;
+    private const int CloudEnterPollMs = 400;
+    private const int CloudEnterClickGapMs = 3000;
+    private const int CloudEnterMaxClicks = 3;
+    private const int CloudEnterClickMs = 80;
+    private const int CloudEnterClickMinMs = 1000;
+    private const int CloudEnterClickMaxMs = 2500;
+    private const int CloudEnterClickPollMs = 50;
     private CloudDevice? _cloud;
     private GameDevice? _hotkeys;
     private int _cloudStatusProbing;
@@ -108,6 +118,7 @@ internal sealed partial class Workbench
         if (_cloud is null) throw new DataError("cloud.notEnabled");
         await _cloud.ConnectAsync(cancel).ConfigureAwait(false);
         _log.Add("cloud.phaseProbe", $"{_cloud.Phase} {CloudBrowser.Key(_cloud.Phase)}");
+        await EnterWorldAsync(cancel).ConfigureAwait(false);
         return CloudStatus();
     }
 
@@ -147,7 +158,11 @@ internal sealed partial class Workbench
             if (streamWait)
             {
                 using var frame = _cloud.Acquire();
-                if (_cloud.Ready && _cloud.Status.State == "device.live" && frame is { CaptureId: not 0 }) return;
+                if (_cloud.Ready && _cloud.Status.State == "device.live" && frame is { CaptureId: not 0 })
+                {
+                    await EnterWorldAsync(cancel).ConfigureAwait(false);
+                    return;
+                }
                 if (Environment.TickCount64 >= frameDeadline)
                     throw new DataError("cloud.phase.unknown");
             }
@@ -155,6 +170,96 @@ internal sealed partial class Workbench
                 throw new DataError("cloud.phase.unknown");
             await Task.Delay(250, cancel).ConfigureAwait(false);
         }
+    }
+
+    // 云连接就绪后若停在标题页，用云设备受控点击 startJourney 并等待 ap.world。状态轮询不调用这里。
+    private async Task EnterWorldAsync(CancellationToken cancel)
+    {
+        var cloud = _cloud;
+        if (cloud is null || !cloud.Connected || cloud.Phase != CloudPhase.Play) return;
+        if (_engine.Active) return;
+        var assets = _library.Assets();
+        var settings = _settings;
+        using var vision = new GameVision(assets.VisualRoot, settings.GameLocale, GameDevice.ReadTextAsync,
+            assets.ModelRoot, assets.Pages, settings.OcrEngine);
+        long deadline = Environment.TickCount64 + CloudEnterObserveMs;
+        long lastClick = 0;
+        int clicks = 0;
+        bool titleSeen = false;
+        while (true)
+        {
+            cancel.ThrowIfCancellationRequested();
+            if (!cloud.Connected || cloud.Phase != CloudPhase.Play) break;
+            if (Environment.TickCount64 >= deadline) break;
+            using var frame = cloud.Acquire();
+            if (frame is not { CaptureId: not 0 } current)
+            {
+                await Task.Delay(CloudEnterPollMs, cancel).ConfigureAwait(false);
+                continue;
+            }
+            var scene = await vision.ObserveAsync(current, null, null, cancel).ConfigureAwait(false);
+            long now = Environment.TickCount64;
+            if (scene.Page == "ap.world")
+            {
+                if (titleSeen || clicks > 0) _log.Add("cloud.phaseProbe", "world reached");
+                return;
+            }
+            if (scene.Page == "ap.title" || scene.Hits.ContainsKey("startJourney"))
+            {
+                if (!titleSeen)
+                {
+                    titleSeen = true;
+                    deadline = now + CloudEnterBudgetMs;
+                    _log.Add("cloud.phaseProbe", "title detected");
+                }
+                if (clicks >= CloudEnterMaxClicks && now - lastClick >= CloudEnterClickGapMs) break;
+                if (scene.Hits.TryGetValue("startJourney", out var start) && clicks < CloudEnterMaxClicks &&
+                    (clicks == 0 || now - lastClick >= CloudEnterClickGapMs))
+                {
+                    if (_engine.Active) return;
+                    var point = start.Center;
+                    clicks++;
+                    lastClick = now;
+                    _log.Add("cloud.phaseProbe", $"enter=title try={clicks} click={point.X},{point.Y}");
+                    await CloudClickAsync(cloud, point, current.CaptureId, cancel).ConfigureAwait(false);
+                }
+            }
+            else if (scene.Page != "ap.loading" && scene.Page != "ap.unknown")
+            {
+                return;
+            }
+            if (Environment.TickCount64 >= deadline) break;
+            await Task.Delay(CloudEnterPollMs, cancel).ConfigureAwait(false);
+        }
+        if (titleSeen)
+        {
+            _log.Add("cloud.phaseProbe", $"title timeout clicks={clicks}");
+            throw new DataError("cloud.phase.unknown");
+        }
+    }
+
+    private static async Task CloudClickAsync(CloudDevice cloud, Pixel point, long captureId, CancellationToken cancel)
+    {
+        long runId = Math.Max(1, Environment.TickCount64);
+        cloud.Claim(runId);
+        try
+        {
+            cloud.Send(runId, new InputAction(InputKind.Click, From: point, DurationMs: CloudEnterClickMs, CaptureId: captureId));
+            // 轮询确认按下并抬起；未看到按压时至少等 CloudEnterClickMinMs，给慢 CDP 留出派发时间。
+            long started = Environment.TickCount64;
+            bool sawPress = false;
+            while (true)
+            {
+                bool held = cloud.Status.HeldCount > 0;
+                if (held) sawPress = true;
+                long elapsed = Environment.TickCount64 - started;
+                if (sawPress && !held) break;
+                if (!sawPress && elapsed >= CloudEnterClickMinMs) break;
+                if (elapsed >= CloudEnterClickMaxMs) break;
+                await Task.Delay(CloudEnterClickPollMs, cancel).ConfigureAwait(false);
+            }
+        }
+        finally { cloud.Revoke(runId); }
     }
 
     internal bool CloudLoginWindow()
