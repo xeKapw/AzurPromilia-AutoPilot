@@ -10,8 +10,10 @@ namespace Apap.Desktop;
 internal sealed partial class Workbench
 {
     private const int CloudStatusProbeMs = 900;
-    private const int CloudEnterObserveMs = 5000;
-    private const int CloudEnterBudgetMs = 25000;
+    // 初始观察窗：实机进入 Play 后数秒内标题页才稳定，原 5s 会误判无 title。
+    private const int CloudEnterObserveMs = 30000;
+    // 识别标题并点击后等 ap.world 的预算：实机冷启动加载约 29s，原 25s 会先抛 cloud.phase.unknown。
+    private const int CloudEnterBudgetMs = 60000;
     private const int CloudEnterPollMs = 400;
     private const int CloudEnterClickGapMs = 3000;
     private const int CloudEnterMaxClicks = 3;
