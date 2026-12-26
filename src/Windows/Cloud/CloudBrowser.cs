@@ -198,6 +198,22 @@ public sealed class CloudBrowser : IAsyncDisposable
             await _page.EvaluateAsync(payload, 4000, cancel).ConfigureAwait(false);
     }
 
+    // 打开一个用户自己操作的登录窗口：同一个 profile、同一站点，登录态与程序连接时共享。
+    // 不接管、不追踪这个进程，窗口由用户自己关；它开着时 ConnectAsync 会报 cloud.profileBusy。
+    public static bool OpenLoginWindow(string profileDirectory, string? browserPath = null)
+    {
+        if (string.IsNullOrWhiteSpace(profileDirectory)) throw new ArgumentException("profileDirectory", nameof(profileDirectory));
+        var exe = ResolveExecutable(browserPath);
+        Directory.CreateDirectory(profileDirectory);
+        var info = new ProcessStartInfo(exe) { UseShellExecute = false };
+        info.ArgumentList.Add("--user-data-dir=" + profileDirectory);
+        info.ArgumentList.Add("--no-first-run");
+        info.ArgumentList.Add("--no-default-browser-check");
+        info.ArgumentList.Add("--window-size=1400,1000");
+        info.ArgumentList.Add(LobbyUrl);
+        return Process.Start(info) is not null;
+    }
+
     // 读当前阶段。不在官网域名或不在大厅/串流路径时为 Outside。
     public async Task<CloudPhase> ProbeAsync(CancellationToken cancel = default)
     {

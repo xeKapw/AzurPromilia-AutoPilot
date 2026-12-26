@@ -59,7 +59,7 @@ internal sealed partial class Workbench : IAsyncDisposable
             _bossPins[FarmStation.BossSubject(line.MapId, boss.Id)] = (site, line.MapId, area);
         }
     }
-    private readonly GameDevice _device;
+    private readonly IGameDevice _device;
     private readonly GameProcessTuning _processTuning;
     private readonly Engine _engine;
     private volatile Exploration? _exploration;
@@ -197,7 +197,7 @@ internal sealed partial class Workbench : IAsyncDisposable
             IsNewDiscovery = IsNewDiscovery,
             HoldSinceMs = scope => scope == FarmBatch.Id ? DiscoverySnapshot.ScanStartMs(DateTimeOffset.Now) : 0
         };
-        _device = new GameDevice(Emergency, ScreenshotShortcut, QuickCaptureShortcut, globalHotkeys: !child, onAnomalyMark: MarkAnomaly);
+        _device = CreateDevice(child);
         _device.CaptureLog += (key, detail) => _log.Add(key, detail);
         _processTuning = new(_log);
         _engine = new(_journal, _log, _device.Acquire, _device.Claim, _device.Revoke, _device.Send);

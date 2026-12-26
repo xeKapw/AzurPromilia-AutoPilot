@@ -69,6 +69,7 @@ internal sealed partial class Workbench
         await Drain("anomalyMarks", () => _anomalyMarkWriter).ConfigureAwait(false);
         await Drain("blockedFrame", _diagnostics.FinishBlockedFrame).ConfigureAwait(false);
         Step("tiles", _tiles.Dispose);
+        await Drain("cloud", CloudShutdownAsync).ConfigureAwait(false);
         Step("device", _device.Dispose);
         await Drain("capture", _device.WaitForCaptureAsync).ConfigureAwait(false);
         Step("processTuning", _processTuning.Dispose);

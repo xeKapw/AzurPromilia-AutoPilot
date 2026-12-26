@@ -600,5 +600,7 @@
   "cloud.releaseError": "云游戏按键释放未确认，正在重试",
   "cloud.sendError": "云游戏输入派发异常",
   "cloud.sendRefused": "云游戏未接受本次输入",
-  "cloud.pumpStopped": "云游戏输入已停止"
+  "cloud.pumpStopped": "云游戏输入已停止",
+  "cloud.notEnabled": "未启用云游戏模式，请先在设置里打开云游戏分组",
+  "cloud.notConnected": "云游戏窗口尚未连接"
 }

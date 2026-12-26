@@ -12,7 +12,7 @@ public sealed record Settings(
     string OcrEngine = "onnx", bool ExcludeFirstCore = false, string GamePriority = "original",
     int PatrolRetentionDays = 7,
     bool CalibrateFlight = false, bool RejoinFlight = false, string LauncherExe = "", bool TravelSprint = false, bool HealBetweenBosses = false,
-    bool SessionClean = true)
+    bool SessionClean = true, CloudSettings? Cloud = null)
 {
     public TurnProfile TurnProfile() => new(Device.ProcessName.Trim().ToUpperInvariant(),
         Device.Input?.Turn ?? InputChannel.SendInput, TurnPixelsPerDegree);
@@ -51,9 +51,22 @@ public sealed record Settings(
             RouteRetries = Math.Clamp(RouteRetries, 0, 5), ReviewMeters = Math.Clamp(ReviewMeters, 10, 1000),
             PatrolRetentionDays = PatrolRetentionDays is 1 or 3 or 7 or 15 ? PatrolRetentionDays : 0,
             OcrEngine = GameLocale != "ja-JP" && OcrEngine is ("windows" or "hybrid") ? OcrEngine : "onnx",
-            GamePriority = ProcessTuning.Priority(GamePriority) != 0 ? GamePriority : "original"
+            GamePriority = ProcessTuning.Priority(GamePriority) != 0 ? GamePriority : "original",
+            Cloud = Cloud?.Normalize()
         };
     }
+}
+
+public sealed record CloudSettings(bool Enabled = false, string BrowserPath = "", string ProfileDirectory = "")
+{
+    public static string DefaultProfile => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "APAP-NEXT", "cloud-browser");
+
+    public CloudSettings Normalize() => this with
+    {
+        BrowserPath = (BrowserPath ?? "").Trim(),
+        ProfileDirectory = string.IsNullOrWhiteSpace(ProfileDirectory) ? DefaultProfile : ProfileDirectory.Trim(),
+    };
 }
 
 public sealed record GameAssets(string VisualRoot, string? ModelRoot, PageGraph Pages,

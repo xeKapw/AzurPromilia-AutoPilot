@@ -297,6 +297,7 @@ internal sealed partial class Workbench
                 using (System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
                     "https://aka.ms/vs/17/release/vc_redist.x64.exe") { UseShellExecute = true })) return true;
             case "windows": return GameDevice.Windows();
+            case "cloudStatus": return CloudStatus();
             case "watchPreview": return true;
             case "screenshot": return SaveScreenshot();
             case "feedbackMark": return true; // Already stopped and queued by ReceiveControl.
@@ -498,7 +499,8 @@ internal sealed partial class Workbench
             if (_updating) throw new DataError("update.busy");
             if (_installingOcr && command is "settings" or "applyUpdate") throw new DataError("ocr.busy");
             if (_engine.Active && command is "chooseMap" or "selectMap" or "calibrate" or "install" or "activate" or "rollback"
-                or "unsubscribe" or "importPack" or "settings" or "resetTurn") throw new DataError("settings.running");
+                or "unsubscribe" or "importPack" or "settings" or "resetTurn" or "cloudConnect" or "cloudDisconnect")
+                throw new DataError("settings.running");
 
             if (command is "start" or "explore")
                 await _engine.WhenStopped(retiringOnly: true).WaitAsync(TimeSpan.FromSeconds(5), cancel).ConfigureAwait(false);
@@ -529,6 +531,9 @@ internal sealed partial class Workbench
                 case "resetTurn":
                     ResetTurn();
                     return Snapshot(false);
+                case "cloudConnect": return await CloudConnectAsync(cancel).ConfigureAwait(false);
+                case "cloudDisconnect": return await CloudDisconnectAsync().ConfigureAwait(false);
+                case "cloudLoginWindow": return CloudLoginWindow();
                 case "settings":
                     var next = Body<Settings>(body.GetProperty("settings"));
                     if (!string.IsNullOrWhiteSpace(next.LauncherExe) && next.LauncherExe != _settings.LauncherExe && next.LauncherExe != _chosenLauncher)

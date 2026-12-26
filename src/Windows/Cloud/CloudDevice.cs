@@ -11,7 +11,7 @@ public enum CloudDelivery { Delivered, Refused, Ambiguous, Skipped }
 
 // 云游戏设备门面：与 GameDevice 同形的入口，内部走 CloudGuard 的授权/回执协议。
 // 没有窗口、没有前台概念：Foreground 表示「任务可驱动」，Send 忽略 ForegroundOnly。
-public sealed class CloudDevice : IDisposable
+public sealed class CloudDevice : IGameDevice
 {
     private const int GameWidth = 1920, GameHeight = 1080;
     private const double ReleaseTimeoutSeconds = 2.0;
@@ -42,7 +42,7 @@ public sealed class CloudDevice : IDisposable
         public Dictionary<string, object?>? Fields { get; init; }
     }
 
-    private readonly CloudBrowser _browser;
+    private volatile CloudBrowser? _browser;
     private readonly Channel<InputAction> _queue = Channel.CreateUnbounded<InputAction>(new UnboundedChannelOptions { SingleReader = true });
     private readonly CancellationTokenSource _life = new();
     private readonly ConcurrentDictionary<string, Press> _held = new(StringComparer.Ordinal);
@@ -59,21 +59,84 @@ public sealed class CloudDevice : IDisposable
     private volatile bool _closing;
     private int _disposed;
 
-    public event Action<string, string>? Log;
+    public event Action<string, string>? CaptureLog;
 
+    public string ProfileDirectory { get; }
+    public string? BrowserPath { get; }
+    public CloudPhase Phase { get; private set; } = CloudPhase.Unknown;
+    public bool Connected => _browser is { IsOpen: true };
+
+    // 连接由 ConnectAsync 建立（用户点「连接」或登录窗口关掉之后）；构造时只记住 profile 与浏览器路径。
+    public CloudDevice(string profileDirectory, string? browserPath = null, Action<string, string>? log = null)
+    {
+        if (string.IsNullOrWhiteSpace(profileDirectory)) throw new ArgumentException("profileDirectory", nameof(profileDirectory));
+        ProfileDirectory = profileDirectory;
+        BrowserPath = browserPath;
+        _log = log;
+        _pump = Task.Run(PumpAsync);
+    }
+
+    // 已经起好的浏览器（探针与测试用）。
     public CloudDevice(CloudBrowser browser, Action<string, string>? log = null)
+        : this(browser.ProfileDirectory, browser.ExecutablePath, log)
     {
         ArgumentNullException.ThrowIfNull(browser);
         _browser = browser;
-        _log = log;
-        _pump = Task.Run(PumpAsync);
+        _status = _status with { State = "device.live" };
+    }
+
+    private CloudBrowser Require => _browser ?? throw new InvalidOperationException("cloud.notConnected");
+
+    // 起专用 Edge 并连上页面。同一 profile 已被占用时 StartAsync 抛 cloud.profileBusy。
+    public async Task<CloudPhase> ConnectAsync(CancellationToken cancel = default)
+    {
+        if (_closing) throw new ObjectDisposedException(nameof(CloudDevice));
+        if (_browser is { IsOpen: true } live)
+        {
+            Phase = await ProbeAsync(cancel).ConfigureAwait(false);
+            return Phase;
+        }
+        var browser = await CloudBrowser.StartAsync(ProfileDirectory, BrowserPath, null, cancel).ConfigureAwait(false);
+        _browser = browser;
+        _status = _status with { State = "device.live" };
+        Phase = await ProbeAsync(cancel).ConfigureAwait(false);
+        return Phase;
+    }
+
+    // 只关自己起的那个浏览器；必须先确认按键都已放开（等待有界，关闭路径不重试）。
+    public async Task DisconnectAsync()
+    {
+        Interlocked.Increment(ref _generation);
+        while (_queue.Reader.TryRead(out _)) { }
+        await ReleaseAllAsync(closing: true).ConfigureAwait(false);
+        var browser = _browser;
+        _browser = null;
+        Phase = CloudPhase.Unknown;
+        _status = _status with { State = "device.idle" };
+        if (browser is not null) await browser.DisposeAsync().ConfigureAwait(false);
+    }
+
+    // 读注入脚本报的当前阶段（login/lobby/queue/play/...）。
+    public async Task<CloudPhase> ProbeAsync(CancellationToken cancel = default)
+    {
+        var value = await Require.Page.EvaluateAsync(
+            "window.__apapCloudState ? window.__apapCloudState({ action: 'probe' }) : null", 4000, cancel).ConfigureAwait(false);
+        return value is { ValueKind: JsonValueKind.String } phase ? CloudBrowser.Parse(phase.GetString()) : CloudPhase.Unknown;
+    }
+
+    public async Task<CloudPhase> RefreshAsync(CancellationToken cancel = default)
+    {
+        if (!Connected) { Phase = CloudPhase.Outside; return Phase; }
+        Phase = await ProbeAsync(cancel).ConfigureAwait(false);
+        return Phase;
     }
 
     private void Report(string key, string detail = "")
     {
         try { _log?.Invoke(key, detail); }
         catch (Exception error) { Debug.WriteLine(error); }
-        Log?.Invoke(key, detail);
+        try { CaptureLog?.Invoke(key, detail); }
+        catch (Exception error) { Debug.WriteLine(error); }
     }
 
     public DeviceStatus Status => _status with
@@ -90,7 +153,7 @@ public sealed class CloudDevice : IDisposable
 
     // 云模式没有窗口前台：用户切走窗口、Edge 在后台跑时任务必须照常推进。
     // 泵已经停了就不会再有任何动作发出去，此时必须自称不可驱动，让上层停在等待而不是空转。
-    private bool Drivable => !_closing && Volatile.Read(ref _owner) != 0 && _browser.IsOpen && !_pump.IsCompleted;
+    private bool Drivable => !_closing && Volatile.Read(ref _owner) != 0 && Connected && !_pump.IsCompleted;
 
     public bool FocusWindow() => false;
 
@@ -105,7 +168,24 @@ public sealed class CloudDevice : IDisposable
     public void ConfigureShortcuts(string[] names, Action<int, long> pressed) { }
 
     // 取帧（§5）在 M2 接入；云帧本身按 1920×1080 全幅给出。
-    public Frame? Acquire() => null;
+    public Frame? Acquire() => null; // M2:
+
+    // M2 的取帧循环按这个间隔做覆盖层节流（云帧全幅，不需要本机那种通道切换）。
+    private int _overlayInterval;
+    internal int OverlayInterval => Volatile.Read(ref _overlayInterval);
+
+    public void SetOverlayInterval(int interval) => Volatile.Write(ref _overlayInterval, interval);
+
+    // 云模式的单张截图也要走 WebRTC 取帧，M2 之前如实报「没有画面」，不假装成功。
+    public Frame CaptureOnce(DeviceOptions options, CancellationToken cancel) => throw new DataError("device.noFrame"); // M2:
+
+    // M2 之前没有取帧循环，等待它的收尾立即完成；接帧循环后换成它自己的完成信号。
+    public Task WaitForCaptureAsync() => Task.CompletedTask; // M2:
+
+    public void BeginStopCapture() { } // M2:
+
+    // 云模式没有本机全局热键，截图快捷键由 Workbench 自己的窗口热键负责。
+    public bool ScreenshotKeyReady => false; // M2:
 
     // 取帧循环发布新画面时登记 CaptureId：帧与动作的 CaptureId 必须同源，否则动作会被下面的门控丢掉。
     internal void BindCapture(long captureId) => Volatile.Write(ref _captureId, captureId);
@@ -393,7 +473,7 @@ public sealed class CloudDevice : IDisposable
         var until = untilMs is { } value ? value.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) : "null";
         var expression =
             $"window.__apapCloud ? window.__apapCloud.arm({Json(action)},{Json(control)},{x},{y},{until}) : null";
-        var reply = await _browser.Page.EvaluateAsync(expression, 3000).ConfigureAwait(false);
+        var reply = await Require.Page.EvaluateAsync(expression, 3000).ConfigureAwait(false);
         if (reply is not { ValueKind: JsonValueKind.Object } grant) return null;
         if (!grant.TryGetProperty("token", out var token) || token.ValueKind != JsonValueKind.Number) return null;
         return new Grant(
@@ -409,7 +489,7 @@ public sealed class CloudDevice : IDisposable
     private async Task<CloudDelivery> ReceiptAsync(string action, string control, long token)
     {
         var expression = $"window.__apapCloud ? window.__apapCloud.received({Json(action)},{Json(control)},{token}) : null";
-        var reply = await _browser.Page.EvaluateAsync(expression, 3000).ConfigureAwait(false);
+        var reply = await Require.Page.EvaluateAsync(expression, 3000).ConfigureAwait(false);
         return reply is { ValueKind: JsonValueKind.True } ? CloudDelivery.Delivered
             : reply is { ValueKind: JsonValueKind.False } ? CloudDelivery.Refused
             : CloudDelivery.Ambiguous;
@@ -433,7 +513,7 @@ public sealed class CloudDevice : IDisposable
             }
             var method = action == "wheel" || control.StartsWith("mouse", StringComparison.Ordinal)
                 ? "Input.dispatchMouseEvent" : "Input.dispatchKeyEvent";
-            await _browser.Page.SendAsync(method, fields, 4000).ConfigureAwait(false);
+            await Require.Page.SendAsync(method, fields, 4000).ConfigureAwait(false);
             return await ReceiptAsync(action, control, grant.Token).ConfigureAwait(false);
         }
         finally { _grant.Release(); }
@@ -494,7 +574,7 @@ public sealed class CloudDevice : IDisposable
             _held[id] = press;
             try
             {
-                await _browser.Page.SendAsync(isKey ? "Input.dispatchKeyEvent" : "Input.dispatchMouseEvent", payload, 4000).ConfigureAwait(false);
+                await Require.Page.SendAsync(isKey ? "Input.dispatchKeyEvent" : "Input.dispatchMouseEvent", payload, 4000).ConfigureAwait(false);
             }
             catch
             {
@@ -559,7 +639,7 @@ public sealed class CloudDevice : IDisposable
             while (!_life.IsCancellationRequested && !Displaced(press))
             {
                 attempt++;
-                if (!_browser.IsOpen)
+                if (!Connected)
                 {
                     // 页面已经没了，不需要「确认」松键；放弃并交出槽位，不能留下无人重试的悬挂项。
                     Forget(press);
@@ -596,7 +676,7 @@ public sealed class CloudDevice : IDisposable
     private async Task<ReleaseOutcome> ReleaseOnceAsync(Press press)
     {
         var expression = $"window.__apapCloud ? window.__apapCloud.releaseState({Json(press.Id)},{press.Stamp.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)},{press.Owner},{press.X},{press.Y}) : null";
-        var reply = await _browser.Page.EvaluateAsync(expression, 3000).ConfigureAwait(false);
+        var reply = await Require.Page.EvaluateAsync(expression, 3000).ConfigureAwait(false);
         if (reply is { ValueKind: JsonValueKind.String } text && text.GetString() is "replaced" or "unpressed") return ReleaseOutcome.Confirmed;
         if (reply is not { ValueKind: JsonValueKind.Object } grant) return ReleaseOutcome.Pending;
         if (!grant.TryGetProperty("token", out var token) || token.ValueKind != JsonValueKind.Number) return ReleaseOutcome.Pending;
@@ -622,7 +702,7 @@ public sealed class CloudDevice : IDisposable
             payload["timestamp"] = owner;
             payload["modifiers"] = grant.TryGetProperty("modifiers", out var pm) ? pm.GetInt32() : 0;
         }
-        await _browser.Page.SendAsync(press.IsKey ? "Input.dispatchKeyEvent" : "Input.dispatchMouseEvent", payload, 4000).ConfigureAwait(false);
+        await Require.Page.SendAsync(press.IsKey ? "Input.dispatchKeyEvent" : "Input.dispatchMouseEvent", payload, 4000).ConfigureAwait(false);
         var receipt = await ReceiptAsync("up", press.Id, owner).ConfigureAwait(false);
         return receipt == CloudDelivery.Delivered ? ReleaseOutcome.Confirmed : ReleaseOutcome.Pending;
     }
