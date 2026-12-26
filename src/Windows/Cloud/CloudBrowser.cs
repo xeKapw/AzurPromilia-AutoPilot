@@ -115,7 +115,7 @@ public sealed class CloudBrowser : IAsyncDisposable
         }
     }
 
-    // 命令行参数：顺序与取值来自 ok-ap 的 browser.py:208-240，去掉管道专用项（本次用 TCP 端口）。
+    // 命令行参数：顺序与取值按实测行为选定，去掉管道专用项（本次用 TCP 端口）。
     private static IEnumerable<string> StartArguments(string profileDirectory, string exeName)
     {
         yield return "--remote-debugging-port=0";

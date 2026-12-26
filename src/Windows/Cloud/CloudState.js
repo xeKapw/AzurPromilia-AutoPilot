@@ -5,7 +5,7 @@
 //   action "enter"  + phase 匹配   → 点击「继续游戏」/「开始游戏」
 // 阶段取值：play | lobby | resume | start | login | queue | error | ended | outside
 // 返回值：阶段名，或执行动作后的 "navigating" / "reloading" / "entering"。
-// 依据 ok-ap 的可见文案判据，按本仓库约定重写；官网改版时只需改这一个文件。
+// 依据实测页面可见文案整理判据，按本仓库约定实现；官网改版时只需改这一个文件。
 (() => {
   'use strict';
   const ORIGIN = 'https://azurpromilia.manjuu.com';
