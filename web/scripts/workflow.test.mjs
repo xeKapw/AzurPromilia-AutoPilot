@@ -1,7 +1,8 @@
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
-import { appendJobs, compile, copy, flatten, fromJob, insert, playlistForExport, readWorkflow, row, seedAction, valid, workflowFile } from '../src/workflowPlan.ts'
+import { appendJobs, compile, copy, flatten, fromJob, insert, playlistForExport, readWorkflow, row, seedAction, switchWorldMap, valid, workflowFile, worldLevels, worldMaps } from '../src/workflowPlan.ts'
+import { parseQueue } from '../src/queueMemory.ts'
 
 const plan = (...rows) => ({ name: 'test', id: 'plan', rows })
 const check = (...rows) => valid({ plans: [plan(...rows)], selected: 'plan' })
@@ -43,6 +44,42 @@ test('farm rotation preserves long attacks, slot changes and bounded waits', () 
   assert.ok(check({ ...task, axis: Array(48).fill('Q') }))
   for (const axis of [[], Array(49).fill('E'), ['wait:0.04'], ['wait:10.1'], ['wait:NaN'], ['wait:1e0'], ['Ctrl'], [null]])
     assert.equal(check({ ...task, axis }), false)
+})
+
+test('world level tool restores the target for each map after switching and reloading', () => {
+  const valley = { ...row('worldLevel'), map: 'sprout-valley', quantity: 5 }
+  const city = switchWorldMap(valley, 'felis')
+  assert.equal(city.quantity, 1)
+  const { levels, ...draft } = JSON.parse(JSON.stringify({ ...city, quantity: 2 }))
+  const back = switchWorldMap(draft, 'sprout-valley', levels)
+  assert.equal(back.quantity, 5)
+  assert.equal(switchWorldMap({ ...back, quantity: 3 }, 'felis', back.levels).quantity, 2)
+})
+
+test('world level nodes keep separate targets in workflows, queues and route-free playlists', () => {
+  const jobs = [['felis', 5], ['sprout-valley', 1], ['felis', 3]].map(([category, quantity]) =>
+    ({ plugin: 'worldLevel', routeId: '', category, quantity, rounds: 1, resume: false }))
+  assert.deepEqual(parseQueue(JSON.stringify(jobs)), { jobs, issue: '' })
+  const saved = readWorkflow(JSON.stringify(workflowFile(plan(...jobs.map(fromJob)), '')), []).plan
+  assert.deepEqual(compile(saved, [], '').jobs, jobs)
+  assert.deepEqual(playlistForExport(saved, [], [], [], {}), { jobs, routes: [] })
+  const item = row('worldLevel')
+  assert.ok(check(item))
+  for (const bad of [{ map: '' }, { map: 'other' }, { route: 'line' }, { resume: true }, { rounds: 2 },
+    ...[0, worldLevels(item.map).length + 1, 1.5, '2', undefined].map(quantity => ({ quantity }))]) {
+    assert.equal(check({ ...item, ...bad }), false)
+  }
+})
+
+test('every configured region retains its highest supported level in workflows and queues', () => {
+  for (const map of worldMaps) {
+    const quantity = worldLevels(map).at(-1)
+    const node = { ...row('worldLevel'), map, quantity }
+    assert.ok(check(node))
+    const { jobs } = compile(plan(node), [], '')
+    assert.deepEqual(parseQueue(JSON.stringify(jobs)).jobs, jobs)
+    assert.equal(check({ ...node, quantity: quantity + 1 }), false)
+  }
 })
 
 test('daily chests preserve segment order, map and resume while old rows run the active map', () => {

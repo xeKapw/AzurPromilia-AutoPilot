@@ -5,6 +5,7 @@ using Apap.Plugins.Patrol;
 using Apap.Plugins.JapaneseClient;
 using Apap.Plugins.Farm;
 using Apap.Plugins.Rewards;
+using Apap.Plugins.WorldLevel;
 using Apap.Plugins.Home;
 using Apap.Plugins.DailyChests;
 using Apap.Plugins.EggThief;
@@ -344,7 +345,7 @@ internal sealed partial class Workbench : IAsyncDisposable
             state.RunId, state.State, state.Workflow, StoppedFlow = withPreview && !fullLogs ? null : state.StoppedFlow,
             state.Plugin, state.RouteId, MapId = state.Plugin == EggActivity.Spec.Id ? CurrentEggs?.MapId ?? "" : chest?.Map ?? _runMaps.GetValueOrDefault(state.RouteId, ""),
             Explore = options, Coverage = coverage == priorCoverage ? null : coverage,
-            RouteName = chest?.Title ?? (state.Plugin is "rewards" or "home" or "daily-chests" or "explore" ? _text(state.RouteName) : state.RouteName),
+            RouteName = chest?.Title ?? (state.Plugin is "rewards" or "home" or "daily-chests" or "explore" or "worldLevel" ? _text(state.RouteName) : state.RouteName),
             state.GoalCount, state.Round, state.Rounds, state.Queue, live.Status, live.Page, live.CompletedActions, live.MillProgress,
             PageCurrent = state.State == RunState.Running && live.PageCurrent(device, Environment.TickCount64, state.PageAfterMs),
             RemainingSeconds = Math.Max(0, live.WaitUntilMs - Environment.TickCount64 + 999) / 1000,
@@ -470,7 +471,7 @@ internal sealed partial class Workbench : IAsyncDisposable
         }
     }
 
-    private static readonly PluginSpec[] Plugins = [FarmBatch.Spec, Patrol.Spec, Farm.Spec, Rewards.Spec, HomeHub.Spec, DailyChestsActivity.Spec, EggActivity.Spec];
+    private static readonly PluginSpec[] Plugins = [FarmBatch.Spec, Patrol.Spec, Farm.Spec, Rewards.Spec, WorldLevel.Spec, HomeHub.Spec, DailyChestsActivity.Spec, EggActivity.Spec];
 
     private GameLibrary OpenLibrary(string locale) => new(_root, _content, Build, locale, _log, ValidateJob,
         pack => PackFiles.ValidateState(pack, Plugins.Select(p => p.Id), ProfileStateVersions(pack.Id)));
@@ -489,6 +490,7 @@ internal sealed partial class Workbench : IAsyncDisposable
             job.Plugin == FarmBatch.Spec.Id ? FarmBatch.Accepts(job) :
             job.Plugin == Patrol.Spec.Id ? Patrol.Accepts(job) :
             job.Plugin == Rewards.Spec.Id ? Rewards.Accepts(job) :
+            job.Plugin == WorldLevel.Spec.Id ? WorldLevel.Accepts(job) :
             job.Plugin == HomeHub.Spec.Id ? HomeHub.Accepts(job) :
             job.Plugin == EggActivity.Spec.Id ? EggActivity.Accepts(job) :
             job.Plugin == DailyChestsActivity.Spec.Id ? DailyChestsActivity.Accepts(job) :
@@ -664,6 +666,7 @@ internal sealed partial class Workbench : IAsyncDisposable
                 return patrol ? new Patrol(session, target.Atlas, routes[job.RouteId],
                                   levelFlight: routes[job.RouteId].Flight, catalog: KiboCatalog(target.Atlas.Id))
                               : job.Plugin == Rewards.Spec.Id ? new Rewards(session, job.Category)
+                              : job.Plugin == WorldLevel.Spec.Id ? new WorldLevel(session, job.Category, job.Quantity)
                               : new HomeHub(session, job, buildings, _homeSchedule, ArmVisit);
             }
             catch { session.Dispose(); throw; }

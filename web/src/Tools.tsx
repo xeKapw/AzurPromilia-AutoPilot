@@ -3,7 +3,7 @@ import { ArrowDown, ArrowUp, ArrowUpDown, BookMarked, ChevronRight, ListOrdered,
 import { desktop, useSnapshot, useTaskActive } from './bridge'
 import { Progress, StateTag } from './Jobs'
 import { icons, Settings } from './WorkflowRows'
-import { compile, copy, insert, row, utilityKinds, valid, type Row } from './workflowPlan'
+import { compile, copy, insert, row, switchWorldMap, utilityKinds, valid, type Row } from './workflowPlan'
 import { useWorkspace } from './workspace'
 import { t } from './text'
 import { replaceSlots } from './map/routeOrder'
@@ -72,7 +72,7 @@ function ToolCard({ kind, locked }: { kind: Tool; locked: boolean }) {
   const storage = 'apap.options.' + kind
   const name = toolName(kind)
   const Icon = icons[kind]
-  const [draft, edit] = useState<Row>(() => {
+  const [{ levels, ...draft }, edit] = useState<Row & { levels?: Record<string, number> }>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(storage) || 'null')
       if (saved?.kind === kind && valid({ plans: [{ id: kind, name, rows: [saved] }], selected: kind })) return saved
@@ -80,7 +80,8 @@ function ToolCard({ kind, locked }: { kind: Tool; locked: boolean }) {
     return row(kind)
   })
   function patch(change: Partial<Row>) {
-    const next = { ...draft, ...change }
+    const next = kind === 'worldLevel' && change.map ? switchWorldMap(draft, change.map, levels)
+      : { ...draft, ...change, levels }
     edit(next)
     try { localStorage.setItem(storage, JSON.stringify(next)) } catch { /* Session only. */ }
   }

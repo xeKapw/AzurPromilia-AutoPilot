@@ -118,6 +118,7 @@ export function Progress({ data, preview = false, view = 'full' }: {
     </small>}
     {!home && data.plugin === 'farm_shiny' && !data.status.startsWith('nav.returnManual') && <small>{t(data.status)}</small>}
     {data.plugin === 'egg' && <small>{t('egg.collected', { n: data.completedActions ?? 0 })}{!home && ' · ' + t(data.status)}</small>}
+    {!home && data.plugin === 'worldLevel' && <small>{t(data.status)}</small>}
     {data.plugin === 'home' && !!data.nests?.length && <NestTimes data={data} />}
     {data.goalCount > 0 && <div className="h-stack" title={home ? target : undefined}>
       <progress aria-label={t('task.progress')} className="fill" value={current} max={data.goalCount} />

@@ -1,6 +1,7 @@
 import type { FarmOverrides, HomeOptions, Job, PartySlots, Snapshot, Summary } from './model'
+import catalog from '../../src/Games/AzurPromilia/mapCatalog.json' with { type: 'json' }
 
-export const kinds = ['farm_shiny', 'farm', 'patrol', 'loop', 'condition', 'wait', 'daily', 'mail', 'home', 'harvest', 'smelt', 'mill', 'hatch', 'dailyChests', 'egg', 'shutdown'] as const
+export const kinds = ['farm_shiny', 'farm', 'patrol', 'loop', 'condition', 'wait', 'daily', 'mail', 'home', 'harvest', 'smelt', 'mill', 'hatch', 'dailyChests', 'egg', 'worldLevel', 'shutdown'] as const
 export type Kind = typeof kinds[number]
 export type Rule = { source: string; field: string; op: string; value: string; otherwise?: boolean; or?: boolean }
 export type ModuleLog = { summary: string; warnings: string[]; plugin: string; category: string; stepId: string; status: string; durationMs: number
@@ -10,7 +11,14 @@ export type ModuleLog = { summary: string; warnings: string[]; plugin: string; c
   routeId: string; round: number; repeat: number; jobRound: number; retry: number; startedAt: string; outputs: Record<string, unknown> }
 export type Report = { succeeded: number; failed: number; retries: number; excluded: number; cancelled: number
   recent?: ModuleLog[] }
-export const utilityKinds = ['egg', 'dailyChests', 'home', 'daily', 'mail'] as const satisfies readonly Kind[]
+export const utilityKinds = ['egg', 'dailyChests', 'home', 'daily', 'mail', 'worldLevel'] as const satisfies readonly Kind[]
+const regions: { id: string; levelShape?: string; maxLevel?: number }[] = catalog.maps
+export const worldMaps = regions.filter(m => m.levelShape).map(m => m.id)
+export const levelNames = catalog.levels
+export function worldLevels(id?: string) {
+  const region = regions.find(m => m.id === id && m.levelShape)
+  return region ? levelNames.slice(0, region.maxLevel).map((_, i) => i + 1) : []
+}
 export type Row = {
   sourcePack?: Job['sourcePack']
   targets?: string[]
@@ -207,7 +215,13 @@ export function row(kind: Kind): Row {
     gap: 0, skip: false, seconds: kind === 'shutdown' ? 30 : kind === 'farm' ? 90 : 10, route: '', rounds: kind === 'farm' || utilityKinds.some(k => k === kind) ? 1 : 0, confirm: false,
     ...(kind === 'home' && { home: { modules: [], harvest: false, repeat: false, repeatModules: [], seed: { ...defaultSeed }, craft: slots(), cook: slots(), smelt: slots(), textile: slots() } }),
     ...(kind === 'smelt' && { orders: Array.from({length: 12}, () => ({ recipe: -1, quantity: 0 })) }),
-    resume: kind === 'dailyChests', body: [], recipes: [1, 2, 3, 4, 5, 6], high: false, quantity: 0, rescan: false }
+    ...(kind === 'worldLevel' && { map: worldMaps[0] }),
+    resume: kind === 'dailyChests', body: [], recipes: [1, 2, 3, 4, 5, 6], high: false, quantity: kind === 'worldLevel' ? 1 : 0, rescan: false }
+}
+// The tool remembers previous targets, but only the selected map belongs to a workflow row.
+export function switchWorldMap(draft: Row, map: string, levels: Record<string, number> = {}) {
+  const saved = { ...levels, [draft.map!]: draft.quantity }
+  return { ...draft, map, quantity: worldLevels(map).includes(saved[map]) ? saved[map] : 1, levels: saved }
 }
 export function seedAction(h: HomeOptions, action: 'buy' | 'add') {
   const item = row('home')
@@ -292,10 +306,12 @@ export function valid(data: Library): boolean {
       (r.sharedFarm === undefined || r.kind === 'farm' && typeof r.sharedFarm === 'boolean') &&
       (r.loopSource === undefined || r.loopSource === 'task' || r.loopSource === 'workflow') &&
       (r.kind !== 'egg' || r.rounds === 1 && !r.route && (!r.map || ['sprout-valley', 'felis'].includes(r.map))) &&
+      (r.kind !== 'worldLevel' || r.rounds === 1 && !r.route && !r.resume &&
+        worldLevels(r.map).includes(r.quantity) && !r.binding && !Object.keys(r.bindings ?? {}).length) &&
       (r.targets === undefined || r.kind === 'egg' && Array.isArray(r.targets) && r.targets.length > 0 &&
         r.targets.length <= 128 && new Set(r.targets).size === r.targets.length && r.targets.every(v => typeof v === 'string' && v.length > 0 && v.length <= 100)) &&
       (r.map === undefined || typeof r.map === 'string') && typeof r.route === 'string' && range(r.repeats, 1, r.kind === 'loop' ? 999 : 99) &&
-      range(r.gap, 0, 3600) && range(r.rounds, 0, 999) && range(r.quantity, 0, 99) &&
+      range(r.gap, 0, 3600) && range(r.rounds, 0, 999) && (r.kind === 'worldLevel' || range(r.quantity, 0, 99)) &&
       Array.isArray(r.recipes) && r.recipes.length > 0 && r.recipes.every(n => range(n, 0, 6)) &&
       new Set(r.recipes).size === r.recipes.length && range(r.seconds, 1, r.kind === 'farm' ? 600 : 86400) &&
       (r.kind !== 'shutdown' || (root && i === list.length - 1 && range(r.seconds, 15, 300))) &&
@@ -387,6 +403,7 @@ export function compile(plan: Plan, patrol: Job[], clock: string, routes: Summar
         break
       }
       case 'mail': case 'daily': jobs.push({ ...base, category: r.kind }); break
+      case 'worldLevel': jobs.push({ ...base, plugin: r.kind, category: r.map!, quantity: r.quantity }); break
       case 'home':
         if (!r.home || !r.home.modules.length && !r.rescan && !r.home.harvest) throw new Error('hub.selectModule')
           if (r.home.modules.includes('seed') && r.home.seed && !r.home.seed.add && !r.home.seed.buy) throw new Error('hub.seed.select')
@@ -459,7 +476,7 @@ export function fromJob(job: Job): Row {
     ...(job.sourcePack && { sourcePack: job.sourcePack }),
     ...(kind === 'farm' && job.farmSettings && { sharedFarm: true }),
     ...(kind === 'egg' && { map: job.category, targets: job.targets }),
-    ...(kind === 'dailyChests' && job.category && { map: job.category }),
+    ...((kind === 'worldLevel' || kind === 'dailyChests' && job.category) && { map: job.category }),
     ...(job.home && { home: structuredClone(job.home) }),
     ...(job.orders && { orders: job.orders }),
     deathRetryCount:job.deathRetryCount,

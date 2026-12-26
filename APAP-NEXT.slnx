@@ -7,6 +7,7 @@
     <Project Path="src/Plugins/JapaneseClient/JapaneseClient.csproj" />
     <Project Path="src/Plugins/Farm/Farm.csproj" />
     <Project Path="src/Plugins/Rewards/Rewards.csproj" />
+    <Project Path="src/Plugins/WorldLevel/WorldLevel.csproj" />
     <Project Path="src/Plugins/Home/Home.csproj" />
     <Project Path="src/Plugins/DailyChests/DailyChests.csproj" />
     <Project Path="src/Plugins/EggThief/EggThief.csproj" />
