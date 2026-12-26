@@ -512,8 +512,10 @@ public sealed partial class CloudDevice : IGameDevice
         }
         if (moved == CloudDelivery.Skipped) return CloudDelivery.Skipped;
         if (moved != CloudDelivery.Delivered) Report("cloud.sendRefused", $"Scroll move {moved?.ToString() ?? "null"}");
+        // APAP 的 Value 是滚轮增量（±120 = 1 格），不是格子数；此处换算成格子数循环。
+        int ticks = Math.Max(1, (int)Math.Round(Math.Abs(action.Value) / 120.0));
         int step = action.Value > 0 ? -120 : 120;
-        for (int i = 0; i < Math.Abs(action.Value); i++)
+        for (int i = 0; i < ticks; i++)
         {
             if (!Current(generation) || !Connected) break;
             try
