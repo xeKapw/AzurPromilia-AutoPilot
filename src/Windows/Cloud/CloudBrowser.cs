@@ -130,7 +130,11 @@ public sealed class CloudBrowser : IAsyncDisposable
         while (DateTime.UtcNow < deadline)
         {
             cancel.ThrowIfCancellationRequested();
-            if (process.HasExited) throw new InvalidOperationException($"cloud.browserExited:{process.ExitCode}");
+            if (process.HasExited)
+            {
+                // 退出码 0 说明 Edge 把启动请求交给了已在用这个 profile 的实例：同一 profile 只能有一个浏览器进程。
+                throw new InvalidOperationException(process.ExitCode == 0 ? "cloud.profileBusy" : $"cloud.browserExited:{process.ExitCode}");
+            }
             if (File.Exists(portFile))
             {
                 var lines = await ReadLinesAsync(portFile).ConfigureAwait(false);

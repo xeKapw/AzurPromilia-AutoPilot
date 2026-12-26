@@ -590,6 +590,7 @@
   "cloud.phase.outside": "官网页面尚未打开",
   "cloud.phase.unknown": "云游戏状态未知",
   "cloud.browserStart": "无法启动云游戏浏览器",
+  "cloud.profileBusy": "云游戏浏览器已在使用该配置目录，请先关闭已打开的云游戏窗口",
   "cloud.browserMissing": "未找到 Microsoft Edge，请先安装或在设置里指定浏览器路径",
   "cloud.browserPathMissing": "浏览器路径不存在，请重新选择",
   "cloud.browserPortTimeout": "云游戏浏览器调试端口未就绪，请重试",

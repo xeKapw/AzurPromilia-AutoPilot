@@ -29,7 +29,7 @@ internal sealed class Diagnostics(RecentLog log, Func<long, DateTimeOffset?, boo
         "nav.flightLost" or "nav.launchFailed" or "nav.stillMounted" => ("warning", "hint.flight"),
         "dailyChests.review" => ("warning", "hint.check"),
         "session.blackTimeout" => ("warning", "hint.capture"),
-        "cloud.browserStart" or "cloud.browserMissing" or "cloud.browserPathMissing" or "cloud.keyUnsupported"
+        "cloud.browserStart" or "cloud.browserMissing" or "cloud.browserPathMissing" or "cloud.keyUnsupported" or "cloud.profileBusy"
             => ("error", "hint.check"),
         "cloud.browserPortTimeout" or "cloud.pageTargetTimeout" or "cloud.pumpStopped"
             => ("warning", "hint.network"),
