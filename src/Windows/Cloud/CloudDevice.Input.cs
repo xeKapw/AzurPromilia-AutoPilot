@@ -6,31 +6,73 @@ namespace Apap.Windows;
 // 云输入协议层：相对转向/鼠标移动/滚轮，以及「授权 -> 派发 -> 回执」的页面协议（CloudDevice 门面的另一半）。
 public sealed partial class CloudDevice
 {
-    // 云串流的鼠标是页面绝对坐标，游戏在指针锁定后把它折成相对量（§4.3）。
-    // 光标走到页面边缘就再也推不动了；recenter（Alt 开光标 → 回中心 → 松 Alt，并保住 WASD）留到实机确认后再接。
-    private async Task<CloudDelivery> TurnAsync(InputAction action)
+    private async Task<CloudDelivery> TurnAsync(InputAction action, long generation)
     {
         int dx = action.Value;
         if (dx == 0) return CloudDelivery.Delivered;
-        var cursor = _pointer ?? new Pixel(GameWidth / 2, GameHeight / 2);
-        if (cursor.X + dx < 0 || cursor.X + dx >= GameWidth) return CloudDelivery.Refused;
         int steps = Math.Max(1, (int)Math.Ceiling(Math.Abs(dx) / (double)MaxTurnStep));
         for (int i = 1; i <= steps; i++)
         {
             int step = (int)Math.Round(dx * i / (double)steps) - (int)Math.Round(dx * (i - 1) / (double)steps);
-            var next = _pointer ?? new Pixel(GameWidth / 2, GameHeight / 2);
-            if (await MoveAsync(next.X + step, next.Y, button: HeldButton()).ConfigureAwait(false) is null) return CloudDelivery.Refused;
+            var cursor = _pointer ?? new Pixel(GameWidth / 2, GameHeight / 2);
+            int nextX = cursor.X + step;
+            if (nextX < 0 || nextX >= GameWidth)
+            {
+                if (!await RecenterAsync(generation).ConfigureAwait(false)) return CloudDelivery.Refused;
+                cursor = _pointer ?? new Pixel(GameWidth / 2, GameHeight / 2);
+                nextX = cursor.X + step;
+                if (nextX < 0 || nextX >= GameWidth) return CloudDelivery.Refused;
+            }
+            var delivery = await MoveAsync(nextX, cursor.Y, HeldButton(), generation).ConfigureAwait(false);
+            if (delivery is null or CloudDelivery.Refused) return CloudDelivery.Refused;
+            if (delivery == CloudDelivery.Skipped) return CloudDelivery.Skipped;
         }
         return CloudDelivery.Delivered;
     }
+
+    private async Task<bool> RecenterAsync(long generation)
+    {
+        if (!Current(generation) || _held.ContainsKey("key:AltLeft") || _held.ContainsKey("key:AltRight")) return false;
+        var movement = _held.Values.Where(p => p.IsKey && IsMovement(p.Key.Code) && p.Expires > Now).ToArray();
+        var restore = movement.Select(p => (p.Key, p.Expires))
+            .Where(saved => saved.Expires > Now + 0.02).ToArray();
+        if (movement.Length > 0)
+        {
+            var released = await Task.WhenAll(movement.Select(press => ReleaseAsync(press, closing: false))).ConfigureAwait(false);
+            if (released.Any(done => !done) || !Current(generation)) return false;
+        }
+        CloudKeys.TryResolve("alt", out var altKey);
+        var alt = await PressAsync("key:" + altKey.Code, isKey: true, button: "", key: altKey, x: 0, y: 0,
+            untilEpochMs: EpochMs(Now + Math.Min(1.0, MaxHoldMs / 1000.0)), generation).ConfigureAwait(false);
+        if (alt is null) return false;
+        bool moved = false;
+        try
+        {
+            if (Current(generation))
+            {
+                var result = await MoveAsync(GameWidth / 2, GameHeight / 2, HeldButton(), generation).ConfigureAwait(false);
+                moved = result is CloudDelivery.Delivered or CloudDelivery.Ambiguous;
+            }
+        }
+        finally { await ReleaseAsync(alt, closing: false).ConfigureAwait(false); }
+        if (!moved || !Current(generation)) return false;
+        foreach (var saved in restore)
+        {
+            if (saved.Expires <= Now + 0.02 || !Current(generation)) continue;
+            await PressAsync("key:" + saved.Key.Code, isKey: true, button: "", key: saved.Key, x: 0, y: 0,
+                untilEpochMs: EpochMs(saved.Expires), generation).ConfigureAwait(false);
+        }
+        return true;
+    }
+
+    private static bool IsMovement(string code) => code is "KeyW" or "KeyA" or "KeyS" or "KeyD";
 
     private string? HeldButton() =>
         _held.ContainsKey("mouse:left") ? "left" : _held.ContainsKey("mouse:right") ? "right" : _held.ContainsKey("mouse:middle") ? "middle" : null;
 
     private Pixel? _pointer;
 
-    // 相对鼠标与转向都要知道当前指针在哪；只有授权成功后才更新。
-    private async Task<CloudDelivery?> MoveAsync(int x, int y, string? button = null)
+    private async Task<CloudDelivery?> MoveAsync(int x, int y, string? button, long generation)
     {
         if (x < 0 || x >= GameWidth || y < 0 || y >= GameHeight) return null;
         var fields = new Dictionary<string, object?>
@@ -41,14 +83,14 @@ public sealed partial class CloudDevice
             ["buttons"] = Buttons(button),
             ["pointerType"] = "mouse",
         };
-        var delivery = await SendWithGrantAsync("move", "mouse", x, y, fields, null).ConfigureAwait(false);
-        if (delivery == CloudDelivery.Delivered) _pointer = new Pixel(x, y);
+        var delivery = await SendWithGrantAsync("move", "mouse", x, y, fields, null, generation).ConfigureAwait(false);
+        if (delivery is CloudDelivery.Delivered or CloudDelivery.Ambiguous) _pointer = new Pixel(x, y);
         return delivery;
     }
 
     private static int Buttons(string? button) => button switch { "left" => 1, "right" => 2, "middle" => 4, _ => 0 };
 
-    private async Task<CloudDelivery> WheelAsync(int x, int y, int delta)
+    private async Task<CloudDelivery> WheelAsync(int x, int y, int delta, long generation)
     {
         var fields = new Dictionary<string, object?>
         {
@@ -58,7 +100,7 @@ public sealed partial class CloudDevice
             ["deltaX"] = 0,
             ["deltaY"] = delta,
         };
-        return await SendWithGrantAsync("wheel", "mouse", x, y, fields, null).ConfigureAwait(false);
+        return await SendWithGrantAsync("wheel", "mouse", x, y, fields, null, generation).ConfigureAwait(false);
     }
 
     private static int Clamp(int value, int size) => value < 0 || value >= size ? -1 : value;
@@ -71,7 +113,6 @@ public sealed partial class CloudDevice
 
     private static string Json(object? value) => JsonSerializer.Serialize(value);
 
-    // 一次「授权 → 派发 → 回执」（§3.2）。返回 null 表示页面拒绝授权或当前没有稳帧表面。
     private async Task<Grant?> ArmAsync(string action, string control, int x, int y, double? untilMs)
     {
         var until = untilMs is { } value ? value.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) : "null";
@@ -99,13 +140,16 @@ public sealed partial class CloudDevice
     }
 
     private async Task<CloudDelivery> SendWithGrantAsync(string action, string control, int x, int y,
-        Dictionary<string, object?> fields, double? untilMs)
+        Dictionary<string, object?> fields, double? untilMs, long generation)
     {
-        await _grant.WaitAsync().ConfigureAwait(false);
+        if (!Current(generation)) return CloudDelivery.Skipped;
+        await _grant.WaitAsync(_life.Token).ConfigureAwait(false);
         try
         {
+            if (!Current(generation)) return CloudDelivery.Skipped;
             var grant = await ArmAsync(action, control, x, y, untilMs).ConfigureAwait(false);
             if (grant is null) return CloudDelivery.Refused;
+            if (!Current(generation)) return CloudDelivery.Skipped;
             fields["timestamp"] = grant.Token;
             fields["modifiers"] = grant.Modifiers;
             if (action != "down")
@@ -117,7 +161,13 @@ public sealed partial class CloudDevice
             var method = action == "wheel" || control.StartsWith("mouse", StringComparison.Ordinal)
                 ? "Input.dispatchMouseEvent" : "Input.dispatchKeyEvent";
             await Require.Page.SendAsync(method, fields, 4000).ConfigureAwait(false);
-            return await ReceiptAsync(action, control, grant.Token).ConfigureAwait(false);
+            try { return await ReceiptAsync(action, control, grant.Token).ConfigureAwait(false); }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            {
+                Interlocked.Increment(ref _errors);
+                Report("cloud.sendError", $"{action} receipt {error.GetType().Name}");
+                return CloudDelivery.Ambiguous;
+            }
         }
         finally { _grant.Release(); }
     }

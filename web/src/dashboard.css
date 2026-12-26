@@ -6,6 +6,8 @@
 .head-map { position: relative; display: flex; align-items: center; }
 .head-map svg { position: absolute; left: 9px; color: var(--green-text); pointer-events: none; }
 .head-map select { border-radius: 10px; padding-left: 30px; min-width: 130px; }
+.cloud-switch { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.cloud-label { color: var(--dim); font-size: 12px; white-space: nowrap; }
 .dashboard .discovery-icon { width: 18px; height: 18px; object-fit: contain; }
 .dashboard { height: 100%; }
 .dashboard-inner { width: min(100%, 1024px); margin-inline: auto; padding: 0 32px 24px; display: grid; gap: 18px; }

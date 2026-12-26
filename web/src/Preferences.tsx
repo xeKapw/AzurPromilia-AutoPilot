@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { AppWindow, Check, Cloud as CloudIcon, FolderOpen, HardDrive, Keyboard, Languages, Map, Monitor, Palette, RefreshCw, RotateCcw, Settings2 } from 'lucide-react'
+import { AppWindow, Check, Cloud as CloudIcon, FolderOpen, HardDrive, Keyboard, Languages, LoaderCircle, Map, Monitor, Palette, RefreshCw, RotateCcw, Settings2 } from 'lucide-react'
 import { receive, request, useActive, useSnapshot } from './bridge'
 import { ThirdParty } from './Diagnostics'
 import { UpdatePanel } from './UpdatePanel'
-import type { Channel, CloudSettings, CloudStatus, CombatDisplay, Commands, DeviceOptions, Settings, WindowItem } from './model'
+import type { Channel, CloudSettings, CombatDisplay, Commands, DeviceOptions, Settings, WindowItem } from './model'
 import { t, time } from './text'
 import { Blank, Caption, Dialog, Fact, Field, IconButton, notify, Numeric, report, Segments, Switch, useAction, validNumber } from './ui'
 import { useWorkspace } from './workspace'
@@ -132,20 +132,23 @@ function Device({ settings, update }: SectionProps) {
 }
 
 function Cloud({ settings, update }: SectionProps) {
-  const [status, setStatus] = useState<CloudStatus | null>(null)
+  const { home, cloud: cloudState, cloudError, cloudPending, cloudConnect, cloudDisconnect, cloudLogin, starting, savingSettings } = useWorkspace()
   const { busy, run } = useAction()
+  const active = useActive()
   const cloud: CloudSettings = {
     enabled: !!settings.cloud?.enabled,
     browserPath: settings.cloud?.browserPath ?? '',
     profileDirectory: settings.cloud?.profileDirectory ?? '',
   }
   const set = (fields: Partial<CloudSettings>) => update({ cloud: { ...cloud, ...fields } })
-  const off = busy || !cloud.enabled
-  useEffect(() => {
-    let live = true
-    request('cloudStatus').then(next => { if (live) setStatus(next) }, report)
-    return () => { live = false }
-  }, [])
+  const saved = home?.settings.cloud
+  const draftChanged = cloud.enabled !== !!saved?.enabled || cloud.browserPath !== (saved?.browserPath ?? '') ||
+    cloud.profileDirectory !== (saved?.profileDirectory ?? '')
+  const blocked = busy || active || starting || savingSettings || cloudPending !== ''
+  const connect = cloudState.runtimeEnabled && !cloudState.connected && !cloudState.restartRequired && !draftChanged && !blocked
+  const disconnect = cloudState.runtimeEnabled && cloudState.connected && !blocked
+  const login = cloudState.runtimeEnabled && !cloudState.connected && !cloudState.restartRequired && !draftChanged && !blocked
+  const tone = cloudState.ready ? 'tag good' : cloudState.restartRequired || cloudState.state === 'error' ? 'tag warning' : 'tag'
   return <section className="panel panel-section stack">
     <Caption>{t('settings.cloud')}</Caption>
     <Switch label={t('settings.cloudEnabled')} help={t('settings.cloudEnabledHelp')} checked={cloud.enabled}
@@ -158,18 +161,31 @@ function Cloud({ settings, update }: SectionProps) {
       <input value={cloud.profileDirectory} placeholder={t('settings.cloudProfilePlaceholder')}
         onChange={e => set({ profileDirectory: e.target.value })} />
     </Field>
-    <div className="h-stack">
-      <button className="button primary" disabled={off} onClick={() => run(async () => {
-        setStatus(await request('cloudConnect'))
-      })}>{t('settings.cloudConnect')}</button>
-      <button className="button" disabled={off} onClick={() => run(async () => {
-        setStatus(await request('cloudDisconnect'))
-      })}>{t('settings.cloudDisconnect')}</button>
-      <button className="button" disabled={off} onClick={() => run(async () => {
-        await request('cloudLoginWindow')
-      })}>{t('settings.cloudLogin')}</button>
+    <div className="h-stack" style={{ flexWrap: 'wrap' }}>
+      <button className="button primary" disabled={!connect} onClick={() => void run(cloudConnect)}>
+        {cloudPending === 'connect' && <LoaderCircle className="spin" size={15} />}
+        {t(cloudPending === 'connect' ? 'cloud.pending.connect' : 'settings.cloudConnect')}
+      </button>
+      <button className="button" disabled={!disconnect} onClick={() => void run(cloudDisconnect)}>
+        {cloudPending === 'disconnect' && <LoaderCircle className="spin" size={15} />}
+        {t(cloudPending === 'disconnect' ? 'cloud.pending.disconnect' : 'settings.cloudDisconnect')}
+      </button>
+      <button className="button" disabled={!login} onClick={() => void run(cloudLogin)}>
+        {cloudPending === 'login' && <LoaderCircle className="spin" size={15} />}
+        {t(cloudPending === 'login' ? 'cloud.pending.login' : 'settings.cloudLogin')}
+      </button>
     </div>
-    {status && <p role="status">{t(status.connected ? 'settings.cloudConnected' : 'settings.cloudDisconnected')} · {t(status.phaseKey)}</p>}
+    <div className="stack">
+      {!cloudState.loaded && cloudPending === '' ? <p role="status">{t('common.loading')}</p> : <div className="h-stack" style={{ flexWrap: 'wrap' }}>
+        <span className={tone} role="status">{t(cloudState.labelKey)}</span>
+        {cloudState.loaded && cloudState.detailKey && <small>{t(cloudState.detailKey)}</small>}
+      </div>}
+      {cloudError && <p className="warning" role="alert">{t('cloud.statusError')}</p>}
+      <small>{t(cloudState.savedEnabled ? 'cloud.saved.cloud' : 'cloud.saved.local')}</small>
+      {cloudState.loaded && <small>{t(cloudState.runtimeEnabled ? 'cloud.runtime.cloud' : 'cloud.runtime.local')}</small>}
+      {cloudState.restartRequired && <p className="warning">{t('cloud.restartPending')}</p>}
+      {draftChanged && <p className="warning">{t('cloud.draftPending')}</p>}
+    </div>
     <small>{t('settings.cloudHint')}</small>
   </section>
 }

@@ -12,6 +12,7 @@ public enum CloudPhase
     Unknown,
     Outside,
     Lobby,
+    Loading,
     Resume,
     Start,
     Login,
@@ -19,6 +20,14 @@ public enum CloudPhase
     Error,
     Ended,
     Play,
+}
+
+public sealed record CloudSurface(double Stamp, double X, double Y, double Width, double Height, int VideoWidth, int VideoHeight)
+{
+    public bool Matches(CloudSurface other) =>
+        Stamp == other.Stamp &&
+        Math.Abs(X - other.X) < 0.5 && Math.Abs(Y - other.Y) < 0.5 &&
+        Math.Abs(Width - other.Width) < 0.5 && Math.Abs(Height - other.Height) < 0.5;
 }
 
 // 专用 Edge 进程 + 页面 CDP 会话 + 两个注入脚本。
@@ -30,6 +39,7 @@ public sealed class CloudBrowser : IAsyncDisposable
     public static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(45);
     // 连接后等页面稳定到可判定阶段的上限：与端口/页面超时同量级，不另造第三套数字。
     public static readonly TimeSpan ReadyTimeout = TimeSpan.FromSeconds(8);
+    public static readonly TimeSpan StreamTimeout = TimeSpan.FromSeconds(60);
     public static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(2);
 
     private readonly Process _process;
@@ -41,6 +51,7 @@ public sealed class CloudBrowser : IAsyncDisposable
     public string ProfileDirectory { get; }
     public CloudCdp Page => _page;
     public bool IsOpen => _page.IsOpen;
+    public event Action? InputFocusLost;
 
     private CloudBrowser(Process process, CloudCdp page, int port, string executablePath, string profileDirectory)
     {
@@ -49,6 +60,22 @@ public sealed class CloudBrowser : IAsyncDisposable
         Port = port;
         ExecutablePath = executablePath;
         ProfileDirectory = profileDirectory;
+        _page.Event += OnPageEvent;
+    }
+
+    private void OnPageEvent(string name, JsonElement args)
+    {
+        if (name != "Runtime.consoleAPICalled" || args.ValueKind != JsonValueKind.Object ||
+            !args.TryGetProperty("args", out var items) || items.ValueKind != JsonValueKind.Array) return;
+        foreach (var item in items.EnumerateArray())
+        {
+            if (item.TryGetProperty("value", out var value) && value.ValueKind == JsonValueKind.String &&
+                value.GetString() == "__apapCloudFocusLost__")
+            {
+                InputFocusLost?.Invoke();
+                return;
+            }
+        }
     }
 
     // 起一个用专用 profile 的浏览器并连到它的页面。profile 决定登录态，同一目录只能有一个进程在用。
@@ -82,6 +109,8 @@ public sealed class CloudBrowser : IAsyncDisposable
         catch
         {
             Kill(process);
+            try { process.Dispose(); }
+            catch (InvalidOperationException) { }
             throw;
         }
     }
@@ -186,6 +215,7 @@ public sealed class CloudBrowser : IAsyncDisposable
     private async Task PrepareAsync(CancellationToken cancel)
     {
         await _page.SendAsync("Page.enable", null, 5000, cancel).ConfigureAwait(false);
+        await _page.SendAsync("Runtime.enable", null, 5000, cancel).ConfigureAwait(false);
         await _page.SendAsync("Emulation.setFocusEmulationEnabled", new { enabled = true }, 5000, cancel).ConfigureAwait(false);
         // 视口强制 1920×1080（16:9）：云串流的画布分辨率跟着视口走，窗口内实际可视高度只有 907 时
         // 画布会变成 1896×906（约 2.09:1），云守卫按 16:9 判定就没有稳帧表面。这层按会话生效，断开即清。
@@ -201,11 +231,25 @@ public sealed class CloudBrowser : IAsyncDisposable
 
         var current = await _page.EvaluateAsync("location.href", 4000, cancel).ConfigureAwait(false);
         var href = current is { ValueKind: JsonValueKind.String } hrefValue ? hrefValue.GetString() ?? "" : "";
-        if (!href.StartsWith(Origin, StringComparison.OrdinalIgnoreCase))
-            await _page.SendAsync("Page.navigate", new Dictionary<string, object?> { ["url"] = LobbyUrl }, 10000, cancel).ConfigureAwait(false);
+        if (!IsOrigin(href))
+        {
+            var navigated = await _page.SendAsync("Page.navigate",
+                new Dictionary<string, object?> { ["url"] = LobbyUrl }, 10000, cancel).ConfigureAwait(false);
+            if (navigated is { } result && result.TryGetProperty("errorText", out var error) &&
+                error.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(error.GetString()))
+                throw new DataError("cloud.pageTargetTimeout");
+        }
         // 已有页面（刷新/复用）注入才生效；新导航由上面的 document-start 注入负责，这里不做无谓等待。
-        if (href.StartsWith(Origin, StringComparison.OrdinalIgnoreCase))
+        if (IsOrigin(href))
             await _page.EvaluateAsync(payload, 4000, cancel).ConfigureAwait(false);
+    }
+
+    private static bool IsOrigin(string? href)
+    {
+        if (!Uri.TryCreate(href, UriKind.Absolute, out var uri)) return false;
+        return string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(uri.Host, "azurpromilia.manjuu.com", StringComparison.OrdinalIgnoreCase) &&
+            uri.IsDefaultPort;
     }
 
     // 打开一个用户自己操作的登录窗口：同一个 profile、同一站点，登录态与程序连接时共享。
@@ -234,15 +278,30 @@ public sealed class CloudBrowser : IAsyncDisposable
 
     // 稳帧表面是否就绪（注入脚本量出的 16:9 画面区域，代表可以取帧与输入）。
     public async Task<bool> HasSurfaceAsync(CancellationToken cancel = default)
+        => await SurfaceAsync(cancel).ConfigureAwait(false) is not null;
+
+    public async Task<CloudSurface?> SurfaceAsync(CancellationToken cancel = default)
     {
-        var value = await _page.EvaluateAsync("!!(window.__apapCloud && window.__apapCloud.surface())", 4000, cancel).ConfigureAwait(false);
-        return value is { ValueKind: JsonValueKind.True };
+        var value = await _page.EvaluateAsync("window.__apapCloud ? window.__apapCloud.surface() : null", 4000, cancel).ConfigureAwait(false);
+        if (value is not { ValueKind: JsonValueKind.Object } item ||
+            !item.TryGetProperty("stamp", out var stamp) || stamp.ValueKind != JsonValueKind.Number ||
+            !item.TryGetProperty("x", out var x) || x.ValueKind != JsonValueKind.Number ||
+            !item.TryGetProperty("y", out var y) || y.ValueKind != JsonValueKind.Number ||
+            !item.TryGetProperty("width", out var width) || width.ValueKind != JsonValueKind.Number ||
+            !item.TryGetProperty("height", out var height) || height.ValueKind != JsonValueKind.Number)
+            return null;
+        double w = width.GetDouble(), h = height.GetDouble();
+        if (w < 16 || h < 9) return null;
+        int videoWidth = item.TryGetProperty("videoWidth", out var vw) && vw.ValueKind == JsonValueKind.Number ? (int)vw.GetDouble() : 0;
+        int videoHeight = item.TryGetProperty("videoHeight", out var vh) && vh.ValueKind == JsonValueKind.Number ? (int)vh.GetDouble() : 0;
+        return new CloudSurface(stamp.GetDouble(), x.GetDouble(), y.GetDouble(), w, h, videoWidth, videoHeight);
     }
 
     public static CloudPhase Parse(string? phase) => phase switch
     {
         "outside" => CloudPhase.Outside,
         "lobby" => CloudPhase.Lobby,
+        "loading" => CloudPhase.Loading,
         "resume" => CloudPhase.Resume,
         "start" => CloudPhase.Start,
         "login" => CloudPhase.Login,
@@ -261,9 +320,7 @@ public sealed class CloudBrowser : IAsyncDisposable
         CloudPhase.Error => "cloud.phase.error",
         CloudPhase.Ended => "cloud.phase.ended",
         CloudPhase.Play => "cloud.phase.play",
-        // 就绪与未就绪不能共用一个键：lobby 是「正在加载」，有开始/继续按钮的 resume/start 与串流中的 play 才算就绪。
-        CloudPhase.Lobby => "cloud.phase.lobby",
-        CloudPhase.Resume or CloudPhase.Start => "cloud.phase.play",
+        CloudPhase.Lobby or CloudPhase.Loading or CloudPhase.Resume or CloudPhase.Start => "cloud.phase.lobby",
         CloudPhase.Outside => "cloud.phase.outside",
         _ => "cloud.phase.unknown",
     };
@@ -282,18 +339,27 @@ public sealed class CloudBrowser : IAsyncDisposable
     // 只关自己启动的那个进程。不同 profile 的 Edge 是独立进程，不会误杀用户自己的浏览器。
     public async ValueTask DisposeAsync()
     {
-        if (_scriptId is { Length: > 0 } id && _page.IsOpen)
+        _page.Event -= OnPageEvent;
+        try
         {
-            try { await _page.SendAsync("Page.removeScriptToEvaluateOnNewDocument", new Dictionary<string, object?> { ["identifier"] = id }, 1500).ConfigureAwait(false); }
-            catch (Exception ex) when (ex is CloudCdpException or TimeoutException or WebSocketException or OperationCanceledException or ObjectDisposedException) { }
+            if (_scriptId is { Length: > 0 } id && _page.IsOpen)
+            {
+                try { await _page.SendAsync("Page.removeScriptToEvaluateOnNewDocument", new Dictionary<string, object?> { ["identifier"] = id }, 1500).ConfigureAwait(false); }
+                catch (Exception ex) when (ex is CloudCdpException or TimeoutException or WebSocketException or OperationCanceledException or ObjectDisposedException) { }
+            }
+            try { await _page.DisposeAsync().ConfigureAwait(false); }
+            catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or ObjectDisposedException) { }
         }
-        try { await _page.DisposeAsync().ConfigureAwait(false); }
-        catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or ObjectDisposedException) { }
-        // 先请浏览器自己退出（WM_CLOSE）：Chromium 只有在正常退出时才把会话 cookie 落盘，
-        // 直接杀进程会让下一次启动掉回未登录。
-        Close(_process);
-        var portFile = Path.Combine(ProfileDirectory, "DevToolsActivePort");
-        try { if (File.Exists(portFile)) File.Delete(portFile); } catch (IOException) { }
+        finally
+        {
+            // 先请浏览器自己退出（WM_CLOSE）：Chromium 只有在正常退出时才把会话 cookie 落盘，
+            // 直接杀进程会让下一次启动掉回未登录。
+            Close(_process);
+            try { _process.Dispose(); }
+            catch (InvalidOperationException) { }
+            var portFile = Path.Combine(ProfileDirectory, "DevToolsActivePort");
+            try { if (File.Exists(portFile)) File.Delete(portFile); } catch (IOException) { }
+        }
     }
 
     public static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(5);

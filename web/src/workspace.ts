@@ -1,7 +1,7 @@
 import { isFarm } from './map/discoveryFilters'
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { desktop, receive, request } from './bridge'
-import type { Atlas, Discovery, HistoryGroup, HistoryRow, Home, Job, ReviewState, Settings, Summary, TrackPage, SavedPlan, UpdateStatus, WorkflowResult } from './model'
+import type { Atlas, CloudSettings, CloudStatus, Discovery, HistoryGroup, HistoryRow, Home, Job, ReviewState, Settings, Summary, TrackPage, SavedPlan, UpdateStatus, WorkflowResult } from './model'
 import { message, t } from './text'
 import { notify, report } from './ui'
 import { usePatrol, useToday } from './map/usePatrol'
@@ -17,6 +17,68 @@ export type Preferences = 'appearance' | 'device' | 'cloud' | 'keys' | 'map' | '
 export type HistoryTab = 'history' | 'discoveries'
 export type Highlight = { row: Pick<HistoryRow, "mapId" | "routeId"> & { emptyMap?: boolean }; track: TrackPage[]; plans: SavedPlan[]; loaded: boolean }
 type DiscoveryTarget = { group?: 'patrol' | 'farm'; mapId?: string; mark?: Discovery }
+export type CloudState = 'off' | 'restart' | 'loading' | 'connecting' | 'login' | 'queue' | 'entering' | 'ready' | 'error'
+export type CloudPending = '' | 'connect' | 'disconnect' | 'login'
+export type CloudView = {
+  loaded: boolean
+  state: CloudState
+  labelKey: string
+  detailKey: string
+  savedEnabled: boolean
+  runtimeEnabled: boolean
+  connected: boolean
+  restartRequired: boolean
+  ready: boolean
+  phase: string
+  phaseKey: string
+  captureId: number
+  fps: number
+  pending: CloudPending
+}
+
+function samePath(left: string | undefined, right: string | undefined) {
+  const normalize = (value: string | undefined) => (value ?? '').trim().replace(/[\\/]+/g, '\\')
+    .replace(/\\+$/, '').toLowerCase()
+  return normalize(left) === normalize(right)
+}
+
+export function cloudView(saved: CloudSettings | null | undefined, status: CloudStatus | undefined, pending: CloudPending): CloudView {
+  const savedEnabled = saved?.enabled === true
+  const runtimeEnabled = status?.enabled === true
+  const connected = status?.connected === true
+  const captureId = status?.captureId ?? 0
+  const fps = status?.fps ?? 0
+  const base = {
+    loaded: !!status, savedEnabled, runtimeEnabled, connected, pending, restartRequired: false, ready: false,
+    phase: status?.phase ?? '', phaseKey: status?.phaseKey ?? '', captureId, fps,
+  }
+  if (!status) return pending === 'connect'
+    ? { ...base, state: 'connecting', labelKey: 'cloud.state.connecting', detailKey: '' }
+    : { ...base, state: 'loading', labelKey: 'cloud.state.loading', detailKey: '' }
+  const pathsChanged = (savedEnabled || runtimeEnabled) &&
+    (!samePath(saved?.browserPath, status.browser) || !samePath(saved?.profileDirectory, status.profile))
+  const restartRequired = savedEnabled !== runtimeEnabled || pathsChanged
+  base.restartRequired = restartRequired
+  if (restartRequired) return { ...base, state: 'restart', labelKey: 'cloud.state.restart', detailKey: '' }
+  if (!runtimeEnabled) return { ...base, state: 'off', labelKey: 'cloud.state.off', detailKey: '' }
+  if (pending === 'connect') return { ...base, state: 'connecting', labelKey: 'cloud.state.connecting', detailKey: '' }
+  if (status.ready === true && captureId > 0)
+    return { ...base, state: 'ready', labelKey: 'cloud.state.ready', detailKey: '', ready: true }
+  if (!connected) return { ...base, state: 'error', labelKey: 'cloud.state.disconnected',
+    detailKey: status.phase !== 'Unknown' ? status.phaseKey : '' }
+  switch (status.phase.toLowerCase()) {
+    case 'loading': return { ...base, state: 'loading', labelKey: 'cloud.state.loading', detailKey: '' }
+    case 'play': return { ...base, state: 'loading', labelKey: 'cloud.state.loading', detailKey: '' }
+    case 'login': return { ...base, state: 'login', labelKey: 'cloud.state.login', detailKey: status.phaseKey }
+    case 'queue': return { ...base, state: 'queue', labelKey: 'cloud.state.queue', detailKey: status.phaseKey }
+    case 'start':
+    case 'resume':
+      return { ...base, state: 'entering', labelKey: 'cloud.state.entering', detailKey: '' }
+    case 'lobby': return { ...base, state: 'entering', labelKey: 'cloud.state.entering', detailKey: status.phaseKey }
+    case 'ended': return { ...base, state: 'error', labelKey: 'cloud.state.disconnected', detailKey: status.phaseKey }
+    default: return { ...base, state: 'error', labelKey: 'cloud.state.error', detailKey: status.phaseKey }
+  }
+}
 
 export function workflowResult(started: number, result: WorkflowResult, count: number, source?: Job['sourcePack'] | 'exportWorkflow' | 'exportPlaylist') {
   if (desktop) void request('workflowResult', { result, count, durationMs: Math.round(performance.now() - started),
@@ -37,6 +99,12 @@ export function useWorkspaceState() {
   const [attempt, retry] = useState(0)
   const [tab, setTab] = useState<Preferences>('device')
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>()
+  const [cloudStatus, setCloudStatus] = useState<CloudStatus>()
+  const [cloudPending, setCloudPending] = useState<CloudPending>('')
+  const [cloudError, setCloudError] = useState(false)
+  const cloudPendingRef = useRef<CloudPending>('')
+  const cloudSequence = useRef(0)
+  const cloudRuntime = useRef<Pick<CloudStatus, 'enabled' | 'profile' | 'browser'> | undefined>(undefined)
   const ready = !!home
   const resources = useReadiness(ready, page === 'home', !!home?.sessionChild)
   useEffect(() => {
@@ -108,6 +176,85 @@ export function useWorkspaceState() {
     }, err => { if (live) setFailure(message(err)) })
     return () => { live = false }
   }, [attempt])
+
+  const cloudWatching = ready && (cloudStatus ? cloudStatus.enabled : home?.settings.cloud?.enabled === true)
+  function observeCloudStatus(next: CloudStatus) {
+    cloudRuntime.current ??= { enabled: next.enabled, profile: next.profile, browser: next.browser }
+    setCloudStatus(next)
+    setCloudError(false)
+  }
+  useEffect(() => {
+    if (!ready) return
+    let live = true, busy = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    async function probe() {
+      if (!live || document.hidden || busy) return
+      if (cloudPendingRef.current) {
+        timer = setTimeout(probe, 1000)
+        return
+      }
+      busy = true
+      const sequence = ++cloudSequence.current
+      try {
+        const next = await request('cloudStatus')
+        if (live && sequence === cloudSequence.current) observeCloudStatus(next)
+      } catch {
+        if (live && sequence === cloudSequence.current) setCloudError(true)
+      } finally {
+        busy = false
+        if (live && cloudWatching) timer = setTimeout(probe, 5000)
+      }
+    }
+    void probe()
+    const visible = () => { if (!document.hidden) void probe() }
+    document.addEventListener('visibilitychange', visible)
+    return () => {
+      live = false
+      if (timer) clearTimeout(timer)
+      document.removeEventListener('visibilitychange', visible)
+    }
+  }, [ready, cloudWatching])
+
+  async function cloudAction(kind: 'connect' | 'disconnect', call: () => Promise<CloudStatus>) {
+    if (cloudPendingRef.current) return
+    cloudPendingRef.current = kind
+    setCloudPending(kind)
+    const sequence = ++cloudSequence.current
+    try {
+      const next = await call()
+      if (sequence === cloudSequence.current) observeCloudStatus(next)
+    } catch (error) {
+      if (sequence === cloudSequence.current) setCloudError(true)
+      throw error
+    } finally {
+      if (cloudPendingRef.current === kind) {
+        cloudPendingRef.current = ''
+        setCloudPending('')
+      }
+    }
+  }
+  const cloudConnect = () => cloudAction('connect', () => request('cloudConnect'))
+  const cloudDisconnect = () => cloudAction('disconnect', () => request('cloudDisconnect'))
+  async function cloudLogin() {
+    if (cloudPendingRef.current) return
+    cloudPendingRef.current = 'login'
+    setCloudPending('login')
+    try {
+      await request('cloudLoginWindow')
+      setCloudError(false)
+    } catch (error) {
+      setCloudError(true)
+      throw error
+    } finally {
+      cloudPendingRef.current = ''
+      setCloudPending('')
+    }
+  }
+  const runtimeStatus = cloudStatus && cloudRuntime.current ? {
+    ...cloudStatus, enabled: cloudRuntime.current.enabled,
+    profile: cloudRuntime.current.profile, browser: cloudRuntime.current.browser,
+  } : cloudStatus
+  const cloud = cloudView(home?.settings.cloud, runtimeStatus, cloudPending)
 
   const scrollToAtlas = useRef(false)
   const configure = (view: Preferences | 'atlas') => {
@@ -279,6 +426,7 @@ export function useWorkspaceState() {
   }
   return {
     updateStatus, setUpdateStatus, resources, japanese, switchJapanese, sessionLogin,
+    cloud, cloudError, cloudPending, cloudConnect, cloudDisconnect, cloudLogin,
     page, go, shareId, setShareId, tab, setTab, configure, scrollToAtlas, historyTab, setHistory, home, patrol, farmShiny, today, failure, retry: () => retry(n => n + 1),
     settingsEdits, setSettingsEdits, savingSettings, saveSettings,
     discoveryTarget, showDiscoveries, allDates, setAllDates, eggTarget, setEggTarget,

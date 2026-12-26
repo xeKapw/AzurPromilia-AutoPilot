@@ -285,10 +285,19 @@ internal sealed partial class Workbench
             case "resume":
             case "ping": return Snapshot(false);
             case "readiness":
+                bool runtime = RuntimeFiles.All(name => File.Exists(Path.Combine(AppContext.BaseDirectory, name)) ||
+                    File.Exists(Path.Combine(Environment.SystemDirectory, name)));
+                if (_cloud is not null)
+                    return new
+                    {
+                        Runtime = runtime,
+                        Display = _cloud.Ready && _cloud.Connected ? true : (bool?)null,
+                        Ocr = CheckOcr(_settings),
+                        Cloud = CloudStatus()
+                    };
                 return new
                 {
-                    Runtime = RuntimeFiles.All(name => File.Exists(Path.Combine(AppContext.BaseDirectory, name)) ||
-                        File.Exists(Path.Combine(Environment.SystemDirectory, name))),
+                    Runtime = runtime,
                     Display = OverlayWindow.MeetsDisplayRequirement(_settings.Device, _device.Status.WindowId),
                     Ocr = CheckOcr(_settings)
                 };
@@ -297,7 +306,7 @@ internal sealed partial class Workbench
                 using (System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
                     "https://aka.ms/vs/17/release/vc_redist.x64.exe") { UseShellExecute = true })) return true;
             case "windows": return GameDevice.Windows();
-            case "cloudStatus": return CloudStatus();
+            case "cloudStatus": return await CloudStatusAsync(cancel).ConfigureAwait(false);
             case "watchPreview": return true;
             case "screenshot": return SaveScreenshot();
             case "feedbackMark": return true; // Already stopped and queued by ReceiveControl.
@@ -504,6 +513,8 @@ internal sealed partial class Workbench
 
             if (command is "start" or "explore")
                 await _engine.WhenStopped(retiringOnly: true).WaitAsync(TimeSpan.FromSeconds(5), cancel).ConfigureAwait(false);
+            if (_cloud is not null && command is ("start" or "explore"))
+                await EnsureCloudReadyAsync(cancel).ConfigureAwait(false);
             switch (command)
             {
                 case "applyUpdate":

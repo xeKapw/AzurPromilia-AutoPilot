@@ -12,7 +12,7 @@ import Dashboard from './Dashboard'
 import { appearanceKey, currentIcon, iconUrl, readAppearance, readColorMode, resolveTheme } from './appearance'
 import { QuickAppearance, type AppearanceProps } from './AppearancePanel'
 import { OcrDialog } from './Readiness'
-import { SessionSwitch, SessionWindow } from './Session'
+import { CloudSwitch, SessionSwitch, SessionWindow } from './Session'
 
 const MapWorkspace = lazy(() => import('./map/MapWorkspace'))
 const EggWorkspace = lazy(() => import('./map/EggWorkspace'))
@@ -189,6 +189,7 @@ function Header({ appearance }: { appearance: AppearanceProps }) {
       time: new Date(data.hatchVisit).toLocaleString(undefined, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
     })}</small>}
     {page === 'home' && <SessionSwitch />}
+    {page === 'home' && <CloudSwitch />}
     {page === 'home' ? <MapPicker /> : <button className="device-link" onClick={() => configure('device')} title={`${t(status)} · ${t('settings.device')}`}>
       <Monitor size={16} /><i className={'dot ' + indicator} />
       <span>{t(status)}</span><ChevronRight size={14} />

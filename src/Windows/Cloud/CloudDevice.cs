@@ -14,40 +14,15 @@ public enum CloudDelivery { Delivered, Refused, Ambiguous, Skipped }
 public sealed partial class CloudDevice : IGameDevice
 {
     private const int GameWidth = 1920, GameHeight = 1080;
-    private const double ReleaseTimeoutSeconds = 2.0;
-    private const double ReleaseRetrySeconds = 0.15;
     private const int MaxTurnStep = 450;
     private const double WheelTickSeconds = 0.04;
-    // Same hard ceiling as InputLoop.MaxHoldMs: a press that nobody releases must expire on its own,
-    // so every mouse press is armed with this lease and the timer lifts it when the caller does not.
-    private const int MaxHoldMs = 2000;
 
     private static readonly double TicksToSeconds = 1.0 / Stopwatch.Frequency;
     private static double Now => Stopwatch.GetTimestamp() * TicksToSeconds;
 
-    private sealed class Press
-    {
-        public required string Id { get; init; }
-        public required double Stamp { get; init; }
-        public required double Owner { get; init; }
-        public required int X { get; init; }
-        public required int Y { get; init; }
-        public required bool IsKey { get; init; }
-        public required string Button { get; init; }
-        public CloudKey Key { get; init; }
-        public double Expires { get; set; }
-        public bool Releasing { get; set; }
-        public bool Superseded { get; set; }
-        public CancellationTokenSource? Timer { get; set; }
-        public Task? ReleaseTask { get; set; }
-        public Dictionary<string, object?>? Fields { get; init; }
-    }
-
     private volatile CloudBrowser? _browser;
     private readonly Channel<InputAction> _queue = Channel.CreateUnbounded<InputAction>(new UnboundedChannelOptions { SingleReader = true });
     private readonly CancellationTokenSource _life = new();
-    private readonly ConcurrentDictionary<string, Press> _held = new(StringComparer.Ordinal);
-    private readonly SemaphoreSlim _grant = new(1, 1);
     private readonly Task _pump;
     private readonly Action<string, string>? _log;
     private DeviceOptions _options = new();
@@ -56,10 +31,10 @@ public sealed partial class CloudDevice : IGameDevice
     private long _captureId;
     private long _captureBindings;
     private long _generation;
-    private long _revision;
-    private long _releasedRevision;
     private long _errors;
     private int _staleReported;
+    private int _surfaceReady;
+    private long _fpsBits;
     private volatile bool _closing;
     private int _disposed;
 
@@ -70,9 +45,8 @@ public sealed partial class CloudDevice : IGameDevice
     public CloudPhase Phase { get; private set; } = CloudPhase.Unknown;
     public bool Connected => _browser is { IsOpen: true };
 
-    // 就绪判据：有开始/继续按钮，或已经在串流里。lobby 只表示页面还在加载，不能当就绪。
-    // 只用于显示、连接结果与启动任务前的检查：轮询期 phase 会短暂掉回 lobby，不能拿它当运行期门（Drivable 不看它）。
-    public bool Ready => Phase is CloudPhase.Play or CloudPhase.Resume or CloudPhase.Start;
+    public bool Ready => Phase == CloudPhase.Play && Volatile.Read(ref _surfaceReady) != 0 &&
+        Volatile.Read(ref _captureId) != 0;
 
     // 连接由 ConnectAsync 建立（用户点「连接」或登录窗口关掉之后）；构造时只记住 profile 与浏览器路径。
     public CloudDevice(string profileDirectory, string? browserPath = null, Action<string, string>? log = null)
@@ -89,7 +63,7 @@ public sealed partial class CloudDevice : IGameDevice
         : this(browser.ProfileDirectory, browser.ExecutablePath, log)
     {
         ArgumentNullException.ThrowIfNull(browser);
-        _browser = browser;
+        AttachBrowser(browser);
     }
 
     private CloudBrowser Require => _browser ?? throw new DataError("cloud.notConnected");
@@ -98,25 +72,77 @@ public sealed partial class CloudDevice : IGameDevice
     // 单次探针不能当结论（页面加载与登录控件渲染有先后），这里探到阶段稳定或超时为止；超时还停在 lobby 就 reload 一次再探。
     public async Task<CloudPhase> ConnectAsync(CancellationToken cancel = default)
     {
-        if (_closing) throw new ObjectDisposedException(nameof(CloudDevice));
+        if (_closing || Volatile.Read(ref _inputClosed) != 0) throw new ObjectDisposedException(nameof(CloudDevice));
         if (_browser is not { IsOpen: true })
-            _browser = await CloudBrowser.StartAsync(ProfileDirectory, BrowserPath, null, cancel).ConfigureAwait(false);
+            AttachBrowser(await CloudBrowser.StartAsync(ProfileDirectory, BrowserPath, null, cancel).ConfigureAwait(false));
 
         var deadline = Now + CloudBrowser.ReadyTimeout.TotalSeconds;
         bool reloaded = false;
+        bool streamWait = false;
+        CloudPhase enteredPhase = CloudPhase.Unknown;
+        double enteredAt = double.NegativeInfinity;
+        int enters = 0;
         while (true)
         {
             cancel.ThrowIfCancellationRequested();
             var phase = await ProbeAsync(cancel).ConfigureAwait(false);
-            Apply(phase);
-            // Login 也要等：页面刚打开时按钮还写着「登录」，账号信息回来才变成开始/继续游戏（实测差 4-6 秒）。
-            // 所以未就绪三态（login/lobby/unknown）都继续探，直到超时才算结论。
+            if (phase is CloudPhase.Start or CloudPhase.Resume)
+            {
+                Apply(phase, surfaceReady: false);
+                if (!streamWait)
+                {
+                    streamWait = true;
+                    deadline = Now + CloudBrowser.StreamTimeout.TotalSeconds;
+                }
+                if ((phase != enteredPhase || Now - enteredAt >= 15) && enters < 3)
+                {
+                    enters++;
+                    enteredPhase = phase;
+                    enteredAt = Now;
+                    await EnterAsync(phase, cancel).ConfigureAwait(false);
+                }
+                if (Now >= deadline) return phase;
+                await Task.Delay(800, cancel).ConfigureAwait(false);
+                continue;
+            }
+            if (phase == CloudPhase.Loading)
+            {
+                Apply(phase, surfaceReady: false);
+                if (!streamWait)
+                {
+                    streamWait = true;
+                    deadline = Now + CloudBrowser.StreamTimeout.TotalSeconds;
+                }
+                if (Now >= deadline) return phase;
+                await Task.Delay(500, cancel).ConfigureAwait(false);
+                continue;
+            }
+            if (phase == CloudPhase.Play)
+            {
+                CloudSurface? surface;
+                try { surface = await Require.SurfaceAsync(cancel).ConfigureAwait(false); }
+                catch (Exception error) when (error is not OutOfMemoryException) { surface = null; }
+                if (surface is not null)
+                {
+                    Apply(CloudPhase.Play, surfaceReady: true);
+                    return CloudPhase.Play;
+                }
+                Apply(CloudPhase.Loading, surfaceReady: false);
+                if (!streamWait)
+                {
+                    streamWait = true;
+                    deadline = Now + CloudBrowser.StreamTimeout.TotalSeconds;
+                }
+                if (Now >= deadline) return CloudPhase.Loading;
+                await Task.Delay(300, cancel).ConfigureAwait(false);
+                continue;
+            }
+            Apply(phase, surfaceReady: false);
             if (phase is not (CloudPhase.Login or CloudPhase.Lobby or CloudPhase.Unknown)) return phase;
             if (Now >= deadline)
             {
                 if (reloaded) return phase;
                 reloaded = true;
-                // 页面还在加载且没人给结论：按 ok-ap 的做法刷一次再等一轮。
                 await ReloadAsync(phase, cancel).ConfigureAwait(false);
                 deadline = Now + CloudBrowser.ReadyTimeout.TotalSeconds;
             }
@@ -124,16 +150,17 @@ public sealed partial class CloudDevice : IGameDevice
         }
     }
 
-    // 只关自己起的那个浏览器；必须先确认按键都已放开（等待有界，关闭路径不重试）。
     public async Task DisconnectAsync()
     {
-        Interlocked.Increment(ref _generation);
-        Interlocked.Increment(ref _revision);
-        while (_queue.Reader.TryRead(out _)) { }
-        await ReleaseAllAsync(closing: true).ConfigureAwait(false);
+        InterruptInput(clearOwner: true, closeInput: false);
+        try { await WaitForReleaseAsync(CancellationToken.None).ConfigureAwait(false); }
+        catch (OperationCanceledException) { }
         var browser = _browser;
         _browser = null;
+        if (browser is not null) browser.InputFocusLost -= OnInputFocusLost;
         Phase = CloudPhase.Unknown;
+        MarkSurface(false);
+        DropLatest();
         _status = _status with { State = "device.idle" };
         if (browser is not null) await browser.DisposeAsync().ConfigureAwait(false);
     }
@@ -146,11 +173,34 @@ public sealed partial class CloudDevice : IGameDevice
         return value is { ValueKind: JsonValueKind.String } phase ? CloudBrowser.Parse(phase.GetString()) : CloudPhase.Unknown;
     }
 
-    // device.live 是运行循环读的门（Execution.PageCurrent），只有真就绪时才置。
-    private void Apply(CloudPhase phase)
+    private void Apply(CloudPhase phase, bool surfaceReady)
     {
         Phase = phase;
-        _status = _status with { State = Ready ? "device.live" : "device.starting" };
+        Volatile.Write(ref _surfaceReady, surfaceReady ? 1 : 0);
+        UpdateState();
+    }
+
+    internal void MarkSurface(bool ready)
+    {
+        Volatile.Write(ref _surfaceReady, ready ? 1 : 0);
+        if (Phase == CloudPhase.Play) UpdateState();
+    }
+
+    private void AttachBrowser(CloudBrowser browser)
+    {
+        _browser = browser;
+        browser.InputFocusLost += OnInputFocusLost;
+    }
+
+    private void OnInputFocusLost() => InterruptInput(clearOwner: false, closeInput: false);
+
+    private async Task EnterAsync(CloudPhase phase, CancellationToken cancel)
+    {
+        var name = phase == CloudPhase.Resume ? "resume" : "start";
+        await Require.Page.EvaluateAsync(
+            $"window.__apapCloudState ? window.__apapCloudState({{ action: 'enter', phase: '{name}' }}) : null",
+            4000, cancel).ConfigureAwait(false);
+        Report("cloud.phaseProbe", $"enter={name}");
     }
 
     private async Task ReloadAsync(CloudPhase phase, CancellationToken cancel)
@@ -177,12 +227,13 @@ public sealed partial class CloudDevice : IGameDevice
         HeldCount = _held.Count,
         InputErrors = Interlocked.Read(ref _errors),
         CaptureId = Volatile.Read(ref _captureId),
-        Fps = 0,
+        Fps = CaptureFps,
     };
 
-    // 云模式没有窗口前台：用户切走窗口、Edge 在后台跑时任务必须照常推进。
-    // 泵已经停了就不会再有任何动作发出去，此时必须自称不可驱动，让上层停在等待而不是空转。
-    private bool Drivable => !_closing && Volatile.Read(ref _owner) != 0 && Connected && !_pump.IsCompleted;
+    private double CaptureFps => BitConverter.Int64BitsToDouble(Interlocked.Read(ref _fpsBits));
+
+    private bool Drivable => !_closing && Volatile.Read(ref _inputClosed) == 0 &&
+        Volatile.Read(ref _owner) != 0 && Connected && Ready && !_pump.IsCompleted;
 
     public bool FocusWindow() => false;
 
@@ -224,29 +275,27 @@ public sealed partial class CloudDevice : IGameDevice
     {
         if (Interlocked.Exchange(ref _captureId, captureId) == captureId) return;
         if (captureId != 0) Interlocked.Exchange(ref _staleReported, 0);
+        UpdateState();
     }
+
+    private void UpdateState() => _status = _status with { State = Ready ? "device.live" : "device.starting" };
 
     public void Claim(long runId)
     {
-        if (_closing || runId <= 0) return;
+        if (_closing || Volatile.Read(ref _inputClosed) != 0 || runId <= 0) return;
         Volatile.Write(ref _owner, runId);
         Invalidate();
     }
 
     public void Revoke(long runId)
     {
-        if (runId == 0 || Interlocked.Read(ref _owner) != runId) return;
-        Volatile.Write(ref _owner, 0);
-        Invalidate();
+        RevokeInput(runId);
     }
-
-    public void BeginStopInput() => Invalidate();
-
-    public void StopInput() => Invalidate();
 
     public void Send(long runId, InputAction action)
     {
-        if (_closing || runId == 0 || Interlocked.Read(ref _owner) != runId) return;
+        if (_closing || Volatile.Read(ref _inputClosed) != 0 || runId == 0 ||
+            Interlocked.Read(ref _owner) != runId) return;
         if (action.Kind == InputKind.ReleaseAll) { Invalidate(); return; }
         // 上一帧画面识别出的动作不能驱动新画面；只有释放动作跨过这道边界。
         long bound = Volatile.Read(ref _captureId);
@@ -261,49 +310,25 @@ public sealed partial class CloudDevice : IGameDevice
         _queue.Writer.TryWrite(action);
     }
 
-    // 清空排队动作并让所有在按的东西走释放路径。急停与任务边界都走这里。
-    private void Invalidate()
-    {
-        Interlocked.Increment(ref _generation);
-        Interlocked.Increment(ref _revision);
-        while (_queue.Reader.TryRead(out _)) { }
-        _ = Task.Run(() => ReleaseAllAsync(closing: false));
-    }
-
-    // 急停：同步返回，不排 UI、不等 CDP、不抢授权锁（C7）。
-    public void EmergencyRelease()
-    {
-        Volatile.Write(ref _owner, 0);
-        Interlocked.Increment(ref _generation);
-        Interlocked.Increment(ref _revision);
-        while (_queue.Reader.TryRead(out _)) { }
-        _ = Task.Run(() => ReleaseAllAsync(closing: false));
-    }
-
-    // Waits for the release pass started by the last revocation to finish, the same contract as
-    // InputLoop.WaitForReleaseAsync. An empty _held is not the signal: a press whose up could not be
-    // confirmed stays registered, and that must not block manual takeover.
-    public async Task WaitForReleaseAsync(CancellationToken token)
-    {
-        long revision = Interlocked.Read(ref _revision);
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
-        limit.CancelAfter(TimeSpan.FromSeconds(ReleaseTimeoutSeconds));
-        while (Interlocked.Read(ref _releasedRevision) < revision)
-            await Task.Delay(8, limit.Token).ConfigureAwait(false);
-    }
-
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _closing = true;
         Interlocked.Increment(ref _generation);
-        Interlocked.Increment(ref _revision);
+        long revision = Interlocked.Increment(ref _revision);
         _queue.Writer.TryComplete();
-        try { ReleaseAllAsync(closing: true).Wait(TimeSpan.FromSeconds(ReleaseTimeoutSeconds)); }
+        try { _pump.Wait(TimeSpan.FromSeconds(ReleaseTimeoutSeconds)); }
         catch (AggregateException) { }
+        try { ReleaseAllAsync(closing: true, revision).GetAwaiter().GetResult(); }
+        catch (Exception error) when (error is not OutOfMemoryException) { }
         _life.Cancel();
-        _grant.Dispose();
-        _life.Dispose();
+        try { _pump.Wait(TimeSpan.FromSeconds(1)); }
+        catch (AggregateException) { }
+        if (_pump.IsCompleted)
+        {
+            _grant.Dispose();
+            _life.Dispose();
+        }
     }
 
     private async Task PumpAsync()
@@ -347,9 +372,10 @@ public sealed partial class CloudDevice : IGameDevice
         catch (OperationCanceledException) when (_life.IsCancellationRequested) { }
         finally
         {
-            // A pump that stops for any reason must not leave a press down: nothing else would ever
-            // release it, so the exit path lifts everything before it reports the stop.
-            try { await ReleaseAllAsync(closing: true).ConfigureAwait(false); }
+            try
+            {
+                await ReleaseAllAsync(closing: true, Interlocked.Read(ref _revision)).ConfigureAwait(false);
+            }
             catch (Exception error) { Debug.WriteLine(error); }
             Report("cloud.pumpStopped", _closing ? "closing" : "unexpected");
         }
@@ -357,17 +383,17 @@ public sealed partial class CloudDevice : IGameDevice
 
     private async Task<CloudDelivery> DispatchAsync(InputAction action, long generation)
     {
-        if (_closing || generation != Interlocked.Read(ref _generation)) return CloudDelivery.Skipped;
+        if (!Current(generation)) return CloudDelivery.Skipped;
         return action.Kind switch
         {
-            InputKind.Tap => await KeyPressAsync(action, hold: false).ConfigureAwait(false),
-            InputKind.Hold => await KeyPressAsync(action, hold: true).ConfigureAwait(false),
+            InputKind.Tap => await KeyPressAsync(action, hold: false, generation).ConfigureAwait(false),
+            InputKind.Hold => await KeyPressAsync(action, hold: true, generation).ConfigureAwait(false),
             InputKind.Release => await KeyReleaseAsync(action).ConfigureAwait(false),
-            InputKind.Press => await MouseClickAsync(action, move: false).ConfigureAwait(false),
-            InputKind.Click => await MouseClickAsync(action, move: true).ConfigureAwait(false),
-            InputKind.Drag => await MouseDragAsync(action).ConfigureAwait(false),
-            InputKind.Scroll => await MouseScrollAsync(action).ConfigureAwait(false),
-            InputKind.Turn => await TurnAsync(action).ConfigureAwait(false),
+            InputKind.Press => await MouseClickAsync(action, move: false, generation).ConfigureAwait(false),
+            InputKind.Click => await MouseClickAsync(action, move: true, generation).ConfigureAwait(false),
+            InputKind.Drag => await MouseDragAsync(action, generation).ConfigureAwait(false),
+            InputKind.Scroll => await MouseScrollAsync(action, generation).ConfigureAwait(false),
+            InputKind.Turn => await TurnAsync(action, generation).ConfigureAwait(false),
             _ => CloudDelivery.Skipped,
         };
     }
@@ -375,7 +401,7 @@ public sealed partial class CloudDevice : IGameDevice
     private static int Duration(InputAction action, int fallback, int max = 30000) =>
         Math.Clamp(action.DurationMs <= 0 ? fallback : action.DurationMs, 1, max);
 
-    private async Task<CloudDelivery> KeyPressAsync(InputAction action, bool hold)
+    private async Task<CloudDelivery> KeyPressAsync(InputAction action, bool hold, long generation)
     {
         if (!CloudKeys.TryResolve(action.Key, out var key))
         {
@@ -384,11 +410,11 @@ public sealed partial class CloudDevice : IGameDevice
             return CloudDelivery.Refused;
         }
         var id = "key:" + key.Code;
-        int duration = Duration(action, hold ? 300 : 45);
+        int duration = Duration(action, hold ? 300 : 45, MaxHoldMs);
         double deadline = Now + duration / 1000.0;
-        // Every press carries a lease: a hold uses its own duration, a tap the same bound as its delay.
-        var press = await PressAsync(id, isKey: true, button: "", key: key, x: 0, y: 0, untilEpochMs: EpochMs(deadline)).ConfigureAwait(false);
-        if (press is null) return CloudDelivery.Refused;
+        var press = await PressAsync(id, isKey: true, button: "", key: key, x: 0, y: 0,
+            untilEpochMs: EpochMs(deadline), generation).ConfigureAwait(false);
+        if (press is null) return CloudDelivery.Skipped;
         if (!hold)
         {
             await Task.Delay(duration).ConfigureAwait(false);
@@ -416,7 +442,7 @@ public sealed partial class CloudDevice : IGameDevice
         _ => "left",
     };
 
-    private async Task<CloudDelivery> MouseClickAsync(InputAction action, bool move)
+    private async Task<CloudDelivery> MouseClickAsync(InputAction action, bool move, long generation)
     {
         var button = Button(action.Key);
         int x = move ? Clamp(action.From.X, GameWidth) : -1, y = move ? Clamp(action.From.Y, GameHeight) : -1;
@@ -425,283 +451,75 @@ public sealed partial class CloudDevice : IGameDevice
         if (!move && _pointer is { } cursor) { x = cursor.X; y = cursor.Y; }
         if (x < 0 || y < 0) return CloudDelivery.Refused;
         int hold = Duration(action, action.Kind == InputKind.Press ? 55 : 80, MaxHoldMs);
-        // Mouse presses share the keyboard's hard ceiling: the lease lifts the button even if the
-        // release below never runs.
         var press = await PressAsync("mouse:" + button, isKey: false, button: button, key: default, x: x, y: y,
-            untilEpochMs: EpochMs(Now + MaxHoldMs / 1000.0)).ConfigureAwait(false);
-        if (press is null) return CloudDelivery.Refused;
+            untilEpochMs: EpochMs(Now + MaxHoldMs / 1000.0), generation).ConfigureAwait(false);
+        if (press is null) return CloudDelivery.Skipped;
         await Task.Delay(hold).ConfigureAwait(false);
         await ReleaseAsync(press, closing: false).ConfigureAwait(false);
         return CloudDelivery.Delivered;
     }
 
-    private async Task<CloudDelivery> MouseDragAsync(InputAction action)
+    private async Task<CloudDelivery> MouseDragAsync(InputAction action, long generation)
     {
         var button = Button(action.Key);
         int x0 = Clamp(action.From.X, GameWidth), y0 = Clamp(action.From.Y, GameHeight);
         int x1 = Clamp(action.To.X, GameWidth), y1 = Clamp(action.To.Y, GameHeight);
         if (x0 < 0 || y0 < 0 || x1 < 0 || y1 < 0) return CloudDelivery.Refused;
-        if (await MoveAsync(x0, y0).ConfigureAwait(false) is null) return CloudDelivery.Refused;
+        var start = await MoveAsync(x0, y0, null, generation).ConfigureAwait(false);
+        if (start is null or CloudDelivery.Skipped or CloudDelivery.Refused) return CloudDelivery.Refused;
         var press = await PressAsync("mouse:" + button, isKey: false, button: button, key: default, x: x0, y: y0,
-            untilEpochMs: EpochMs(Now + MaxHoldMs / 1000.0)).ConfigureAwait(false);
+            untilEpochMs: EpochMs(Now + MaxHoldMs / 1000.0), generation).ConfigureAwait(false);
         if (press is null) return CloudDelivery.Refused;
-        int ms = Duration(action, 280, MaxHoldMs);
-        int steps = Math.Max(1, (int)Math.Ceiling(ms / 1000.0 * 45));
-        var watch = Stopwatch.StartNew();
-        for (int i = 1; i <= steps; i++)
+        try
         {
-            double t = i / (double)steps;
-            int x = x0 + (int)Math.Round((x1 - x0) * t), y = y0 + (int)Math.Round((y1 - y0) * t);
-            int wait = (int)(ms * t - watch.ElapsedMilliseconds);
-            if (wait > 0) await Task.Delay(wait).ConfigureAwait(false);
-            await MoveAsync(x, y).ConfigureAwait(false);
+            int ms = Duration(action, 280, MaxHoldMs);
+            int steps = Math.Max(1, (int)Math.Ceiling(ms / 1000.0 * 45));
+            var watch = Stopwatch.StartNew();
+            for (int i = 1; i <= steps; i++)
+            {
+                double t = i / (double)steps;
+                int x = x0 + (int)Math.Round((x1 - x0) * t), y = y0 + (int)Math.Round((y1 - y0) * t);
+                int wait = (int)(ms * t - watch.ElapsedMilliseconds);
+                if (wait > 0) await Task.Delay(wait).ConfigureAwait(false);
+                if (!Current(generation)) break;
+                await MoveAsync(x, y, button, generation).ConfigureAwait(false);
+            }
         }
-        await ReleaseAsync(press, closing: false).ConfigureAwait(false);
+        finally { await ReleaseAsync(press, closing: false).ConfigureAwait(false); }
         return CloudDelivery.Delivered;
     }
 
-    private async Task<CloudDelivery> MouseScrollAsync(InputAction action)
+    private async Task<CloudDelivery> MouseScrollAsync(InputAction action, long generation)
     {
         if (action.Value == 0) return CloudDelivery.Delivered;
         int x = Clamp(action.From.X, GameWidth), y = Clamp(action.From.Y, GameHeight);
         if (x < 0 || y < 0) { x = _pointer?.X ?? GameWidth / 2; y = _pointer?.Y ?? GameHeight / 2; }
-        if (await MoveAsync(x, y).ConfigureAwait(false) is null) return CloudDelivery.Refused;
+        CloudDelivery? moved = null;
+        try { moved = await MoveAsync(x, y, null, generation).ConfigureAwait(false); }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            Interlocked.Increment(ref _errors);
+            Report("cloud.sendError", $"Scroll move {error.GetType().Name}");
+        }
+        if (moved == CloudDelivery.Skipped) return CloudDelivery.Skipped;
+        if (moved != CloudDelivery.Delivered) Report("cloud.sendRefused", $"Scroll move {moved?.ToString() ?? "null"}");
         int step = action.Value > 0 ? -120 : 120;
         for (int i = 0; i < Math.Abs(action.Value); i++)
         {
-            var delivery = await WheelAsync(x, y, step).ConfigureAwait(false);
-            if (delivery != CloudDelivery.Delivered) return delivery;
+            if (!Current(generation) || !Connected) break;
+            try
+            {
+                var delivery = await WheelAsync(x, y, step, generation).ConfigureAwait(false);
+                if (delivery != CloudDelivery.Delivered)
+                    Report("cloud.sendRefused", $"Scroll {delivery}");
+            }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            {
+                Interlocked.Increment(ref _errors);
+                Report("cloud.sendError", $"Scroll {error.GetType().Name}");
+            }
             await Task.Delay((int)(WheelTickSeconds * 1000)).ConfigureAwait(false);
         }
         return CloudDelivery.Delivered;
-    }
-
-
-    // 按下（键或鼠标键）：授权、派发、登记租期。同控件已按住时只延长租期，不重新派发 keydown。
-    private async Task<Press?> PressAsync(string id, bool isKey, string button, CloudKey key, int x, int y, double? untilEpochMs)
-    {
-        await _grant.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            if (_held.TryGetValue(id, out var existing) && existing.Expires > Now && !existing.Releasing)
-            {
-                if (untilEpochMs is { } extended) Schedule(existing, Now + Math.Max(0, (extended - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) / 1000.0));
-                return existing;
-            }
-            if (existing is not null)
-            {
-                // 同控件的新 press 顶掉旧的：复用同一条释放任务，避免定时器释放与本次释放各起一条 keyUp 循环。
-                // 最多等 400ms 的确认快路径；授权失败时旧键留在页面上由它自己的循环继续重试，不阻塞新按下。
-                existing.Superseded = true;
-                await Task.WhenAny(ReleaseAsync(existing, closing: false), Task.Delay(400)).ConfigureAwait(false);
-            }
-            var grant = await ArmAsync("down", id, x, y, untilEpochMs).ConfigureAwait(false);
-            if (grant is null) return null;
-
-            var fields = new Dictionary<string, object?>();
-            Dictionary<string, object?> payload;
-            if (isKey)
-            {
-                fields["type"] = "keyDown";
-                fields["key"] = key.Key;
-                fields["code"] = key.Code;
-                fields["windowsVirtualKeyCode"] = key.VirtualKey;
-                fields["autoRepeat"] = existing is not null;
-                fields["timestamp"] = grant.Token;
-                fields["modifiers"] = grant.Modifiers;
-                payload = fields;
-            }
-            else
-            {
-                fields["type"] = "mousePressed";
-                fields["x"] = grant.X;
-                fields["y"] = grant.Y;
-                fields["button"] = button;
-                fields["buttons"] = grant.Buttons;
-                fields["clickCount"] = 1;
-                fields["timestamp"] = grant.Token;
-                fields["modifiers"] = grant.Modifiers;
-                payload = fields;
-            }
-            var press = new Press
-            {
-                Id = id, Stamp = grant.Stamp, Owner = grant.Token,
-                X = grant.X, Y = grant.Y, IsKey = isKey, Button = button, Key = key, Fields = payload,
-            };
-            _held[id] = press;
-            try
-            {
-                await Require.Page.SendAsync(isKey ? "Input.dispatchKeyEvent" : "Input.dispatchMouseEvent", payload, 4000).ConfigureAwait(false);
-            }
-            catch
-            {
-                // 派发本身失败：按「回执丢失」处理，立刻走确认释放，绝不留挂键。
-                _ = ReleaseAsync(press, closing: false);
-                throw;
-            }
-            var delivery = await ReceiptAsync("down", id, grant.Token).ConfigureAwait(false);
-            if (delivery == CloudDelivery.Delivered && untilEpochMs is { } lease) Schedule(press, Now + (lease - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) / 1000.0);
-            if (delivery != CloudDelivery.Delivered) _ = ReleaseAsync(press, closing: false);
-            return press;
-        }
-        finally { _grant.Release(); }
-    }
-
-    private void Schedule(Press press, double deadline)
-    {
-        press.Expires = deadline;
-        press.Timer?.Cancel();
-        press.Timer?.Dispose();
-        var cts = CancellationTokenSource.CreateLinkedTokenSource(_life.Token);
-        press.Timer = cts;
-        _ = Task.Run(async () =>
-        {
-            try { await Task.Delay((int)Math.Max(0, (deadline - Now) * 1000), cts.Token).ConfigureAwait(false); }
-            catch (OperationCanceledException) { return; }
-            if (_held.TryGetValue(press.Id, out var current) && ReferenceEquals(current, press)) await ReleaseAsync(press, closing: false).ConfigureAwait(false);
-        });
-    }
-
-    private Task<bool> ReleaseAsync(Press press, bool closing)
-    {
-        press.Releasing = true;
-        var existing = press.ReleaseTask;
-        // Only a loop that is still running is joined; a finished one is never replayed, otherwise its
-        // stale result would stand in for a release the press still needs.
-        if (existing is { IsCompleted: false }) return AwaitRelease(existing, press);
-        var task = ReleaseCoreAsync(press, closing);
-        press.ReleaseTask = task;
-        return AwaitRelease(task, press);
-    }
-
-    private async Task<bool> AwaitRelease(Task task, Press press)
-    {
-        try
-        {
-            await task.WaitAsync(TimeSpan.FromSeconds(ReleaseTimeoutSeconds)).ConfigureAwait(false);
-            return !_held.TryGetValue(press.Id, out var current) || !ReferenceEquals(current, press);
-        }
-        catch (Exception error) when (error is not OutOfMemoryException) { return false; }
-    }
-
-    private enum ReleaseOutcome { Confirmed, Pending }
-
-    // 确认释放：向页面问「这个 token 还能不能抬」，拿到本次释放要用的坐标/修饰键后再派发 up。
-    // Only four outcomes end this loop: the device lifetime ends, the slot is displaced by a newer
-    // press, the browser is gone, or a closing pass already spent its single attempt. Everything else,
-    // a refused receipt or a failed round trip alike, is logged once and retried every 0.15 s, so a
-    // press stays registered until its up is confirmed instead of being dropped (C7).
-    private async Task ReleaseCoreAsync(Press press, bool closing)
-    {
-        int attempt = 0;
-        string problem = "";
-        try
-        {
-            // 被顶掉只有在槽位真的换成新 press 之后才算结束：新 press 授权失败时旧键还留在页面上，必须继续重试。
-            while (!_life.IsCancellationRequested && !Displaced(press))
-            {
-                attempt++;
-                if (!Connected)
-                {
-                    // 页面已经没了，不需要「确认」松键；放弃并交出槽位，不能留下无人重试的悬挂项。
-                    Forget(press);
-                    break;
-                }
-                ReleaseOutcome outcome;
-                try { outcome = await ReleaseOnceAsync(press).ConfigureAwait(false); }
-                catch (Exception error) when (error is not OutOfMemoryException)
-                {
-                    // One failed round trip is not a verdict on the page: keep the press and retry.
-                    outcome = ReleaseOutcome.Pending;
-                    problem = $" {error.GetType().Name}";
-                }
-                if (outcome == ReleaseOutcome.Confirmed) { Forget(press); break; }
-                if (attempt == 1)
-                {
-                    Interlocked.Increment(ref _errors);
-                    Report("cloud.releaseError", $"{press.Id} attempt=1{problem}");
-                }
-                // 之后每 10 次记一条：0.15s 周期下每秒 6-7 行会淹没诊断日志，重试次数只进 detail。
-                else if (attempt % 10 == 0) Report("cloud.releaseError", $"{press.Id} attempt={attempt}{problem}");
-                if (closing) break;
-                try { await Task.Delay((int)(ReleaseRetrySeconds * 1000), _life.Token).ConfigureAwait(false); }
-                catch (OperationCanceledException) { break; }
-            }
-        }
-        finally
-        {
-            press.Timer?.Cancel();
-            press.Timer?.Dispose();
-            press.Timer = null;
-        }
-    }
-
-    private async Task<ReleaseOutcome> ReleaseOnceAsync(Press press)
-    {
-        var expression = $"window.__apapCloud ? window.__apapCloud.releaseState({Json(press.Id)},{press.Stamp.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)},{press.Owner},{press.X},{press.Y}) : null";
-        var reply = await Require.Page.EvaluateAsync(expression, 3000).ConfigureAwait(false);
-        if (reply is { ValueKind: JsonValueKind.String } text && text.GetString() is "replaced" or "unpressed") return ReleaseOutcome.Confirmed;
-        if (reply is not { ValueKind: JsonValueKind.Object } grant) return ReleaseOutcome.Pending;
-        if (!grant.TryGetProperty("token", out var token) || token.ValueKind != JsonValueKind.Number) return ReleaseOutcome.Pending;
-        double owner = token.GetDouble();
-        var payload = new Dictionary<string, object?>();
-        if (press.IsKey)
-        {
-            payload["type"] = "keyUp";
-            payload["key"] = press.Key.Key;
-            payload["code"] = press.Key.Code;
-            payload["windowsVirtualKeyCode"] = press.Key.VirtualKey;
-            payload["timestamp"] = owner;
-            payload["modifiers"] = grant.TryGetProperty("modifiers", out var modifiers) ? modifiers.GetInt32() : 0;
-        }
-        else
-        {
-            payload["type"] = "mouseReleased";
-            payload["x"] = grant.TryGetProperty("x", out var gx) ? gx.GetInt32() : press.X;
-            payload["y"] = grant.TryGetProperty("y", out var gy) ? gy.GetInt32() : press.Y;
-            payload["button"] = press.Button;
-            payload["buttons"] = grant.TryGetProperty("buttons", out var buttons) ? buttons.GetInt32() : 0;
-            payload["clickCount"] = 1;
-            payload["timestamp"] = owner;
-            payload["modifiers"] = grant.TryGetProperty("modifiers", out var pm) ? pm.GetInt32() : 0;
-        }
-        await Require.Page.SendAsync(press.IsKey ? "Input.dispatchKeyEvent" : "Input.dispatchMouseEvent", payload, 4000).ConfigureAwait(false);
-        var receipt = await ReceiptAsync("up", press.Id, owner).ConfigureAwait(false);
-        return receipt == CloudDelivery.Delivered ? ReleaseOutcome.Confirmed : ReleaseOutcome.Pending;
-    }
-
-    // 槽位已经被同控件的新 press 占住（旧 press 的循环据此退出，新 press 接手后续释放）。
-    private bool Displaced(Press press) =>
-        press.Superseded && _held.TryGetValue(press.Id, out var current) && !ReferenceEquals(current, press);
-
-    // 只有确认释放或浏览器关闭时才把 press 移出 _held；当前记录已经不是它就不动（被新 press 顶掉了）。
-    private void Forget(Press press)
-    {
-        if (_held.TryGetValue(press.Id, out var current) && ReferenceEquals(current, press)) _held.TryRemove(press.Id, out _);
-    }
-
-    private async Task ReleaseAllAsync(bool closing)
-    {
-        long revision = Interlocked.Read(ref _revision);
-        var presses = _held.Values.ToArray();
-        if (presses.Length > 0)
-        {
-            await Task.WhenAll(presses.Select(p => ReleaseAsync(p, closing))).ConfigureAwait(false);
-            int confirmed = presses.Count(p => !_held.TryGetValue(p.Id, out var current) || !ReferenceEquals(current, p));
-            Report("cloud.releaseAll", $"confirmed={confirmed} unconfirmed={presses.Length - confirmed}");
-        }
-        // Passes can overlap: the marker only ever moves forward, so a slow pass cannot hide a newer one.
-        MarkReleased(revision);
-    }
-
-    private void MarkReleased(long revision)
-    {
-        long seen = Interlocked.Read(ref _releasedRevision);
-        while (revision > seen)
-        {
-            long prior = Interlocked.CompareExchange(ref _releasedRevision, revision, seen);
-            if (prior == seen) return;
-            seen = prior;
-        }
     }
 }

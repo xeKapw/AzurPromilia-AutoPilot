@@ -41,6 +41,11 @@
       "exclude": ["menuBadge","localTitle","loading"]
     },
     {
+      "id": "ap.title",
+      "any": ["startJourney"],
+      "exclude": ["minimap","loading"]
+    },
+    {
       "id": "ap.world",
         "any": ["minimap","combat","guideBook"],
       "exclude": ["loading"]
@@ -110,6 +115,7 @@
     "giftShape": {"anchor":"right","x":1580,"y":10,"w":140,"h":80},
     "closeShape": {"anchor":"right","x":1812,"y":1,"w":105,"h":103},
     "panelClose": {"anchor":"center","x":1290,"y":126,"w":374,"h":226},
+    "startJourney": {"anchor":"center","x":720,"y":830,"w":480,"h":100},
     "menu": {"anchor":"left","x":28,"y":22,"w":47,"h":50},
     "keys": {"anchor":"right","x":1760,"y":571,"w":120,"h":116},
     "enemy": {"anchor":"center","x":580,"y":8,"w":760,"h":127},

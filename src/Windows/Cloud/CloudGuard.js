@@ -24,8 +24,13 @@
   let lastSurface = null;
   let focusLost = true;
   let readyAt = 0;
+  let focusNoticeAt = -1000;
   const grants = new Map();   // 槽位 -> 授权
   const pressed = new Map();  // 控件 -> 最近一次确认按下
+  const clearTimer = g => {
+    if (g && g.timer) clearTimeout(g.timer);
+    if (g) g.timer = null;
+  };
 
   function measure(el) {
     const isVideo = el.tagName === 'VIDEO';
@@ -67,8 +72,16 @@
     const s = surface();
     if (!s) return null;
     if (!lastSurface || s.el !== lastSurface.el || s.host !== lastSurface.host) {
-      // 游戏画面换了元素（刷新/重连）：旧授权和按下记录全部作废。
-      if (lastSurface) { stamp = freshStamp(); grants.clear(); pressed.clear(); }
+      // 画面元素替换后旧授权立即失效，但原按下记录保留到 C# 补发受信抬起。
+      if (lastSurface) {
+        stamp = freshStamp();
+        grants.clear();
+        for (const press of pressed.values()) {
+          clearTimer(press);
+          press.detached = true;
+          press.expired = true;
+        }
+      }
       focusLost = true;
       readyAt = now() + 1500;
     }
@@ -76,15 +89,30 @@
     return s;
   }
 
+  function notifyFocusLost() {
+    focusLost = true;
+    const at = now();
+    if (at - focusNoticeAt < 250) return;
+    focusNoticeAt = at;
+    try { console.debug('__apapCloudFocusLost__'); } catch (_) { }
+  }
+
   // Welink 的键盘门控：窗口失焦或鼠标离开游戏区后，keydown 会被忽略，
   // 只能靠再次 focus / mousemove 到游戏区来恢复。
   addEventListener('blur', e => {
     if (e.target === window || (lastSurface && (e.target === lastSurface.el || e.target === lastSurface.host)))
-      focusLost = true;
+      notifyFocusLost();
   }, true);
   addEventListener('mouseleave', e => {
     if (lastSurface && (e.target === lastSurface.el || e.target === lastSurface.host))
-      focusLost = true;
+      notifyFocusLost();
+  }, true);
+  document.addEventListener('focusin', e => {
+    if (!lastSurface || !pressed.size) return;
+    if (editable(e.target) || !insideGame(lastSurface.host, e.target)) notifyFocusLost();
+  }, true);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden' && pressed.size) notifyFocusLost();
   }, true);
 
   const editable = el => !!(el && el.closest && el.closest('input,textarea,[contenteditable],iframe'));
@@ -130,6 +158,7 @@
     let mask = 0;
     for (const id of [...pressed.keys(), add]) {
       if (!id || id === remove) continue;
+      if (pressed.get(id)?.detached) continue;
       if (/^key:Control(Left|Right)$/.test(id)) mask |= 2;
       if (/^key:Alt(Left|Right)$/.test(id)) mask |= 1;
       if (/^key:Shift(Left|Right)$/.test(id)) mask |= 8;
@@ -139,7 +168,7 @@
   const buttonsOf = (add, remove) => {
     let mask = 0;
     for (const [id, bit] of [['mouse:left', 1], ['mouse:right', 2], ['mouse:middle', 4]])
-      if (id !== remove && (id === add || pressed.has(id))) mask |= bit;
+      if (id !== remove && (id === add || (pressed.has(id) && !pressed.get(id).detached))) mask |= bit;
     return mask;
   };
 
@@ -163,6 +192,7 @@
   Object.defineProperty(window, '__apapCloud', { value: {
     surface() {
       const s = currentSurface();
+      if (!s || now() < readyAt) return null;
       return s ? { stamp, x: s.x, y: s.y, width: s.width, height: s.height,
         videoWidth: s.el.tagName === 'VIDEO' ? s.el.videoWidth : s.el.width,
         videoHeight: s.el.tagName === 'VIDEO' ? s.el.videoHeight : s.el.height } : null;
@@ -170,7 +200,7 @@
 
     arm(action, id, px, py, untilMs) {
       const s = currentSurface();
-      if (!s) return null;
+      if (!s || now() < readyAt) return null;
       const key = id.startsWith('key:');
       const focus = key && action === 'down' ? keyboardFocus(s) : document.activeElement;
       const [x, y] = project(s, px, py);
@@ -184,28 +214,43 @@
     },
 
     releaseState(id, surfaceStamp, owner, px, py) {
-      currentSurface();
-      if (surfaceStamp !== stamp) return 'replaced';
+      const current = currentSurface();
       const pending = grants.get(slot('down', id));
       const g = pressed.get(id);
       if (pending && pending.id === id && pending.action === 'down' && (pending.token === owner || (g && g.token === owner)))
         grants.delete(slot('down', id));
-      if (!g || g.token !== owner) return 'unpressed';
-      if (!sameSurface(g) || !g.target.isConnected || (id.startsWith('mouse:') && !g.host.contains(g.target))) {
-        pressed.delete(id);
-        return 'replaced';
+      const owns = !!g && g.token === owner;
+      const key = id.startsWith('key:');
+      const live = owns && !g.detached && sameSurface(g);
+      const s = live ? { el: g.el, host: g.host } : current;
+      if (!key) {
+        const el = s?.el || (owns && g.target.isConnected ? g.el : null);
+        const r = el && measure(el);
+        if (!r) return 'wait';
+        const [x, y] = project(r, px, py);
+        return grant('up', id, {
+          ...(owns ? g : {}), owner, force: true, px, py,
+          releaseEl: el, releaseHost: s?.host || (owns ? g.host : null),
+          releaseTarget: owns && g.target && s?.host?.contains(g.target) ? g.target : el,
+        }, x, y);
       }
-      if (editable(g.target) || !focusSafe(g)) return null;
-      if (id.startsWith('key:')) return grant('up', id, { ...g, owner }, 0, 0);
-      const r = measure(g.el);
-      if (!r) return null;
-      // 抬起鼠标时优先用最后一次确认的坐标；被遮挡则退回按下时的坐标。
-      for (const [lx, ly] of [[px, py], [g.px, g.py]]) {
-        const [x, y] = project(r, lx, ly);
-        if (dragTarget(g.host, g.target, document.elementFromPoint(x, y)))
-          return grant('up', id, { ...g, owner, px: lx, py: ly }, x, y);
+      return grant('up', id, {
+        ...(owns ? g : {}), owner, force: true, px: 0, py: 0,
+        releaseEl: s?.el || (owns ? g.el : null),
+        releaseHost: s?.host || (owns ? g.host : null),
+        releaseTarget: owns ? g.focus || g.target : document.activeElement,
+      }, 0, 0);
+    },
+
+    cancelGrant(token) {
+      let removed = false;
+      for (const [key, g] of grants) {
+        if (g.token === token) {
+          grants.delete(key);
+          removed = true;
+        }
       }
-      return null;
+      return removed;
     },
 
     received(action, id, token) {
@@ -236,8 +281,54 @@
 
   const PRIMARY = { down: ['keydown', 'mousedown'], up: ['keyup', 'mouseup'], move: ['mousemove'], wheel: ['wheel'] };
 
+  function expiryRelease(g) {
+    if (pressed.get(g.id) !== g) return;
+    g.expired = true;
+    grants.delete(slot('down', g.id));
+    const target = g.focus || g.target || g.el;
+    if (!target) return;
+    if (g.id.startsWith('key:')) {
+      const event = new KeyboardEvent('keyup', {
+        key: g.domKey || '', code: g.domCode || '', bubbles: true, cancelable: true,
+        altKey: !!(g.modifiers & 1), ctrlKey: !!(g.modifiers & 2), shiftKey: !!(g.modifiers & 8),
+      });
+      try {
+        Object.defineProperty(event, 'keyCode', { get: () => g.virtualKeyCode || 0 });
+        Object.defineProperty(event, 'which', { get: () => g.virtualKeyCode || 0 });
+      } catch (_) { }
+      target.dispatchEvent(event);
+    } else {
+      target.dispatchEvent(new MouseEvent('mouseup', {
+        bubbles: true, cancelable: true, clientX: g.clientX || 0, clientY: g.clientY || 0,
+        button: g.button || 0, buttons: 0,
+        altKey: !!(g.modifiers & 1), ctrlKey: !!(g.modifiers & 2), shiftKey: !!(g.modifiers & 8),
+      }));
+    }
+  }
+
+  function rememberDown(g, event) {
+    if (pressed.has(g.id)) return;
+    g.domKey = event.key;
+    g.domCode = event.code;
+    g.virtualKeyCode = event.keyCode;
+    g.button = event.button;
+    g.clientX = event.clientX;
+    g.clientY = event.clientY;
+    pressed.set(g.id, g);
+    if (g.until != null) {
+      g.timer = setTimeout(() => {
+        g.timer = null;
+        expiryRelease(g);
+      }, Math.max(0, g.until - Date.now()));
+    }
+  }
+
   function guard(e) {
-    if (!e.isTrusted || e.timeStamp < now() + 30000) return;
+    if (!e.isTrusted) return;
+    if (e.timeStamp < now() + 30000) {
+      if (pressed.size) notifyFocusLost();
+      return;
+    }
     const eventTime = performance.timeOrigin + e.timeStamp;
     const s = currentSurface();
     let g = null;
@@ -246,12 +337,16 @@
     let allowed = false;
     if (g) {
       if (g.action === 'up') {
-        allowed = sameSurface(g) && focusSafe(g) && (key
-          ? g.id === 'key:' + e.code && insideGame(g.host, e.target) && e.target === document.activeElement
-          : atPoint(measure(g.el), g, e) && dragTarget(g.host, g.target, document.elementFromPoint(e.clientX, e.clientY)) &&
-            e.composedPath().includes(g.target));
-        if (PRIMARY.up.includes(e.type) || e.type === 'pointerup')
-          allowed = allowed && pressed.get(g.id) && pressed.get(g.id).token === g.owner;
+        const releaseEl = g.releaseEl || g.el;
+        if (key) allowed = g.id === 'key:' + e.code && (g.force || sameSurface(g));
+        else allowed = atPoint(measure(releaseEl), g, e) && (g.force || sameSurface(g)) &&
+          (!g.releaseHost || g.releaseHost.contains(e.target)) &&
+          (!g.releaseTarget || g.releaseTarget === e.target ||
+            !!(g.releaseTarget.contains && g.releaseTarget.contains(e.target)));
+        const currentPress = pressed.get(g.id);
+        if (e.type === 'keyup' || e.type === 'pointerup' || e.type === 'mouseup')
+          allowed = allowed && (!currentPress ? !!g.force :
+            currentPress.token === g.owner || (g.releaseStarted && currentPress.token === g.owner));
       } else {
         allowed = !!s && s.el === g.el && e.composedPath().includes(g.target) && (key
           ? g.id === 'key:' + e.code && g.focus === document.activeElement && insideGame(s.host, e.target)
@@ -267,10 +362,28 @@
         allowed = allowed && g.id === 'mouse:' + ['left', 'middle', 'right'][e.button];
       if (!key && PRIMARY[g.action].includes(e.type))
         allowed = allowed && e.buttons === buttonsOf(add, remove);
-      if (allowed && g.action === 'down' && e.type === 'pointerdown' && !pressed.has(g.id)) pressed.set(g.id, g);
+      if (allowed && g.action === 'down') rememberDown(g, e);
+      if (allowed && g.action === 'up' && (e.type === 'keyup' || e.type === 'pointerup' || e.type === 'mouseup')) {
+        g.releaseStarted = true;
+        if (e.type !== 'pointerup') {
+          clearTimer(pressed.get(g.id));
+          pressed.delete(g.id);
+        } else {
+          setTimeout(() => {
+            if (pressed.get(g.id)?.token === g.owner) {
+              clearTimer(pressed.get(g.id));
+              pressed.delete(g.id);
+            }
+          }, 300);
+        }
+        g.result = true;
+        setTimeout(() => grants.delete(slot('up', g.id)), 500);
+      }
       if (PRIMARY[g.action].includes(e.type)) {
-        if (allowed && g.action === 'down' && !pressed.has(g.id)) pressed.set(g.id, g);
-        if (allowed && g.action === 'up') pressed.delete(g.id);
+        if (allowed && g.action === 'up') {
+          clearTimer(pressed.get(g.id));
+          pressed.delete(g.id);
+        }
         g.result = !!allowed;
         if (g.notify) g.notify();
       }

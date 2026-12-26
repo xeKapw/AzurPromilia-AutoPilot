@@ -124,6 +124,9 @@ export type CloudSettings = { enabled: boolean; browserPath: string; profileDire
 export type CloudStatus = {
   enabled: boolean
   connected: boolean
+  ready: boolean
+  captureId: number
+  fps: number
   phase: string
   phaseKey: string
   profile: string
@@ -287,6 +290,7 @@ export type Snapshot = {
     fps: number
     inputErrors: number
     heldCount: number
+    captureId?: number
   }
   spatial?: SpatialFix | null
   heightObservation?: {

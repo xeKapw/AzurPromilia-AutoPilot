@@ -41,6 +41,7 @@ internal sealed partial class ScreenAnalysis(Frame frame, ScreenRules rules, Rea
             if (FlightKeys() is { } keycaps) hits["flying"] = keycaps;
         }
 
+        if (Shape("startJourney") is { } startJourney) hits["startJourney"] = startJourney;
         if (Shape("gift") is { } gift) hits["daily"] = gift;
         if (Shape("close") is { } close) hits["close"] = close;
         if (mini is null && Shape("envelope") is { } mail)

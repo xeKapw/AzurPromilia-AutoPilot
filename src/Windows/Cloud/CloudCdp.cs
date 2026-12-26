@@ -141,8 +141,17 @@ public sealed class CloudCdp : IDisposable, IAsyncDisposable
         _pending[id] = tcs;
         try
         {
-            await SendFrameAsync(id, method, parameters, cancel).ConfigureAwait(false);
-            return await tcs.Task.WaitAsync(TimeSpan.FromMilliseconds(timeoutMs), cancel).ConfigureAwait(false);
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+            limit.CancelAfter(timeoutMs);
+            try
+            {
+                await SendFrameAsync(id, method, parameters, limit.Token).ConfigureAwait(false);
+                return await tcs.Task.WaitAsync(limit.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancel.IsCancellationRequested)
+            {
+                throw new TimeoutException($"CDP {method} timed out after {timeoutMs}ms");
+            }
         }
         finally
         {
@@ -174,7 +183,8 @@ public sealed class CloudCdp : IDisposable, IAsyncDisposable
     }
 
     // Page.captureScreenshot 便捷封装：jpeg + 质量 quality，返回截图 base64（未解码的 data 字段）。
-    public async Task<string> CaptureScreenshotAsync(int quality = 80, int timeoutMs = 15000, CancellationToken cancel = default)
+    public async Task<string> CaptureScreenshotAsync(int quality = 80, int timeoutMs = 15000,
+        CloudSurface? surface = null, CancellationToken cancel = default)
     {
         if (quality is < 0 or > 100) throw new ArgumentOutOfRangeException(nameof(quality));
         var parameters = new Dictionary<string, object?>
@@ -183,6 +193,18 @@ public sealed class CloudCdp : IDisposable, IAsyncDisposable
             ["quality"] = quality,
             ["fromSurface"] = true,
         };
+        if (surface is not null)
+        {
+            parameters["clip"] = new Dictionary<string, object?>
+            {
+                ["x"] = surface.X,
+                ["y"] = surface.Y,
+                ["width"] = surface.Width,
+                ["height"] = surface.Height,
+                ["scale"] = 1,
+            };
+            parameters["captureBeyondViewport"] = false;
+        }
         var reply = await SendAsync("Page.captureScreenshot", parameters, timeoutMs, cancel).ConfigureAwait(false);
         string? data = reply is { } result && result.TryGetProperty("data", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() : null;
         return string.IsNullOrEmpty(data) ? throw new CloudCdpException(-32001, "Page.captureScreenshot returned no data") : data;
@@ -202,8 +224,19 @@ public sealed class CloudCdp : IDisposable, IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        bool sendLocked = false;
         try
         {
+            try
+            {
+                sendLocked = await _sendLock.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                try { _socket.Abort(); } catch (ObjectDisposedException) { }
+                await _sendLock.WaitAsync().ConfigureAwait(false);
+                sendLocked = true;
+            }
             if (_socket.State == WebSocketState.Open)
             {
                 using var close = new CancellationTokenSource(1000);
@@ -211,15 +244,19 @@ public sealed class CloudCdp : IDisposable, IAsyncDisposable
             }
         }
         catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or ObjectDisposedException) { }
-        _life.Cancel();
-        try { await _receiveLoop.WaitAsync(TimeSpan.FromMilliseconds(1000)).ConfigureAwait(false); }
-        catch (TimeoutException) { _socket.Abort(); }
-        catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or ObjectDisposedException) { }
-        if (_receiveLoop.IsCompleted)
+        finally
         {
-            _socket.Dispose();
-            _sendLock.Dispose();
-            _life.Dispose();
+            if (sendLocked) _sendLock.Release();
+            _life.Cancel();
+            try { await _receiveLoop.WaitAsync(TimeSpan.FromMilliseconds(1000)).ConfigureAwait(false); }
+            catch (TimeoutException) { try { _socket.Abort(); } catch (ObjectDisposedException) { } }
+            catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or ObjectDisposedException) { }
+            try { _socket.Dispose(); } catch (ObjectDisposedException) { }
+            if (_receiveLoop.IsCompleted)
+            {
+                _sendLock.Dispose();
+                _life.Dispose();
+            }
         }
     }
 
@@ -242,6 +279,7 @@ public sealed class CloudCdp : IDisposable, IAsyncDisposable
         await _sendLock.WaitAsync(cancel).ConfigureAwait(false);
         try
         {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
             await _socket.SendAsync(buffer.WrittenMemory, WebSocketMessageType.Text, true, cancel).ConfigureAwait(false);
         }
         finally

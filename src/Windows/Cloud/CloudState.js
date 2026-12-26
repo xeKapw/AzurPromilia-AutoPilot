@@ -17,6 +17,14 @@
   const ENDED = /游戏(?:已|异常)?退出(?:了|成功)?(?:$|[，。！？（(：:\s])|游戏已结束|串流已结束|其他设备.{0,18}(?:登录|连接)|(?:错误码|错误代码|返回码|code)\s*[:：]?\s*1020\b/i;
   const ENDED_ONLY = /^\s*[（(]?1020[)）]?\s*$/;
 
+  function surfaceReady() {
+    const api = window.__apapCloud;
+    if (!api || typeof api.surface !== 'function') return false;
+    const s = api.surface();
+    return !!s && s.width >= 16 && s.height >= 9 &&
+      Math.abs(s.width / s.height - 16 / 9) <= 0.025;
+  }
+
   function probe() {
     if (window !== top || location.origin !== ORIGIN) return { phase: 'outside' };
     const path = location.pathname.replace(/\/$/, '');
@@ -34,12 +42,12 @@
     const failed = texts.some(t => t.length < 160 && FAILED.test(t));
     const ended = texts.some(t => t.length < 240 && (ENDED.test(t) || ENDED_ONLY.test(t)));
 
-    let phase = path === '/cloudgame/play' ? 'play' : 'lobby';
+    let phase = path === '/cloudgame/play' ? (surfaceReady() ? 'play' : 'loading') : 'lobby';
     if (loginForm) phase = 'login';
     else if (queued) phase = 'queue';
     else if (ended) phase = 'ended';
     else if (failed) phase = 'error';
-    else if (phase === 'lobby') {
+    else if (path === '/cloudgame') {
       if (control('继续游戏')) phase = 'resume';
       else if (control('开始游戏')) phase = 'start';
       else if (LOBBY_LOGIN.some(control)) phase = 'login';
@@ -57,7 +65,7 @@
       location.assign('/cloudgame');
       return 'navigating';
     }
-    if (request.action === 'reload' && phase !== 'login' && phase !== 'queue') {
+    if (request.action === 'reload' && phase !== 'login' && phase !== 'queue' && phase !== 'loading') {
       location.reload();
       return 'reloading';
     }

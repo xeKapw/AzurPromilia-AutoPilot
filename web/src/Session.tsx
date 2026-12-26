@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ChevronDown, CircleCheck, Monitor, Volume1, Volume2, VolumeX } from 'lucide-react'
+import { ChevronDown, CircleCheck, Cloud as CloudIcon, LoaderCircle, LogIn, Monitor, Volume1, Volume2, VolumeX } from 'lucide-react'
 import { currentControlEpoch, receive, request, useActive, useSnapshot } from './bridge'
 import type { GameVolume, SessionCheck } from './model'
 import { t, windowsDetail } from './text'
-import { Dialog, notify, report, Switch } from './ui'
+import { Dialog, IconButton, notify, report, Switch, useAction } from './ui'
 import { useWorkspace } from './workspace'
 
 export async function copySession(text: string) {
@@ -117,6 +117,69 @@ export function SessionSwitch() {
       {check.canRepair && <p>{t('session.repairHint')}</p>}
     </Dialog>}
   </>
+}
+
+export function CloudSwitch() {
+  const { home, cloud, cloudError, cloudPending, cloudConnect, cloudDisconnect, cloudLogin, saveSettings, savingSettings, starting } = useWorkspace()
+  const running = useActive()
+  const { busy, run } = useAction()
+  const [confirm, setConfirm] = useState(false)
+  if (!home || home.sessionChild) return null
+  const saved = home.settings.cloud
+  const savedEnabled = saved?.enabled === true
+  const locked = busy || savingSettings || starting || running || cloudPending !== ''
+  const title = running ? t('settings.running') : undefined
+  const tone = cloud.ready ? 'tag good' : cloud.restartRequired || cloud.state === 'error' ? 'tag warning' : 'tag'
+  async function enable() {
+    if (!home || savingSettings) return
+    await run(async () => {
+      await saveSettings({ ...home.settings, cloud: {
+        enabled: true,
+        browserPath: saved?.browserPath ?? '',
+        profileDirectory: saved?.profileDirectory ?? '',
+      } })
+      setConfirm(false)
+      notify(t('home.cloud.restartPending'))
+    })
+  }
+  if (!cloud.loaded) return <div className="cloud-switch" role="group" aria-label={t('home.cloud.mode')}>
+    <span className="cloud-label">{t('home.cloud.mode')}</span>
+    <span className={cloudError ? 'tag warning' : 'tag'} role="status">{t(cloudError ? 'cloud.statusError' : 'cloud.state.loading')}</span>
+  </div>
+  if (!savedEnabled && !cloud.runtimeEnabled) return <>
+    <div className="cloud-switch" role="group" aria-label={t('home.cloud.mode')}>
+      <span className="cloud-label">{t('home.cloud.mode')}</span>
+      <button className="button compact" disabled={locked} title={title} onClick={() => setConfirm(true)}>
+        <CloudIcon size={15} />{t('settings.cloudEnabled')}
+      </button>
+    </div>
+    {confirm && <Dialog title={t('settings.cloudEnabled')} busy={busy || savingSettings} close={() => setConfirm(false)} footer={<>
+      <button className="button" disabled={busy || savingSettings} onClick={() => setConfirm(false)}>{t('common.cancel')}</button>
+      <button className="button primary" disabled={locked} onClick={() => void enable()}>{t('home.cloud.enableConfirm')}</button>
+    </>}>
+      <p>{t('home.cloud.enableHelp')}</p>
+    </Dialog>}
+  </>
+  const connect = cloud.runtimeEnabled && !cloud.connected && !cloud.restartRequired
+  const disconnect = cloud.runtimeEnabled && cloud.connected
+  const login = cloud.runtimeEnabled && !cloud.connected && !cloud.restartRequired
+  const detail = cloud.detailKey ? t(cloud.detailKey) : t(cloud.labelKey)
+  return <div className="cloud-switch" role="group" aria-label={t('home.cloud.mode')}>
+    <span className="cloud-label">{t('home.cloud.mode')}</span>
+    <span className={tone} role="status" title={detail}>{t(cloud.labelKey)}</span>
+    {connect && <button className="button primary compact" disabled={locked} title={title}
+      onClick={() => void run(cloudConnect)}>
+      {cloudPending === 'connect' ? <LoaderCircle className="spin" size={15} /> : <CloudIcon size={15} />}
+      {t(cloudPending === 'connect' ? 'cloud.pending.connect' : 'settings.cloudConnect')}
+    </button>}
+    {disconnect && <button className="button compact" disabled={locked} title={title}
+      onClick={() => void run(cloudDisconnect)}>
+      {cloudPending === 'disconnect' && <LoaderCircle className="spin" size={15} />}
+      {t(cloudPending === 'disconnect' ? 'cloud.pending.disconnect' : 'settings.cloudDisconnect')}
+    </button>}
+    {login && <IconButton icon={LogIn} label={t('settings.cloudLogin')} disabled={locked} onClick={() => void run(cloudLogin)} />}
+    {cloudError && <span className="tag warning" title={t('cloud.statusError')}>{t('cloud.statusShort')}</span>}
+  </div>
 }
 
 export function SessionRestore({ clean, change }: { clean: boolean; change: (value: boolean) => void }) {

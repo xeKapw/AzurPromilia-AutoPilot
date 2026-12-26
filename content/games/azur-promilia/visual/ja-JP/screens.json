@@ -1,5 +1,12 @@
 {
   "words": {
+    "startJourney": {
+      "area": "startJourney",
+      "positive": [
+        "冒険を始める"
+      ],
+      "exact": true
+    },
     "homeEntry": {
       "area": "homeEntry",
       "positive": [
