@@ -90,7 +90,7 @@ internal sealed partial class Workbench
     internal OverlayOptions DisplayOptions => _overlayOptions;
     internal OverlaySample? Sample => _sample;
     internal long Capture => _device.Status.CaptureId;
-    internal bool Automating => _engine.Active;
+    internal bool Automating => _engine.Active || CodexActive;
     private static bool UsesRouteOverlay(string? plugin) => plugin is "patrol" or "farm_shiny" or "daily-chests";
     private static WorldPoint[]? ReturnAreas(RunView run) => run.State == RunState.Paused &&
         run.Live.Status.StartsWith("nav.returnManual", StringComparison.Ordinal) &&
@@ -227,7 +227,7 @@ internal sealed partial class Workbench
     private void BindIdle() => _device.Configure(OverlayCapture || _previewRequested
           ? _settings.Device : new DeviceOptions(StopKey: _settings.Device.StopKey),
           previewOnly: _previewRequested && !OverlayCapture,
-          overlayOnly: !_previewRequested && !_engine.Active && _overlayOptions.Enabled && _overlayOptions.Combat?.Enabled != true);
+          overlayOnly: !_previewRequested && !Automating && _overlayOptions.Enabled && _overlayOptions.Combat?.Enabled != true);
 
     private void LoadOverlay()
     {
@@ -275,7 +275,7 @@ internal sealed partial class Workbench
                 _customUndo = null;
             _overlayOptions = next;
             _device.ConfigureShortcuts(next.ActiveShortcuts, OverlayShortcut);
-            if (!_engine.Active) BindIdle();
+            if (!Automating) BindIdle();
             if (next.Enabled && _overlayTask.IsCompleted) _overlayTask = Task.Run(ObserveOverlay);
             else if (old.Enabled != next.Enabled)
                 lock (_mapGate) if (_overlayWake.CurrentCount == 0) _overlayWake.Release();
@@ -335,7 +335,7 @@ internal sealed partial class Workbench
                 {
                     var state = _device.Status;
                     long gesture = GestureUntil;
-                    if (options.Enabled && options.Large && state.Foreground && !_engine.Active && gesture > Environment.TickCount64)
+                    if (options.Enabled && options.Large && state.Foreground && !Automating && gesture > Environment.TickCount64)
                     {
                         delay = (int)Math.Clamp(gesture - Environment.TickCount64, 1, 400);
                         continue;
@@ -368,7 +368,7 @@ internal sealed partial class Workbench
                         continue;
                     }
                     // WindowPrint can deliver a pending frame from before the last gesture.
-                    if (options.Large && !_engine.Active && !OverlayStillness.FreshAfterGesture(frame.CapturedMs, gesture))
+                    if (options.Large && !Automating && !OverlayStillness.FreshAfterGesture(frame.CapturedMs, gesture))
                     {
                         delay = Environment.TickCount64 - gesture < 500 ? 60 : 350;
                         lock (_mapGate) if (gesture == GestureUntil) _device.SetOverlayInterval(delay);

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { FileSymlink, Languages, Radar } from 'lucide-react'
+import { BookMarked, FileSymlink, Languages, Radar } from 'lucide-react'
 import { useActive, useSnapshot, useTaskActive } from './bridge'
 import { Dialog, report } from './ui'
 import { useWorkspace } from './workspace'
@@ -11,7 +11,7 @@ import './plugins.css'
 const groups = [
   { title: 'plugins.tasks', kinds: ['patrol', 'farm_shiny', 'egg', 'dailyChests'] },
   { title: 'nav.tools', kinds: [...utilityKinds.filter(key => key !== 'egg' && key !== 'dailyChests'), 'convert'] },
-  { title: 'plugins.extensions', kinds: ['overlay', 'farm'] },
+  { title: 'plugins.extensions', kinds: ['overlay', 'codex', 'farm'] },
 ] as const
 
 export default function Plugins() {
@@ -33,7 +33,7 @@ export default function Plugins() {
         <p>{t(settingsEdits ? 'jp.saveFirst' : busy ? 'jp.busy' : 'jp.hint')}</p>
       </section>}
       {group.kinds.map(id => {
-      const Icon = id === 'overlay' ? Radar : id === 'convert' ? FileSymlink : icons[id]
+      const Icon = id === 'codex' ? BookMarked : id === 'overlay' ? Radar : id === 'convert' ? FileSymlink : icons[id]
       const on = !disabledPlugins.includes(id)
       return <section key={id} className="panel panel-section stack">
         <div className="caption"><h2 className="h-stack"><Icon size={20}/>{t(id === 'farm' ? 'plugins.legacy' : 'task.' + id)}</h2>

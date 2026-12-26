@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.4
+#Requires -Version 7.4
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Path, [string]$ReleaseTag, [switch]$WithChild)
 
@@ -27,7 +27,26 @@ $terrain = foreach ($sid in 100,101) {
     "content/games/azur-promilia/terrain/nav_$sid.aplayers"
     "content/games/azur-promilia/terrain/road_2d_lines_$sid.json"
 }
-$required = $flightRoutes + $terrain + @($profiles.Keys) + @(
+$codex = 'content/games/azur-promilia/codex'
+$catalog = Get-Content -LiteralPath "$PSScriptRoot/../$codex/kibo_codex.json" -Raw -Encoding utf8 | ConvertFrom-Json
+$codexAssets = @("$codex/kibo_codex.json") + @($catalog | ForEach-Object {
+    if ($_.image -cnotmatch '^NO\.\d+[A-Z]?_[^/\\:]+\.png$') { throw "Invalid codex portrait: $($_.image)" }
+    "$codex/images/$($_.image)"
+}) + @(
+    "$codex/templates/back_btn.png",
+    "$codex/templates/codex_header.png",
+    "$codex/templates/farm_back_btn.png",
+    "$codex/templates/farm_char1.png",
+    "$codex/templates/farm_char2_mc.png",
+    "$codex/templates/farm_char3.png",
+    "$codex/templates/farm_clear_team_btn.png",
+    "$codex/templates/farm_guild_tab.png",
+    "$codex/templates/farm_kibo_next_house.png",
+    "$codex/templates/farm_suliu_btn.png",
+    "$codex/templates/next_page_btn.png",
+    "$codex/templates/star_codex_btn.png"
+)
+$required = $codexAssets + $flightRoutes + $terrain + @($profiles.Keys) + @(
     'APAP-NEXT.exe', 'APAP-NEXT.runtimeconfig.json', 'coreclr.dll', 'WebView2Loader.dll',
     'Apap.Core.dll', 'Apap.Windows.dll', 'Apap.Plugins.Patrol.dll', 'Apap.Plugins.Farm.dll', 'Apap.Plugins.Rewards.dll', 'Apap.Plugins.Home.dll',
     'Apap.Plugins.ShinyFarm.dll', 'Apap.Plugins.DailyChests.dll', 'Apap.Plugins.JapaneseClient.dll',
@@ -35,6 +54,7 @@ $required = $flightRoutes + $terrain + @($profiles.Keys) + @(
     'content/ui/engine-zh.json', 'content/ui/zh-CN.json', 'content/games/azur-promilia/navigation.json',
     'content/games/azur-promilia/visual/common/screens.json', $discoveryProfile,
     'content/games/azur-promilia/visual/zh-CN/screens.json',
+    'content/games/azur-promilia/visual/zh-CN/seed-shop.json', 'content/games/azur-promilia/visual/zh-CN/seed-store.json',
     'content/games/azur-promilia/visual/ja-JP/daily-chests.json',
     'content/games/azur-promilia/visual/ja-JP/screens.json', 'content/games/azur-promilia/visual/ja-JP/boss-names.json',
     'content/games/azur-promilia/icons/egg.webp', 'content/games/azur-promilia/icons/special.webp',
@@ -56,6 +76,12 @@ $required = $flightRoutes + $terrain + @($profiles.Keys) + @(
     'content/games/azur-promilia/icons/zh-CN/combo_label_1080p.png',
     'content/games/azur-promilia/icons/zh-CN/main_guide_book_1920x1080_0_0.png',
     'content/games/azur-promilia/icons/zh-CN/home_kibo_manage_1920x1080_1776_943.png',
+    'content/games/azur-promilia/icons/zh-CN/home_bench.png',
+    'content/games/azur-promilia/icons/zh-CN/home_studio.png',
+    'content/games/azur-promilia/icons/zh-CN/home_pot.png',
+    'content/games/azur-promilia/icons/zh-CN/home_kitchen.png',
+    'content/games/azur-promilia/icons/zh-CN/home_spinner.png',
+    'content/games/azur-promilia/icons/zh-CN/home_weaver.png',
     'content/games/azur-promilia/icons/zh-CN/home_building_manage_1920x1080_23_652.png',
     'content/games/azur-promilia/icons/zh-CN/home_building_check_1920x1080_1689_157.png',
     'content/games/azur-promilia/icons/zh-CN/home_building_mill_1920x1080_249_484.png',

@@ -14,8 +14,8 @@ internal sealed partial class Workbench
     private bool _interactive;
     internal volatile bool PreviewRequested;
 
-    private bool SessionIdle => !_closed && !_updating && !_installingOcr && _hatchAlarm.Due == null &&
-        !_engine.Active && _engine.WhenStopped().IsCompleted;
+    private bool SessionIdle => !_closed && !_updating && !_installingOcr && _homeAlarm.Due == null &&
+        !Automating && _engine.WhenStopped().IsCompleted;
 
     internal bool CanSwitch
     {
@@ -81,7 +81,7 @@ internal sealed partial class Workbench
         {
             if (!interactive) { _interactive = false; return; }
             if (_interactive) return;
-            if (_hatchAlarm.Due != null || _closed) throw new DataError("session.guard.busy");
+            if (_homeAlarm.Due != null || _closed) throw new DataError("session.guard.busy");
             _intent++; // Also invalidate a start still resolving its resources.
             _engine.Pause();
             _interactive = true;
@@ -338,7 +338,7 @@ internal sealed partial class SessionRpc
                     string command = request.Op == "invoke" ? request.Value.GetProperty("command").GetString()! : request.Op;
                     lock (admission)
                     {
-                        if (command is "start" or "explore" or "resume" &&
+                        if (command is "start" or "explore" or "codexScanStart" or "codexFarmStart" or "resume" &&
                             Stale(request)) rejection = "error.cancelled";
                         else if (command is "feedbackMark" or "stop") rejection = "error.cancelled";
                         else try { intent = w.ReceiveControl(command); }

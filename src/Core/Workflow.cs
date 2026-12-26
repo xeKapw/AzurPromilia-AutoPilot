@@ -28,6 +28,7 @@ public sealed record FlowStep(string Id, int Count, int Repeats, int Gap, bool S
                         ("rounds", int n) when n is >= 1 and <= 999 => queue[i] with { Rounds = n },
                         ("quantity", int n) when n is >= 1 and <= 99 => queue[i] with { Quantity = n },
                         ("high", bool b) => queue[i] with { PreferHighQuality = b },
+                        ("rescan", false) when queue[i].Home is { Harvest: false, Modules.Length: 0 } => throw new DataError("wf.invalidVariable"),
                         ("rescan", bool b) => queue[i] with { Rescan = b },
                         ("resume", bool b) => queue[i] with { Resume = b },
                         _ => throw new DataError("wf.invalidVariable")

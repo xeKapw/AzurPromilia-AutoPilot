@@ -34,6 +34,7 @@ internal sealed class ScreenRules : IDisposable
 {
     private sealed class Pack
     {
+        public Dictionary<string, string[]> Products { get; init; } = [];
         public HudProfile? Hud { get; init; }
         public ScreenSignature[]? Pages { get; init; }
         public ScreenSignature[]? Overlays { get; init; }
@@ -43,6 +44,7 @@ internal sealed class ScreenRules : IDisposable
         public OcrFiles? Ocr { get; init; }
     }
 
+    public Dictionary<string, string[]> Products { get; init; } = [];
     public required string Locale { get; init; }
     public required HudProfile Hud { get; init; }
     public required ScreenSignature[] Pages { get; init; }
@@ -80,6 +82,7 @@ internal sealed class ScreenRules : IDisposable
         var rules = new ScreenRules
         {
             Locale = locale,
+            Products = pack?.Products ?? [],
             Hud = pack?.Hud ?? basis.Hud ?? throw new InvalidDataException("vision.hud"),
             Ocr = pack?.Ocr ?? basis.Ocr,
             Pages = basis.Pages ?? [],

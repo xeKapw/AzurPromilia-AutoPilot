@@ -7,37 +7,233 @@
     "name": "家园日常：收获、熔炼、磨坊与孵蛋",
     "rows": [
       {
-        "id": "home-harvest", "kind": "harvest", "enabled": true,
-        "repeats": 1, "gap": 0, "skip": false, "seconds": 10,
-        "route": "", "rounds": 1, "confirm": false, "resume": false, "body": [],
-        "recipes": [1, 2, 3, 4, 5, 6], "high": false, "quantity": 0, "rescan": false
-      },
-      {
-        "id": "home-smelt", "kind": "smelt", "enabled": true,
-        "repeats": 1, "gap": 0, "skip": false, "seconds": 10,
-        "route": "", "rounds": 1, "confirm": false, "resume": false, "body": [],
-        "recipes": [1, 2, 3, 4, 5, 6], "high": false, "quantity": 0, "rescan": false,
-        "orders": [
-          {"recipe": 0, "quantity": 0}, {"recipe": 0, "quantity": 0},
-          {"recipe": 3, "quantity": 0}, {"recipe": -1, "quantity": 0},
-          {"recipe": 0, "quantity": 0}, {"recipe": 0, "quantity": 0},
-          {"recipe": 3, "quantity": 0}, {"recipe": -1, "quantity": 0},
-          {"recipe": 6, "quantity": 0}, {"recipe": 5, "quantity": 0},
-          {"recipe": 4, "quantity": 0}, {"recipe": -1, "quantity": 0}
-        ]
-      },
-      {
-        "id": "home-mill", "kind": "mill", "enabled": true,
-        "repeats": 1, "gap": 0, "skip": false, "seconds": 10,
-        "route": "", "rounds": 1, "confirm": false, "resume": false, "body": [],
-        "recipes": [6], "high": false, "quantity": 0, "rescan": false
-      },
-      {
-        "id": "home-hatch", "kind": "hatch", "enabled": true,
-        "repeats": 1, "gap": 0, "skip": false, "seconds": 10,
-        "route": "", "rounds": 1, "confirm": false, "resume": false, "body": [],
-        "recipes": [1, 2, 3, 4, 5, 6], "high": false, "quantity": 0, "rescan": false,
-        "autoVisit": true
+        "id": "home-hub",
+        "kind": "home",
+        "enabled": true,
+        "repeats": 1,
+        "gap": 0,
+        "skip": false,
+        "seconds": 10,
+        "route": "",
+        "rounds": 1,
+        "confirm": false,
+        "resume": false,
+        "body": [],
+        "recipes": [
+          6
+        ],
+        "high": false,
+        "quantity": 0,
+        "rescan": false,
+        "home": {
+          "modules": [
+            "smelt",
+            "mill",
+            "hatch"
+          ],
+          "harvest": true,
+          "repeat": true,
+          "smelt": [
+            {
+              "recipe": 0,
+              "quantity": 0
+            },
+            {
+              "recipe": 0,
+              "quantity": 0
+            },
+            {
+              "recipe": 3,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": 0,
+              "quantity": 0
+            },
+            {
+              "recipe": 0,
+              "quantity": 0
+            },
+            {
+              "recipe": 3,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": 6,
+              "quantity": 0
+            },
+            {
+              "recipe": 5,
+              "quantity": 0
+            },
+            {
+              "recipe": 4,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            }
+          ],
+          "craft": [
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            }
+          ],
+          "cook": [
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            }
+          ],
+          "textile": [
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            },
+            {
+              "recipe": -1,
+              "quantity": 0
+            }
+          ]
+        }
       }
     ]
   }

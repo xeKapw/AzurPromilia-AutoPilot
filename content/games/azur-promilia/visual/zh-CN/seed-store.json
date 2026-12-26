@@ -1,0 +1,17 @@
+{
+  "Areas": {
+    "hut":     { "Anchor": "right",  "X": 1208, "Y": 976,  "W": 160, "H": 64 },
+    "manage":  { "Anchor": "center", "X": 1498, "Y": 988, "W": 160, "H": 64 },
+    "hutIcon": { "Anchor": "right",  "X": 1260, "Y": 931,  "W": 58,  "H": 58 },
+    "manageIcon": { "Anchor": "center", "X": 1550, "Y": 930, "W": 60, "H": 60 },
+    "store":   { "Anchor": "center", "X": 860,  "Y": 254,  "W": 200, "H": 64 },
+    "toggle":  { "Anchor": "center", "X": 1565, "Y": 771,  "W": 24,  "H": 24 },
+    "toggleEdge": { "Anchor": "center", "X": 1585, "Y": 786, "W": 6, "H": 6 },
+    "add":     { "Anchor": "center", "X": 1668, "Y": 940,  "W": 58,  "H": 58 }
+  },
+  "Words": {
+    "hut": ["耕作小屋"],
+    "manage": ["种子管理"],
+    "store": ["种子仓库"]
+  }
+}

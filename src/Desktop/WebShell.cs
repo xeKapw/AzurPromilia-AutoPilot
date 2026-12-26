@@ -315,7 +315,7 @@ internal sealed partial class Shell
         string? shot = null;
         if (folder == null)
         {
-            if (command is "start" or "explore" or "resume")
+            if (command is "start" or "explore" or "codexScanStart" or "codexFarmStart" or "resume")
             {
                 int pause = Volatile.Read(ref _pauseSequence);
                 await _controller.WaitForView(cancel);
@@ -381,7 +381,7 @@ internal sealed partial class Shell
             int? epoch = message.TryGetProperty("epoch", out var stamp) && stamp.ValueKind == JsonValueKind.Number &&
                 stamp.TryGetInt32(out int value) ? value : null;
             if (_remote != null && command == "pause") InvalidatePendingControl();
-            if (_remote != null && command is "start" or "explore" or "resume" or "sessionLaunch")
+            if (_remote != null && command is "start" or "explore" or "codexScanStart" or "codexFarmStart" or "resume" or "sessionLaunch")
             {
                 // The renderer counts pauses too; only emergency edges advance the worker pipe.
                 epoch -= Volatile.Read(ref _pauseSequence);
@@ -393,7 +393,7 @@ internal sealed partial class Shell
                 throw new DataError("session.power");
             // A native file dialog must run after the WebView callback has returned.
             bool session = command.StartsWith("session", StringComparison.Ordinal);
-            string? file = session || _remote != null && command is "start" or "explore" or "pause" or "stop" or "resume" or "feedbackMark"
+            string? file = session || _remote != null && command is "start" or "explore" or "codexScanStart" or "codexFarmStart" or "pause" or "stop" or "resume" or "feedbackMark"
                 ? null : await Dispatcher.InvokeAsync(() => _closing.IsCancellationRequested ? null : Dialog(command, body), DispatcherPriority.Normal);
             var cancel = _closing.Token;
             cancel.ThrowIfCancellationRequested();

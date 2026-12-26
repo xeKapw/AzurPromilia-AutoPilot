@@ -1,7 +1,7 @@
 import type { Snapshot } from './model'
 import { readQueue } from './queueMemory'
 import { t } from './text'
-import { fromJob, valid, type Library, type RecordLine } from './workflowPlan'
+import { fromJob, migrateHome, valid, type Library, type RecordLine } from './workflowPlan'
 
 const key = 'workflow.v1'
 const historyKey = key + '.history'
@@ -10,6 +10,7 @@ function loadPlans(): Library | undefined {
   if (!raw) return
   const data = JSON.parse(raw)
   if (!valid(data)) throw new Error('queue.damaged')
+  for (const plan of data.plans) plan.rows = migrateHome(plan.rows)
   return data
 }
 export function savePlans(data: Library) {
@@ -24,7 +25,7 @@ export function initialPlans() {
   if (stored?.importedQueue) return { data: stored, issue: '' }
   const { jobs, issue } = readQueue()
   if (!jobs.length) return { data: stored ?? fallback, issue }
-  const imported = { id: crypto.randomUUID(), name: t('wf.imported'), rows: jobs.map(fromJob) }
+  const imported = { id: crypto.randomUUID(), name: t('wf.imported'), rows: migrateHome(jobs.map(fromJob)) }
   const data = { plans: [...(stored?.plans ?? []), imported], selected: stored?.selected ?? imported.id }
   return { data, issue: issue || (jobs.some(j => j.loop) ? 'wf.singleOnly' : '') }
 }

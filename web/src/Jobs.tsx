@@ -108,8 +108,8 @@ export function Progress({ data, preview = false, view = 'full' }: {
       {data.rounds > 0 && <small>{t('task.roundInfo', { n: data.round, all: data.rounds })}</small>}
       {data.rounds === 0 && data.round > 0 && <small>{t('task.roundInfo', { n: data.round, all: '∞' })}</small>}
     </div>
-    {data.plugin === 'mill' && <small>{t('home.count', { n: data.completedActions ?? 0 })}{!home && ' · ' + t(data.status)}</small>}
-    {data.plugin === 'mill' && data.millProgress && <small>
+    {data.plugin === 'home' && <small>{t('home.count', { n: data.completedActions ?? 0 })}{!home && ' · ' + t(data.status)}</small>}
+    {data.plugin === 'home' && data.millProgress && <small>
       {data.millProgress.recipe != null && t('recipe.' + data.millProgress.recipe) + ' · '}
       {t('home.millProgress', { n: data.millProgress.completed, all: data.millProgress.total, slots: data.millProgress.occupied })}
     </small>}
@@ -118,7 +118,7 @@ export function Progress({ data, preview = false, view = 'full' }: {
     </small>}
     {!home && data.plugin === 'farm_shiny' && !data.status.startsWith('nav.returnManual') && <small>{t(data.status)}</small>}
     {data.plugin === 'egg' && <small>{t('egg.collected', { n: data.completedActions ?? 0 })}{!home && ' · ' + t(data.status)}</small>}
-    {data.plugin === 'hatch' && <div className="stack">{!home && <small>{t(data.status)}</small>}<NestTimes data={data} /></div>}
+    {data.plugin === 'home' && !!data.nests?.length && <NestTimes data={data} />}
     {data.goalCount > 0 && <div className="h-stack" title={home ? target : undefined}>
       <progress aria-label={t('task.progress')} className="fill" value={current} max={data.goalCount} />
       <span>{t('unit.range', { current, total: data.goalCount })}</span>

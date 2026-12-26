@@ -1,0 +1,18 @@
+.home-hub, .hub-queues { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; width: 100%; }
+.home-hub { grid-column: 1 / -1; container-type: inline-size; flex-basis: 100%; font-size: 13px; }
+.hub-flags, .hub-tabs, .hub-tabs > div, .home-hub label { display: flex; align-items: center; gap: 6px; }
+.hub-flags, .hub-tabs { flex-wrap: wrap; gap: 6px 12px; }
+.hub-tabs { border-bottom: 1px solid var(--edge); gap: 4px; }
+.hub-tabs > * { flex: 1 0 auto; justify-content: center; min-height: 36px; border-bottom: 2px solid transparent; }
+.hub-tabs .chosen { color: var(--green-text); border-color: currentColor; }
+.hub-tabs button { color: inherit; padding: 6px 2px; }
+.home-hub details { min-width: 0; border: 1px solid var(--edge); border-radius: 8px; padding: 8px 10px; }
+.home-hub summary { cursor: pointer; font-weight: 600; }
+.hub-slot { display: grid; align-items: center; grid-template-columns: 16px minmax(90px, 1fr) 76px; gap: 6px; margin-top: 6px; }
+.hub-slot:has(select:last-child) { grid-template-columns: 16px minmax(90px, 1fr) 76px 148px; }
+.home-hub .hub-slot :is(select, input) { width: 100%; min-width: 0; }
+.home-hub .h-stack { padding: 6px 0; font-variant-numeric: tabular-nums; flex-wrap: wrap; }
+@container (max-width: 404px) {
+  .hub-slot:has(select:last-child) { grid-template-columns: 16px minmax(0, 1fr) 70px; }
+  .hub-slot select:last-child { grid-column: 2 / -1; }
+}

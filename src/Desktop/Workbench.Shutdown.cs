@@ -27,7 +27,7 @@ internal sealed partial class Workbench
         lock (_control)
         {
             _intent++;
-            Step("hatch.cancel", _hatchAlarm.Cancel);
+            _codexStop?.Cancel();
             Step("engine.stop", _engine.Stop);
             return Task.WhenAll(
                 Drain("screenshots.cancel", _shotStop.CancelAsync),
@@ -57,6 +57,8 @@ internal sealed partial class Workbench
         Step("update.cancel", _update.Cancel);
         await _cancellations.ConfigureAwait(false);
         await Drain("commands", WaitForCommands).ConfigureAwait(false);
+        await Drain("codex", () => _codexTask).ConfigureAwait(false);
+        _codexStop?.Dispose();
         await Drain("history", () => _recordCleanup).ConfigureAwait(false);
         await Drain("overlay", () => _overlayTask).ConfigureAwait(false);
         await Drain("combat", () => _combatTask).ConfigureAwait(false);

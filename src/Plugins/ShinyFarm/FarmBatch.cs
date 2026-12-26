@@ -29,6 +29,7 @@ public sealed class FarmBatch(IReadOnlyList<Route> lines, Func<GameSession> sess
     private readonly IReadOnlySet<string> _held = journal.OpenLines(Id);
     private bool Held(Route line) => line.FindAction != "off" && _held.Contains(line.Id);
     private long? _finishedFrame;
+    public bool RouteBoundary => _line == null && _healing == null && _restarts == 0 && _index >= 0;
     private FarmLine? _line;
     private (WorldPoint Pin, int Slots, bool Restoring)? _healing;
     private int _index = -1, _goals, _finished, _restarts;

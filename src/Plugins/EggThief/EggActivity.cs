@@ -33,6 +33,7 @@ public sealed class EggActivity : IActivity
     private int _discontinuity, _turns, _scrolls, _hoverPulseMs;
     private bool _groundChecked, _walkIn, _facingTapped;
     private int _pickupFallbacks, _blindAttempts, _lastBlindStep, _lastBlindTurns;
+    public bool RouteBoundary => _stage == Stage.Depart && _index > 0;
     private Stage _stage;
     private IRouteTravel? _travel;
     private EggLeg _leg = null!;

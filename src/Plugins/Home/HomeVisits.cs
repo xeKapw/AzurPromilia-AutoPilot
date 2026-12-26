@@ -43,7 +43,12 @@ public sealed partial class HomeTask
             _surveyTargets = numbers.Length > 0 && numbers.Length <= Count;
             _targets = _surveyTargets ? numbers : null;
         }
-        if (_hatch && (_targets == null || _surveyTargets)) schedule.Index = index with { Scanned = default, Nests = [] };
+        if (job.Building > 0)
+        {
+            _targets = [job.Building];
+            _surveyTargets = true;
+        }
+        else if (_hatch && _targets == null) schedule.Index = index with { Scanned = default, Nests = [] };
         run.Update(run.Live with { GoalIndex = 0, Status = _targets == null ? "home.scanning" : "home.locating" });
         Next(Phase.Search, run, 90000);
     }
@@ -158,6 +163,7 @@ public sealed partial class HomeTask
     {
         var plan = HomeSchedule.Plan(_number, _times, _scrolls - 1, _measured, lead: job.AutoVisit ? 0 : 30);
         schedule.Index = schedule.Index with { Nests = Plans.Where(p => p.Number != _number).Append(plan).OrderBy(p => p.Number).ToArray() };
+        if (job.AutoVisit) armVisit(_number, _times.Length == 0 ? default : plan.Ends ?? plan.Visit, plan.Ends == null);
         run.Stage(plan.Ends == null ? "hatch.unknown" : "hatch.planned",
             $"NO.{_number} / [{string.Join(", ", _times)}] s / {plan.Visit.ToLocalTime():MM-dd HH:mm}");
         return Finish(run, _idle > 0 ? "home.partial" : null);

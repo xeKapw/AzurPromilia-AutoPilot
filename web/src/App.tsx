@@ -25,6 +25,7 @@ const Preferences = lazy(() => import('./Preferences'))
 const ResourceHub = lazy(() => import('./ResourceHub'))
 const Diagnostics = lazy(() => import('./Diagnostics'))
 const AtlasDialog = lazy(() => import('./map/AtlasDialog'))
+const KiboCodex = lazy(() => import('./KiboCodex'))
 
 function Rail({ folded, toggle, logo }: { folded: boolean; toggle: () => void; logo: string }) {
   const { page, go, draftChanged, settingsEdits, home, historyTab, setHistory, configure } = useWorkspace()
@@ -83,6 +84,7 @@ function Rail({ folded, toggle, logo }: { folded: boolean; toggle: () => void; l
           item(running === 'farm' || hidden.includes('farm_shiny') ? 'farm' : 'farm_shiny', 'farm', Swords)}
         {!hidden.includes('egg') && item('egg', 'egg', Egg)}
         {!hidden.includes('dailyChests') && item('dailyChests', 'dailyChests', Package)}
+        {!hidden.includes('codex') && item('codex', 'codex', BookMarked)}
         {(!hidden.includes('overlay') || !hidden.includes('convert') || utilityKinds.some(key => key !== 'dailyChests' && key !== 'egg' && !hidden.includes(key))) && item('tools', 'tools', LayoutGrid)}
         {item('workflow', 'workflow', ListOrdered)}
       </div>
@@ -227,7 +229,7 @@ function rememberAppearance(key: string, value: string) {
 }
 
 function Shell() {
-  const { page, mapDialog, home, failure, retry, historyTab } = useWorkspace()
+  const { page, mapDialog, home, failure, retry, historyTab, disabledPlugins: hidden } = useWorkspace()
   const [appearance, setAppearance] = useState(() => readAppearance(appearancePreference(appearanceKey)))
   const icon = currentIcon(appearance)
   const [mode, setMode] = useState(() => readColorMode(appearancePreference('appearance')))
@@ -276,6 +278,7 @@ function Shell() {
             {page === 'session' && home?.sessionChild && <SessionWindow />}
             {page === 'egg' && <EggWorkspace />}
             {page === 'dailyChests' && <DailyChestsWorkspace />}
+            {page === 'codex' && !hidden.includes('codex') && <KiboCodex />}
             {page === 'history' && <DiscoveryMap />}
             {page === 'workflow' && <Workflow />}
             {page === 'tools' && <Tools />}

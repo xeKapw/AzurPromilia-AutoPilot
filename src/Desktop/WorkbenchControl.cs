@@ -22,9 +22,10 @@ internal sealed partial class Workbench
     {
         lock (_control)
         {
-            bool report = source == "button" || _engine.Active || _hatchAlarm.Due != null;
+            bool report = source == "button" || _engine.Active || _homeAlarm.Due != null;
             InvalidateControl();
-            _hatchAlarm.Cancel();
+            _homeAlarm.Cancel();
+            _codexStop?.Cancel();
             _engine.Stop();
             UnbindIdle();
             if (report) _log.Add("session.stop." + source);
@@ -36,6 +37,7 @@ internal sealed partial class Workbench
         lock (_control)
         {
             InvalidateControl();
+            _codexStop?.Cancel();
             _engine.Pause();
         }
     }
@@ -49,7 +51,7 @@ internal sealed partial class Workbench
         lock (_control)
         {
             if (_closed) throw new DataError("error.cancelled");
-            if (!_child && command is "start" or "explore" or "resume" && expectedEpoch != _controlEpoch)
+            if (!_child && command is "start" or "explore" or "codexScanStart" or "codexFarmStart" or "resume" && expectedEpoch != _controlEpoch)
                 throw new DataError("error.cancelled");
             if (command == "stop") Stop();
             else if (command == "feedbackMark") Emergency(true, "button");
@@ -60,7 +62,7 @@ internal sealed partial class Workbench
                 _engine.Resume();
                 shouldFocus = _engine.View().Plugin != Exploration.Spec.Id;
             }
-            else if (command is "start" or "explore") _intent++;
+            else if (command is "start" or "explore" or "codexScanStart" or "codexFarmStart") _intent++;
             current = _intent;
         }
         if (shouldFocus && _device.FocusWindow()) _log.Add("device.focused");

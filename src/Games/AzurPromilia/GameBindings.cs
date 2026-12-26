@@ -8,7 +8,7 @@ internal static class GameBindings
         {
             ["attack"] = "LButton", ["counter"] = "RButton", ["combo"] = "F",
             ["forward"] = "W", ["backward"] = "S", ["left"] = "A", ["right"] = "D",
-            ["interact"] = "F", ["map"] = "M", ["menu"] = "Escape", ["rewards"] = "F5", ["jump"] = "Space",
+            ["interact"] = "F", ["map"] = "M", ["menu"] = "Escape", ["rewards"] = "F5", ["jump"] = "Space", ["homestead"] = "H",
             ["descend"] = "Ctrl", ["mount"] = "T", ["sprint"] = "Shift", ["skillQ"] = "Q", ["skillE"] = "E", ["skillR"] = "R"
         };
 

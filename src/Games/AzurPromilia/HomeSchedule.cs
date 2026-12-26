@@ -1,40 +1,55 @@
+using Apap.Core;
+
 namespace Apap.Games.AzurPromilia;
 
 public sealed record NestPlan(int Number, int[] Seconds, int Scroll, DateTimeOffset Checked,
     DateTimeOffset? Ends, DateTimeOffset Visit);
 
-public sealed record BuildingPosition(string Kind, int Number, int Scroll);
+public sealed record BuildingPosition(string Kind, int Number, int Scroll, DateTimeOffset? LastSeen = null);
+
+public sealed record HomeVisit(string Module, int Number, DateTimeOffset At, Job Job, bool Estimated);
 
 public sealed record HomeIndex(int Mill = 0, DateTimeOffset Scanned = default, NestPlan[]? Nests = null,
     int MillScroll = 0, DateTimeOffset MillChecked = default,
     BuildingPosition[]? Buildings = null, DateTimeOffset BuildingsChecked = default,
-    string? SmeltCandidates = null, DateTimeOffset SmeltVerified = default);
+    string? SmeltCandidates = null, DateTimeOffset SmeltVerified = default, HomeVisit[]? Visits = null,
+    DateOnly? SeedDay = null, DateTimeOffset? SeedAdded = null, DateOnly? SeedPurchaseDay = null);
 
 // Accessed under the workbench control lock. A stopped worker must not re-arm a visit.
-public sealed class HatchAlarm
+public sealed class HomeAlarm
 {
     private long _generation;
-    public DateTimeOffset? Due { get; private set; }
+    public HomeVisit[] Visits { get; private set; } = [];
+    public DateTimeOffset? Due => Visits.Length == 0 ? null : Group().Last().At;
+    private IEnumerable<HomeVisit> Group() => Visits.TakeWhile(v => v.At - Visits[0].At <= TimeSpan.FromMinutes(5));
+    public void Restore(IEnumerable<HomeVisit> visits) => Visits = visits.OrderBy(v => v.At).ToArray();
+    public void ApplyOptions(long generation, HomeOptions options)
+    {
+        if (generation != _generation || Visits.Length == 0) return;
+        Visits = Visits.Where(v => !options.Modules.Contains(v.Module) || options.Repeats(v.Module)).ToArray();
+    }
+    public void Schedule(long generation, HomeVisit visit)
+    {
+        if (generation != _generation || visit.Number <= 0 || visit.Job.Home?.Repeats(visit.Module) != true) return;
+        var others = Visits.Where(v => v.Module != visit.Module || v.Number != visit.Number);
+        Restore(visit.At == default ? others : others.Append(visit));
+    }
+
+    // Keep the group durable until each building reports its replacement or an empty queue.
+    public Job[] DueGroup(DateTimeOffset now, long generation)
+    {
+        if (generation != _generation || Visits.Length == 0 || Due > now) return [];
+        return Group().Select(v => v.Job with { Building = v.Number, Rounds = 1, Rescan = false,
+            Home = v.Job.Home! with { Modules = [v.Module], Harvest = false } }).ToArray();
+    }
+    public long Generation => _generation;
     public long NewRun() => ++_generation;
     public void Cancel()
     {
         _generation++;
-        Due = null;
+        Visits = [];
     }
 
-    public bool Set(long generation, DateTimeOffset? visit)
-    {
-        if (generation != _generation) return false;
-        Due = visit;
-        return true;
-    }
-
-    public bool Take(DateTimeOffset now, bool busy)
-    {
-        if (busy || Due is not { } due || due > now) return false;
-        Due = null;
-        return true;
-    }
 }
 
 public sealed class HomeSchedule
