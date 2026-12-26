@@ -517,6 +517,15 @@
     {
       "chest_id": "chest-100-100702",
       "preferred_teleport": "tp-06"
+    },
+    {
+      "chest_id": "chest-100-101107",
+      "viewpoint_override_map_xy": [
+        1631.5,
+        1551.1
+      ],
+      "viewpoint_altitude_above_chest_meters": 1.6,
+      "exit_policy": "InPlaceTakeoff"
     }
   ],
   "teleports": [

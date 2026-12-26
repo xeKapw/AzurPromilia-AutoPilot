@@ -69,7 +69,7 @@ public sealed record ChestHandoffOptions
     public int DashMinSegments { get; init; } = 2;
     public int DashMaxSegments { get; init; } = 8;
     public double DashMinProgressMeters { get; init; } = 1.0;
-    public double DashStopRadiusMeters { get; init; } = 2.2;
+    public double DashStopRadiusMeters { get; init; } = 2.3;
     public double DashOvershootMeters { get; init; } = 0.8;
     public int DashMinOvershootMs { get; init; } = 350;
     public double WalkMetersPerSecond { get; init; } = 5.5;
@@ -689,4 +689,12 @@ public static class ChestFlightMath
         if (forced) yield break;
         for (int i = steps + 1; i < 7 * steps; i++) yield return centre + increment * i;
     }
+
+    // Ground combat trusts explicit off-mount HUD even when game flight-key hints stay stuck on screen.
+    public static bool CanRunGroundCombatAction(bool? mountHudVisible, bool sceneFlying, bool isCombatPhase) =>
+        mountHudVisible == false && (isCombatPhase || !sceneFlying);
+
+    // After dismounting or landing, ignore a stuck flight-key HUD until mount icons confirm real airborne takeoff.
+    public static bool IsEffectivelyFlyingForRecovery(bool sceneFlying, bool? mountHudVisible, bool dismountedOrLanded) =>
+        sceneFlying && (!dismountedOrLanded || mountHudVisible != false);
 }

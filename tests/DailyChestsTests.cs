@@ -793,5 +793,13 @@ internal static partial class Program
         var losWallCh = ChestCoordinateTransform.MapUnitsToWorld(ridgeAtlas, 0, 0);
         Check(!ChestTerrainSampler.HasClearLineOfSight(ridgeAtlas, losWallMesh, losWallVp, 12.2, losWallCh, 10.0),
             "3D terrain LOS rejects non-walkable obstacle walls even when cell ground height is 0");
+        Check(ChestFlightMath.CanRunGroundCombatAction(false, sceneFlying: true, isCombatPhase: true) &&
+              !ChestFlightMath.CanRunGroundCombatAction(false, sceneFlying: true, isCombatPhase: false) &&
+              !ChestFlightMath.CanRunGroundCombatAction(true, sceneFlying: false, isCombatPhase: true),
+            "ground combat actions ignore stuck flight-key HUD when off-mount HUD is confirmed");
+        Check(!ChestFlightMath.IsEffectivelyFlyingForRecovery(sceneFlying: true, mountHudVisible: false, dismountedOrLanded: true) &&
+              ChestFlightMath.IsEffectivelyFlyingForRecovery(sceneFlying: true, mountHudVisible: true, dismountedOrLanded: true) &&
+              ChestFlightMath.IsEffectivelyFlyingForRecovery(sceneFlying: true, mountHudVisible: false, dismountedOrLanded: false),
+            "post-dismount recovery ignores stuck flight-key HUD until mount icons return while leaving pure aerial chests untouched");
     }
 }
