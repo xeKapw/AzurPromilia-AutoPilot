@@ -226,6 +226,7 @@
   "nav.unavailable": "页面入口不可用",
   "nav.opening": "前往目标页面",
   "nav.teleporting": "等待传送完成",
+  "nav.teleportUnknown": "传送画面已连续 3 秒无法识别，继续等待",
   "nav.teleportDelay": "已确认落点，等待 1 秒再切人",
   "nav.teleportManual": "已确认落点，自动切人已关闭，等待 3 秒出发",
   "nav.teleportRefresh": "已尝试切人，最多等待 3 秒确认",

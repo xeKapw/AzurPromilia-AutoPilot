@@ -448,7 +448,8 @@ public sealed partial class GameSession : IDisposable
                 if (crest) trip.ObserveCrest(run.NowMs, true);
                 else
                 {
-                    if (inTransit && !trip.WaitForLoading(run.NowMs, loading)) BlockedReason = "nav.locationFailed";
+                    if (inTransit && trip.ShouldReportUnknown(run.NowMs, loading))
+                        run.Stage("nav.teleportUnknown", $"page={scene.Page}");
                     _waitUntil = run.NowMs + 180;
                 }
                 return null;
