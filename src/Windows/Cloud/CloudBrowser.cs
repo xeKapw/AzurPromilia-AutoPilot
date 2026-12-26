@@ -28,6 +28,8 @@ public sealed class CloudBrowser : IAsyncDisposable
     public const string PlayPath = "/cloudgame/play";
     public const string Origin = "https://azurpromilia.manjuu.com";
     public static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(45);
+    // 连接后等页面稳定到可判定阶段的上限：与端口/页面超时同量级，不另造第三套数字。
+    public static readonly TimeSpan ReadyTimeout = TimeSpan.FromSeconds(8);
     public static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(2);
 
     private readonly Process _process;
@@ -89,8 +91,8 @@ public sealed class CloudBrowser : IAsyncDisposable
     {
         yield return "--remote-debugging-port=0";
         yield return "--user-data-dir=" + profileDirectory;
-        // 隐藏 navigator.webdriver，降低站点的自动化识别。
-        yield return "--disable-blink-features=AutomationControlled";
+        // 不再带 --disable-blink-features=AutomationControlled：它会让 Edge 在页面顶部挂一条黄色「不受支持的命令行标志」横幅，
+        // 挤掉可视高度（实测 inner 1896×907），取窗口画面时也会被算进首帧。
         yield return "--no-first-run";
         yield return "--no-default-browser-check";
         yield return "--disable-sync";
@@ -184,6 +186,13 @@ public sealed class CloudBrowser : IAsyncDisposable
     {
         await _page.SendAsync("Page.enable", null, 5000, cancel).ConfigureAwait(false);
         await _page.SendAsync("Emulation.setFocusEmulationEnabled", new { enabled = true }, 5000, cancel).ConfigureAwait(false);
+        // 视口强制 1920×1080（16:9）：云串流的画布分辨率跟着视口走，窗口内实际可视高度只有 907 时
+        // 画布会变成 1896×906（约 2.09:1），云守卫按 16:9 判定就没有稳帧表面。这层按会话生效，断开即清。
+        await _page.SendAsync("Emulation.setDeviceMetricsOverride",
+            new Dictionary<string, object?>
+            {
+                ["width"] = 1920, ["height"] = 1080, ["deviceScaleFactor"] = 1, ["mobile"] = false,
+            }, 5000, cancel).ConfigureAwait(false);
         var payload = GuardScript + "\n" + StateScript;
         var added = await _page.SendAsync("Page.addScriptToEvaluateOnNewDocument",
             new Dictionary<string, object?> { ["source"] = payload }, 5000, cancel).ConfigureAwait(false);
@@ -251,7 +260,9 @@ public sealed class CloudBrowser : IAsyncDisposable
         CloudPhase.Error => "cloud.phase.error",
         CloudPhase.Ended => "cloud.phase.ended",
         CloudPhase.Play => "cloud.phase.play",
-        CloudPhase.Lobby or CloudPhase.Resume or CloudPhase.Start => "cloud.phase.lobby",
+        // 就绪与未就绪不能共用一个键：lobby 是「正在加载」，有开始/继续按钮的 resume/start 与串流中的 play 才算就绪。
+        CloudPhase.Lobby => "cloud.phase.lobby",
+        CloudPhase.Resume or CloudPhase.Start => "cloud.phase.play",
         CloudPhase.Outside => "cloud.phase.outside",
         _ => "cloud.phase.unknown",
     };
@@ -277,9 +288,24 @@ public sealed class CloudBrowser : IAsyncDisposable
         }
         try { await _page.DisposeAsync().ConfigureAwait(false); }
         catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or ObjectDisposedException) { }
-        Kill(_process);
+        // 先请浏览器自己退出（WM_CLOSE）：Chromium 只有在正常退出时才把会话 cookie 落盘，
+        // 直接杀进程会让下一次启动掉回未登录。
+        Close(_process);
         var portFile = Path.Combine(ProfileDirectory, "DevToolsActivePort");
         try { if (File.Exists(portFile)) File.Delete(portFile); } catch (IOException) { }
+    }
+
+    public static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(5);
+
+    private static void Close(Process process)
+    {
+        try
+        {
+            if (process.HasExited) return;
+            if (process.CloseMainWindow() && process.WaitForExit((int)CloseTimeout.TotalMilliseconds)) return;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException) { }
+        Kill(process);
     }
 
     private static void Kill(Process process)

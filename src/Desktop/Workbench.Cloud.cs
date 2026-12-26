@@ -36,7 +36,7 @@ internal sealed partial class Workbench
     {
         if (_cloud is null) throw new DataError("cloud.notEnabled");
         await _cloud.ConnectAsync(cancel).ConfigureAwait(false);
-        _log.Add("cloud.phase", $"{_cloud.Phase} {CloudBrowser.Key(_cloud.Phase)}");
+        _log.Add("cloud.phaseProbe", $"{_cloud.Phase} {CloudBrowser.Key(_cloud.Phase)}");
         return CloudStatus();
     }
 

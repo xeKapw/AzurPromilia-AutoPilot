@@ -27,7 +27,7 @@ public sealed class CloudDevice : IGameDevice
         public required string Control { get; init; }
         public required string Id { get; init; }
         public required double Stamp { get; init; }
-        public required long Owner { get; init; }
+        public required double Owner { get; init; }
         public required int X { get; init; }
         public required int Y { get; init; }
         public required bool IsKey { get; init; }
@@ -66,6 +66,10 @@ public sealed class CloudDevice : IGameDevice
     public CloudPhase Phase { get; private set; } = CloudPhase.Unknown;
     public bool Connected => _browser is { IsOpen: true };
 
+    // 就绪判据：有开始/继续按钮，或已经在串流里。lobby 只表示页面还在加载，不能当就绪。
+    // 只用于显示、连接结果与启动任务前的检查：轮询期 phase 会短暂掉回 lobby，不能拿它当运行期门（Drivable 不看它）。
+    public bool Ready => Phase is CloudPhase.Play or CloudPhase.Resume or CloudPhase.Start;
+
     // 连接由 ConnectAsync 建立（用户点「连接」或登录窗口关掉之后）；构造时只记住 profile 与浏览器路径。
     public CloudDevice(string profileDirectory, string? browserPath = null, Action<string, string>? log = null)
     {
@@ -76,31 +80,44 @@ public sealed class CloudDevice : IGameDevice
         _pump = Task.Run(PumpAsync);
     }
 
-    // 已经起好的浏览器（探针与测试用）。
+    // 已经起好的浏览器（探针与测试用）。State 由 phase 决定，构造时不预设 device.live。
     public CloudDevice(CloudBrowser browser, Action<string, string>? log = null)
         : this(browser.ProfileDirectory, browser.ExecutablePath, log)
     {
         ArgumentNullException.ThrowIfNull(browser);
         _browser = browser;
-        _status = _status with { State = "device.live" };
     }
 
     private CloudBrowser Require => _browser ?? throw new InvalidOperationException("cloud.notConnected");
 
     // 起专用 Edge 并连上页面。同一 profile 已被占用时 StartAsync 抛 cloud.profileBusy。
+    // 单次探针不能当结论（页面加载与登录控件渲染有先后），这里探到阶段稳定或超时为止；超时还停在 lobby 就 reload 一次再探。
     public async Task<CloudPhase> ConnectAsync(CancellationToken cancel = default)
     {
         if (_closing) throw new ObjectDisposedException(nameof(CloudDevice));
-        if (_browser is { IsOpen: true } live)
+        if (_browser is not { IsOpen: true })
+            _browser = await CloudBrowser.StartAsync(ProfileDirectory, BrowserPath, null, cancel).ConfigureAwait(false);
+
+        var deadline = Now + CloudBrowser.ReadyTimeout.TotalSeconds;
+        bool reloaded = false;
+        while (true)
         {
-            Phase = await ProbeAsync(cancel).ConfigureAwait(false);
-            return Phase;
+            cancel.ThrowIfCancellationRequested();
+            var phase = await ProbeAsync(cancel).ConfigureAwait(false);
+            Apply(phase);
+            // Login 也要等：页面刚打开时按钮还写着「登录」，账号信息回来才变成开始/继续游戏（实测差 4-6 秒）。
+            // 所以未就绪三态（login/lobby/unknown）都继续探，直到超时才算结论。
+            if (phase is not (CloudPhase.Login or CloudPhase.Lobby or CloudPhase.Unknown)) return phase;
+            if (Now >= deadline)
+            {
+                if (reloaded) return phase;
+                reloaded = true;
+                // 页面还在加载且没人给结论：按 ok-ap 的做法刷一次再等一轮。
+                await ReloadAsync(phase, cancel).ConfigureAwait(false);
+                deadline = Now + CloudBrowser.ReadyTimeout.TotalSeconds;
+            }
+            await Task.Delay(1500, cancel).ConfigureAwait(false);
         }
-        var browser = await CloudBrowser.StartAsync(ProfileDirectory, BrowserPath, null, cancel).ConfigureAwait(false);
-        _browser = browser;
-        _status = _status with { State = "device.live" };
-        Phase = await ProbeAsync(cancel).ConfigureAwait(false);
-        return Phase;
     }
 
     // 只关自己起的那个浏览器；必须先确认按键都已放开（等待有界，关闭路径不重试）。
@@ -126,9 +143,23 @@ public sealed class CloudDevice : IGameDevice
 
     public async Task<CloudPhase> RefreshAsync(CancellationToken cancel = default)
     {
-        if (!Connected) { Phase = CloudPhase.Outside; return Phase; }
-        Phase = await ProbeAsync(cancel).ConfigureAwait(false);
+        if (!Connected) { Apply(CloudPhase.Outside); return Phase; }
+        Apply(await ProbeAsync(cancel).ConfigureAwait(false));
         return Phase;
+    }
+
+    // device.live 是运行循环读的门（Execution.PageCurrent），只有真就绪时才置。
+    private void Apply(CloudPhase phase)
+    {
+        Phase = phase;
+        _status = _status with { State = Ready ? "device.live" : "device.starting" };
+    }
+
+    private async Task ReloadAsync(CloudPhase phase, CancellationToken cancel)
+    {
+        if (phase != CloudPhase.Lobby) return;
+        await Require.Page.EvaluateAsync(
+            "window.__apapCloudState ? window.__apapCloudState({ action: 'reload', phase: 'lobby' }) : null", 4000, cancel).ConfigureAwait(false);
     }
 
     private void Report(string key, string detail = "")
@@ -463,7 +494,8 @@ public sealed class CloudDevice : IGameDevice
     private static double EpochMs(double monotonic) =>
         (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) + (monotonic - Now) * 1000;
 
-    private sealed record Grant(double Stamp, long Token, int X, int Y, long? Held, int Modifiers, int Buttons);
+    // 令牌是页面侧 sequence（stamp 起点 + 每次授权 +1），带小数，必须按 double 读写，不能 GetInt64。
+    private sealed record Grant(double Stamp, double Token, int X, int Y, double? Held, int Modifiers, int Buttons);
 
     private static string Json(object? value) => JsonSerializer.Serialize(value);
 
@@ -478,15 +510,15 @@ public sealed class CloudDevice : IGameDevice
         if (!grant.TryGetProperty("token", out var token) || token.ValueKind != JsonValueKind.Number) return null;
         return new Grant(
             grant.TryGetProperty("stamp", out var stamp) ? stamp.GetDouble() : 0,
-            token.GetInt64(),
+            token.GetDouble(),
             grant.TryGetProperty("x", out var gx) ? gx.GetInt32() : x,
             grant.TryGetProperty("y", out var gy) ? gy.GetInt32() : y,
-            grant.TryGetProperty("held", out var held) && held.ValueKind == JsonValueKind.Number ? held.GetInt64() : null,
+            grant.TryGetProperty("held", out var held) && held.ValueKind == JsonValueKind.Number ? held.GetDouble() : null,
             grant.TryGetProperty("modifiers", out var modifiers) ? modifiers.GetInt32() : 0,
             grant.TryGetProperty("buttons", out var buttons) ? buttons.GetInt32() : 0);
     }
 
-    private async Task<CloudDelivery> ReceiptAsync(string action, string control, long token)
+    private async Task<CloudDelivery> ReceiptAsync(string action, string control, double token)
     {
         var expression = $"window.__apapCloud ? window.__apapCloud.received({Json(action)},{Json(control)},{token}) : null";
         var reply = await Require.Page.EvaluateAsync(expression, 3000).ConfigureAwait(false);
@@ -680,7 +712,7 @@ public sealed class CloudDevice : IGameDevice
         if (reply is { ValueKind: JsonValueKind.String } text && text.GetString() is "replaced" or "unpressed") return ReleaseOutcome.Confirmed;
         if (reply is not { ValueKind: JsonValueKind.Object } grant) return ReleaseOutcome.Pending;
         if (!grant.TryGetProperty("token", out var token) || token.ValueKind != JsonValueKind.Number) return ReleaseOutcome.Pending;
-        long owner = token.GetInt64();
+        double owner = token.GetDouble();
         var payload = new Dictionary<string, object?>();
         if (press.IsKey)
         {

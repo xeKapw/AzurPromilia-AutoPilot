@@ -584,7 +584,7 @@
   "cloud.phase.login": "请先在云窗口登录官网账号",
   "cloud.phase.queue": "正在排队，等待进入云游戏",
   "cloud.phase.play": "云游戏画面已就绪",
-  "cloud.phase.lobby": "已在大厅，可点击开始或继续游戏",
+  "cloud.phase.lobby": "正在加载云游戏大厅",
   "cloud.phase.ended": "云游戏已结束，正在返回大厅",
   "cloud.phase.error": "云游戏启动失败，请刷新或重试",
   "cloud.phase.outside": "官网页面尚未打开",
@@ -602,5 +602,6 @@
   "cloud.sendRefused": "云游戏未接受本次输入",
   "cloud.pumpStopped": "云游戏输入已停止",
   "cloud.notEnabled": "未启用云游戏模式，请先在设置里打开云游戏分组",
-  "cloud.notConnected": "云游戏窗口尚未连接"
+  "cloud.notConnected": "云游戏窗口尚未连接",
+  "cloud.phaseProbe": "云游戏阶段探测"
 }

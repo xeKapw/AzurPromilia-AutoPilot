@@ -147,7 +147,9 @@
   // 只有时间戳匹配该令牌且来源、修饰键、坐标都对得上的那一个事件才放行。
   function grant(action, id, extra, pageX, pageY) {
     const token = ++sequence;
-    const rec = { token, action, id, result: null, notify: null, ...extra };
+    // ...extra 里带着被「抬起」的那条按下记录（含它自己的 token），放在前面，否则会把本次授权令牌覆盖掉，
+    // 页面回执 received('up', id, token) 就会永远对不上而返回 null。
+    const rec = { ...extra, token, action, id, result: null, notify: null };
     grants.set(slot(action, id), rec);
     const add = action === 'down' ? id : null, remove = action === 'up' ? id : null;
     return {
