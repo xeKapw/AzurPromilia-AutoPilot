@@ -111,6 +111,12 @@ public sealed partial class CloudDevice
     // 令牌是页面侧 sequence（stamp 起点 + 每次授权 +1），带小数，必须按 double 读写，不能 GetInt64。
     private sealed record Grant(double Stamp, double Token, int X, int Y, int Modifiers, int Buttons);
 
+    // Guard projects 1920x1080 coordinates onto the actual page surface, so x/y can be fractional.
+    private static int IntField(JsonElement item, string name, int fallback) =>
+        item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number
+            ? (int)Math.Round(value.GetDouble(), MidpointRounding.AwayFromZero)
+            : fallback;
+
     private static string Json(object? value) => JsonSerializer.Serialize(value);
 
     private async Task<Grant?> ArmAsync(string action, string control, int x, int y, double? untilMs)
@@ -124,10 +130,10 @@ public sealed partial class CloudDevice
         return new Grant(
             grant.TryGetProperty("stamp", out var stamp) ? stamp.GetDouble() : 0,
             token.GetDouble(),
-            grant.TryGetProperty("x", out var gx) ? gx.GetInt32() : x,
-            grant.TryGetProperty("y", out var gy) ? gy.GetInt32() : y,
-            grant.TryGetProperty("modifiers", out var modifiers) ? modifiers.GetInt32() : 0,
-            grant.TryGetProperty("buttons", out var buttons) ? buttons.GetInt32() : 0);
+            IntField(grant, "x", x),
+            IntField(grant, "y", y),
+            IntField(grant, "modifiers", 0),
+            IntField(grant, "buttons", 0));
     }
 
     private async Task<CloudDelivery> ReceiptAsync(string action, string control, double token)

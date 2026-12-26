@@ -357,18 +357,18 @@ public sealed partial class CloudDevice
             payload["code"] = press.Key.Code;
             payload["windowsVirtualKeyCode"] = press.Key.VirtualKey;
             payload["timestamp"] = owner;
-            payload["modifiers"] = grant.TryGetProperty("modifiers", out var modifiers) ? modifiers.GetInt32() : 0;
+            payload["modifiers"] = IntField(grant, "modifiers", 0);
         }
         else
         {
             payload["type"] = "mouseReleased";
-            payload["x"] = grant.TryGetProperty("x", out var gx) ? gx.GetInt32() : press.X;
-            payload["y"] = grant.TryGetProperty("y", out var gy) ? gy.GetInt32() : press.Y;
+            payload["x"] = IntField(grant, "x", press.X);
+            payload["y"] = IntField(grant, "y", press.Y);
             payload["button"] = press.Button;
-            payload["buttons"] = grant.TryGetProperty("buttons", out var buttons) ? buttons.GetInt32() : 0;
+            payload["buttons"] = IntField(grant, "buttons", 0);
             payload["clickCount"] = 1;
             payload["timestamp"] = owner;
-            payload["modifiers"] = grant.TryGetProperty("modifiers", out var pm) ? pm.GetInt32() : 0;
+            payload["modifiers"] = IntField(grant, "modifiers", 0);
         }
         await Require.Page.SendAsync(press.IsKey ? "Input.dispatchKeyEvent" : "Input.dispatchMouseEvent",
             payload, 4000).ConfigureAwait(false);
