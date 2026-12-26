@@ -454,8 +454,9 @@ public sealed class CloudDevice : IDisposable
             if (existing is not null)
             {
                 // 同控件的新 press 顶掉旧的：复用同一条释放任务，避免定时器释放与本次释放各起一条 keyUp 循环。
+                // 最多等 400ms 的确认快路径；授权失败时旧键留在页面上由它自己的循环继续重试，不阻塞新按下。
                 existing.Superseded = true;
-                await ReleaseAsync(existing, closing: false).ConfigureAwait(false);
+                await Task.WhenAny(ReleaseAsync(existing, closing: false), Task.Delay(400)).ConfigureAwait(false);
             }
             var grant = await ArmAsync("down", id, x, y, untilEpochMs).ConfigureAwait(false);
             if (grant is null) return null;
@@ -536,7 +537,11 @@ public sealed class CloudDevice : IDisposable
 
     private async Task<bool> AwaitRelease(Task task, Press press)
     {
-        try { await task.WaitAsync(TimeSpan.FromSeconds(ReleaseTimeoutSeconds)).ConfigureAwait(false); return !_held.ContainsKey(press.Id); }
+        try
+        {
+            await task.WaitAsync(TimeSpan.FromSeconds(ReleaseTimeoutSeconds)).ConfigureAwait(false);
+            return !_held.TryGetValue(press.Id, out var current) || !ReferenceEquals(current, press);
+        }
         catch (Exception error) when (error is TimeoutException or CloudCdpException or System.Net.WebSockets.WebSocketException or OperationCanceledException or ObjectDisposedException) { return false; }
     }
 
@@ -550,15 +555,25 @@ public sealed class CloudDevice : IDisposable
         int attempt = 0;
         try
         {
-            while (!_life.IsCancellationRequested && !press.Superseded)
+            // 被顶掉只有在槽位真的换成新 press 之后才算结束：新 press 授权失败时旧键还留在页面上，必须继续重试。
+            while (!_life.IsCancellationRequested && !Displaced(press))
             {
                 attempt++;
-                if (!_browser.IsOpen) break;
+                if (!_browser.IsOpen)
+                {
+                    // 页面已经没了，不需要「确认」松键；放弃并交出槽位，不能留下无人重试的悬挂项。
+                    Forget(press);
+                    break;
+                }
                 if (await ReleaseOnceAsync(press).ConfigureAwait(false) == ReleaseOutcome.Confirmed) { Forget(press); return; }
                 press.Unconfirmed = true;
-                Interlocked.Increment(ref _errors);
-                // 首次失败和之后每 10 次各记一条：0.15s 周期下每秒 6-7 行会淹没诊断日志。
-                if (attempt == 1 || attempt % 10 == 0) Report("cloud.releaseError", $"{press.Id} attempt={attempt}");
+                if (attempt == 1)
+                {
+                    Interlocked.Increment(ref _errors);
+                    Report("cloud.releaseError", $"{press.Id} attempt=1");
+                }
+                // 之后每 10 次记一条：0.15s 周期下每秒 6-7 行会淹没诊断日志，重试次数只进 detail。
+                else if (attempt % 10 == 0) Report("cloud.releaseError", $"{press.Id} attempt={attempt}");
                 if (closing) break;
                 await Task.Delay((int)(ReleaseRetrySeconds * 1000), _life.Token).ConfigureAwait(false);
             }
@@ -612,7 +627,11 @@ public sealed class CloudDevice : IDisposable
         return receipt == CloudDelivery.Delivered ? ReleaseOutcome.Confirmed : ReleaseOutcome.Pending;
     }
 
-    // 只有确认释放、浏览器关闭或被放弃时才把 press 移出 _held；当前记录已经不是它就不动（被新 press 顶掉了）。
+    // 槽位已经被同控件的新 press 占住（旧 press 的循环据此退出，新 press 接手后续释放）。
+    private bool Displaced(Press press) =>
+        press.Superseded && _held.TryGetValue(press.Id, out var current) && !ReferenceEquals(current, press);
+
+    // 只有确认释放或浏览器关闭时才把 press 移出 _held；当前记录已经不是它就不动（被新 press 顶掉了）。
     private void Forget(Press press)
     {
         if (_held.TryGetValue(press.Id, out var current) && ReferenceEquals(current, press)) _held.TryRemove(press.Id, out _);
@@ -623,7 +642,7 @@ public sealed class CloudDevice : IDisposable
         var presses = _held.Values.ToArray();
         if (presses.Length == 0) return;
         await Task.WhenAll(presses.Select(p => ReleaseAsync(p, closing))).ConfigureAwait(false);
-        int confirmed = presses.Count(p => !_held.ContainsKey(p.Id));
+        int confirmed = presses.Count(p => !_held.TryGetValue(p.Id, out var current) || !ReferenceEquals(current, p));
         Report("cloud.releaseAll", $"confirmed={confirmed} unconfirmed={presses.Length - confirmed}");
     }
 }
