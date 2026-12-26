@@ -16,15 +16,19 @@ internal static partial class Program
             arrival.RefreshArrival(1300, 1300, 4, 2, out _) == RefreshState.Wait &&
             arrival.RefreshArrival(2050, 2050, 5, 2, out _) == RefreshState.Wait &&
             arrival.RefreshArrival(2051, 2051, 6, 2, out var second) == RefreshState.Ready && second == null &&
-            arrival.NextFlight(4099, 7, 2) == null, "confirm a new slot and let the map settle before scanning or moving");
+            !arrival.Arriving && !arrival.DuringSwitch(2051) && arrival.NextFlight(4099, 7, 2) == null,
+            "confirm a new slot, let the effect settle and preserve the normal cooldown");
         arrival.BeginTeleport(5000);
         Check(arrival.RefreshArrival(6000, 6000, 8, 0, out var dim) == RefreshState.Wait && dim?.Key == "3" &&
             arrival.RefreshArrival(7200, 7200, 9, 3, out _) == RefreshState.Wait &&
             arrival.RefreshArrival(8999, 8999, 10, 3, out var retry) == RefreshState.Wait && retry == null &&
-            arrival.RefreshArrival(9000, 9000, 11, 3, out var skip) == RefreshState.Deferred && skip == null &&
-            arrival.RefreshArrival(9300, 9300, 12, 1, out var late) == RefreshState.Deferred && late == null &&
-            arrival.RefreshArrival(10100, 10100, 13, 1, out _) == RefreshState.Ready,
-            "an unreadable landing still tries once, then moves after three seconds and waits for a real change");
+            arrival.DuringSwitch(8999) &&
+            arrival.RefreshArrival(9000, 8999, 10, 0, out var skip) == RefreshState.Skipped && skip == null &&
+            arrival.DuringSwitch(8999) && !arrival.DuringSwitch(9000) &&
+            !arrival.Arriving && !arrival.Checking && arrival.NextFlight(9100, 11, 3)?.Key == "1" &&
+            arrival.DuringSwitch(9850) && !arrival.DuringSwitch(9851) &&
+            arrival.RefreshArrival(10100, 10100, 13, 1, out var late) == RefreshState.Skipped && late == null,
+            "even on a repeated frame the timeout ends the attempt and later rotation cannot confirm it");
         var hidden = new PatrolRotation(true, 3, "1,2,3");
         hidden.BeginTeleport(0);
         Check(hidden.RefreshArrival(1000, 1000, 1, 0, out var attempt) == RefreshState.Wait && attempt?.Key == "1" &&
@@ -34,21 +38,13 @@ internal static partial class Program
         var manual = new PatrolRotation(false, 3, "1,2,3");
         manual.BeginTeleport(20);
         Check(manual.RefreshArrival(20, 20, 1, 1, out var disabled) == RefreshState.Wait && disabled == null &&
-            manual.RefreshArrival(3019, 3019, 2, 1, out _) == RefreshState.Wait &&
-            manual.RefreshArrival(3020, 3020, 3, 1, out var afterWait) == RefreshState.Deferred && afterWait == null &&
-            manual.RefreshArrival(3500, 3500, 4, 2, out _) == RefreshState.Deferred &&
-            manual.RefreshArrival(4300, 4300, 5, 2, out _) == RefreshState.Ready,
-            "manual mode leaves after three seconds, but review starts only after an observed manual change");
-        manual.BeginTeleport(5000);
-        Check(manual.RefreshArrival(5000, 5000, 6, 1, out _) == RefreshState.Wait &&
-            manual.RefreshArrival(5200, 5200, 7, 2, out _) == RefreshState.Wait &&
-            manual.RefreshArrival(6800, 6800, 8, 2, out _) == RefreshState.Wait &&
-            manual.RefreshArrival(8000, 8000, 9, 2, out _) == RefreshState.Ready,
-            "even a successful manual change respects the three-second landing wait");
+            manual.RefreshArrival(3019, 3019, 2, 1, out _) == RefreshState.Wait && !manual.DuringSwitch(3019) &&
+            manual.RefreshArrival(3020, 3020, 3, 0, out var afterWait) == RefreshState.Skipped &&
+            afterWait == null && !manual.Arriving, "manual mode needs neither a tap nor slot confirmation to depart");
         arrival.BeginTeleport(12000);
         Check(arrival.RefreshArrival(13000, 13000, 15, 2, out var background, foreground: false) == RefreshState.Wait &&
-            background == null && arrival.RefreshArrival(15000, 15000, 16, 2, out var timeout) == RefreshState.Deferred &&
-            timeout == null && arrival.RefreshArrival(18000, 18000, 17, 2, out var noLateTap) == RefreshState.Deferred &&
+            background == null && arrival.RefreshArrival(15000, 15000, 16, 2, out var timeout) == RefreshState.Skipped &&
+            timeout == null && arrival.RefreshArrival(18000, 18000, 17, 2, out var noLateTap) == RefreshState.Skipped &&
             noLateTap == null, "focus loss cannot send a background or delayed startup tap");
     }
 

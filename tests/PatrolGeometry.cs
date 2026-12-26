@@ -18,6 +18,15 @@ internal static partial class Program
             return Mark(id, (200 - x) * k, (200 - y) * k);
         }
         var atlas = new AtlasInfo();
+        var switching = new PatrolSurvey(atlas, 1, []);
+        var raw = At(0, 100, 100, Mark("transient", 10, 0, special, true) with { Verified = true },
+            Mark("temporary", 15, 0, egg, true)) with { DuringSwitch = true };
+        Check(switching.Add(raw).Count == 0 && switching.Samples is [{ DuringSwitch: true, Eggs: 1, Specials: 1 }],
+            "switching records both raw icons without publishing live previews");
+        switching.Add(At(200, 100, 100, Mark("after", 15, 0, egg, true)));
+        Check(switching.Solve() is [{ Kind: egg, Proof.Track: "after", Proof.Aliases: null }] &&
+            raw.ProjectedEggs == 0 && switching.Samples[1].ProjectedEggs == 1,
+            "the first eligible sample stands alone and excluded frames supply no reverse matches");
         var boundary = new PatrolSurvey(atlas, .5845, []);
         boundary.Add(At(0, 100, 100, Mark("near", -3.47, 62.41, world: true), Mark("rim", 64, 0)));
         boundary.Add(At(200, 100, 100));
@@ -98,6 +107,8 @@ internal static partial class Program
             new("hint", [], 500, 500, null, null) { EggRemainder = true });
         var matches = new Dictionary<long, long>();
         var single = At(500, 100, 200, Ray("hint", 100, 200));
+        mapPass.MatchMap([single with { DuringSwitch = true }], [candidate], [confirmed], matches, default);
+        Check(matches.Count == 0, "a switching frame cannot explain an egg hint in another route");
         mapPass.MatchMap([single], [candidate], [confirmed], matches, default);
         Check(matches.Count == 1 && matches[12] == 11, "another route explains an isolated egg bearing");
         matches.Clear();
@@ -152,6 +163,8 @@ internal static partial class Program
         }
         var extraIcon = At(700, 95, 100, Mark("a", 10, 0, special), Mark("jpeg", 28, 0, special));
         Check(Combined(near, [shifted], b) && !Combined([.. near, extraIcon], [shifted], b) &&
+            Combined([.. near, extraIcon with { DuringSwitch = true }], [shifted], b) &&
+            !Combined(near.Select(s => s with { DuringSwitch = true }).ToArray(), [shifted], b) &&
             !Combined([near[0], At(300, 93, 100)], [shifted], b) &&
             !Combined(near.Select(s => s with { WorldSpecials = 2 }).ToArray(), [shifted], b) &&
             !Combined(near, [shifted], b with { Item = b.Item with { Review = "caught" } }),

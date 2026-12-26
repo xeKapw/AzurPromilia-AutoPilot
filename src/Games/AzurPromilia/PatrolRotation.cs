@@ -44,8 +44,11 @@ public sealed class PatrolRotation(bool enabled, double interval, string partyKe
     public bool Settling(long now) => Within(now, 850);
 
     private int _arrivalSlot, _seenSlot;
-    private long _arrivalStarted, _arrivalCapture, _changedAt;
-    private long? _arrivalTap;
+    private long _arrivalCapture, _changedAt, _reviewFrom;
+    private long? _arrivalStarted, _arrivalTap;
+    internal bool Arriving => _arrivalStarted.HasValue;
+    internal bool DuringSwitch(long captured) =>
+        enabled && (Arriving || captured < _reviewFrom || LightEffect(captured));
 
     internal void BeginTeleport(long confirmedAt)
     {
@@ -53,26 +56,34 @@ public sealed class PatrolRotation(bool enabled, double interval, string partyKe
         ResetGround();
         _arrivalSlot = _seenSlot = 0;
         _arrivalStarted = confirmedAt;
+        _reviewFrom = 0;
         _arrivalTap = null;
         _arrivalCapture = -1;
     }
 
-    // The movement timeout and permission to scan are independent. A timeout can
-    // release travel, but only two fresh observations of a changed slot unlock review.
+    // One bounded attempt per landing. Once it ends, ordinary rotation cannot
+    // retroactively confirm the landing tap or extend its exclusion window.
     internal RefreshState RefreshArrival(long now, long captured, long frame, int active, out InputAction? tap,
         bool foreground = true, bool maxHealthChanged = false)
     {
         tap = null;
-        bool expired = now - (_arrivalTap ?? _arrivalStarted) >= 3000;
-        var waiting = expired ? RefreshState.Deferred : RefreshState.Wait;
-        if (captured <= _arrivalCapture) return waiting;
+        if (_arrivalStarted is not long start) return RefreshState.Skipped;
+        long deadline = (_arrivalTap ?? start) + 3000;
+        if (now >= deadline)
+        {
+            // A frame processed after the timeout may have been captured before it.
+            _reviewFrom = deadline;
+            _arrivalStarted = null;
+            return RefreshState.Skipped;
+        }
+        if (!enabled || captured <= _arrivalCapture) return RefreshState.Wait;
         _arrivalCapture = captured;
-        if (enabled && !_arrivalTap.HasValue && !expired)
+        if (_arrivalTap is not long sent)
         {
             if (active > 0) _arrivalSlot = active;
             // A mounted player can have three dim badges. Still try once, using the
             // configured rotation. Do not interpret sending the key as a switch.
-            if (foreground && now - _arrivalStarted >= 1000 && captured - _arrivalStarted >= 1000 &&
+            if (foreground && now - start >= 1000 && captured - start >= 1000 &&
                 Next(now, frame, _arrivalSlot) is { } next)
             {
                 _arrivalTap = now;
@@ -80,20 +91,21 @@ public sealed class PatrolRotation(bool enabled, double interval, string partyKe
             }
             return RefreshState.Wait;
         }
-        if (active == 0 || _arrivalTap is long sent && captured - sent < 150) return waiting;
+        if (active == 0 || captured - sent < 150) return RefreshState.Wait;
         if (_arrivalSlot == 0 && !maxHealthChanged) _arrivalSlot = active;
         if (active == _arrivalSlot)
         {
             _seenSlot = 0;
-            return waiting;
+            return RefreshState.Wait;
         }
         if (_seenSlot != active)
         {
             _seenSlot = active;
             _changedAt = captured;
-            return waiting;
+            return RefreshState.Wait;
         }
-        if (captured - _changedAt <= 750 || LightEffect(captured) || (!enabled && !expired)) return waiting;
+        if (captured - _changedAt <= 750 || LightEffect(captured)) return RefreshState.Wait;
+        _arrivalStarted = null;
         return RefreshState.Ready;
     }
 
@@ -260,7 +272,7 @@ public sealed class PatrolRotation(bool enabled, double interval, string partyKe
     }
 }
 
-internal enum RefreshState { Wait, Ready, Deferred }
+internal enum RefreshState { Wait, Ready, Skipped }
 
 internal enum ChangeResult { Wait, Confirmed, Missed, Unknown }
 

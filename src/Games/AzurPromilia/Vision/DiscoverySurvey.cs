@@ -432,56 +432,6 @@ public sealed class PatrolScanner(AtlasInfo atlas, double miniMetersPerPixel, st
     // Only Plugins/Patrol opts in. Exploration, farms and battle alerts keep their own behaviour.
     private KiboSite[]? _patrolSites;
     private int _segment;
-    private bool _awaitingRefresh, _deferred;
-    private long? _landingConfirmed;
-    private byte[]? _landingHealth;
-
-    internal void LandingConfirmed(long now)
-    {
-        if (_patrolSites == null) return;
-        Reset();
-        _landingConfirmed = now;
-        _landingHealth = null;
-        _awaitingRefresh = true;
-        _deferred = false;
-    }
-
-    internal bool WaitForRefresh(PatrolRotation rotation, Frame frame, Scene scene, RunContext run, GameSession game)
-    {
-        if (!_awaitingRefresh) return false;
-        if (_landingConfirmed is long at)
-        {
-            rotation.BeginTeleport(at);
-            _landingConfirmed = null;
-            run.Status(game.Settings.SwitchParty ? "nav.teleportDelay" : "nav.teleportManual");
-        }
-        if (scene.Page != "ap.world" || scene.Overlay != null || scene.InCombat || scene.MiniMap == null ||
-            !game.IsCurrent(frame) || run.Live.PoseMs != frame.CapturedMs ||
-            run.Live.PoseCapture != frame.CaptureId) return !_deferred;
-        int active = PartyHealth.Active(frame);
-        bool changed = PartyHealth.MaxHealthChanged(frame, ref _landingHealth);
-        var state = rotation.RefreshArrival(run.NowMs, frame.CapturedMs, frame.Sequence, active,
-            out var tap, game.Foreground, changed);
-        if (tap is { } change)
-        {
-            rotation.SendFlight(run, change, active);
-            run.Status("nav.teleportRefresh");
-        }
-        if (state == RefreshState.Ready)
-        {
-            if (!_deferred && game.Settings.SwitchParty) run.MarkPulse();
-            _awaitingRefresh = false;
-            _landingHealth = null;
-            run.Log.Add("nav.teleportFresh", $"slot={active}");
-            return false;
-        }
-        if (state == RefreshState.Deferred)
-        {
-            if (!_deferred) run.Log.Add("nav.teleportDeferred", $"slot={active}");
-            _deferred = true;
-        }
-        return !_deferred;
-    }
 
     internal void EnablePatrolSurvey(KiboMap? catalog) =>
         _patrolSites = catalog?.MapId == atlas.Id ? catalog.Sites : [];
@@ -544,9 +494,11 @@ public sealed class PatrolScanner(AtlasInfo atlas, double miniMetersPerPixel, st
         }
     }
 
-    public bool Scan(Frame frame, Scene scene, WorldPoint position, RunContext run, double? confidence = null)
+    public bool Scan(Frame frame, Scene scene, WorldPoint position, RunContext run, double? confidence = null,
+        bool duringSwitch = false)
     {
-        if (Disabled || _awaitingRefresh || scene.Page != "ap.world" || scene.Overlay != null || scene.InCombat ||
+        if (duringSwitch && _patrolSites == null) return false;
+        if (Disabled || scene.Page != "ap.world" || scene.Overlay != null || scene.InCombat ||
             scene.MiniMap is not { } region || frame.Sequence != scene.FrameId ||
             (confidence ?? run.Live.Confidence) < .43 || !atlas.Contains(position))
         {
@@ -574,6 +526,17 @@ public sealed class PatrolScanner(AtlasInfo atlas, double miniMetersPerPixel, st
             {
                 Patrol = _patrolSites == null ? null : new(atlas, miniMetersPerPixel, _patrolSites)
             };
+            // Keep the sampling clock running through a switch. Record only raw minimap
+            // offsets, without touching live identities, OCR, alerts, braking or JPG review.
+            if (duringSwitch && _archive.Patrol is { } sampling)
+            {
+                var icons = vision.Observe(frame, region, miniOnly: true);
+                var raw = icons.Select((hit, i) => new PatrolMark($"switch-{frame.CapturedMs}-{i}",
+                    hit.Kind, hit.Dx, hit.Dy, hit.Score, false, false)).ToArray();
+                sampling.Add(new PatrolSample(frame.CapturedMs, now, position, run.Live.Confidence,
+                    _segment, vision.Fingerprint, raw) { DuringSwitch = true });
+                return false;
+            }
             // During the stationary check also look for a missing class. Never turn a world-only box into a ray.
             vision.InspectUnpaired = _patrolSites != null && _survey.Reviewing;
             vision.WorldBoxes = vision.InspectUnpaired ? [] : null;

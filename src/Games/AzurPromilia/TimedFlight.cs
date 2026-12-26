@@ -218,15 +218,18 @@ public sealed partial class TimedFlight : IRouteTravel
         }
         _wasControlling = true;
         var here = _position.Position;
-        if (_game.Scanner?.WaitForRefresh(_rotation, frame, scene, run, _game) == true)
+        if (_game.WaitForArrivalSwitch(_rotation, frame, scene, run))
+        {
+            _game.Scanner?.Scan(frame, scene, here, run, duringSwitch: _rotation.DuringSwitch(frame.CapturedMs));
             return Arrival.Approaching;
+        }
         if (run.Live.Height is { Model: "timed", Z: double z } observation && observation.AtMs == frame.CapturedMs &&
             _vertical.Pending && _vertical.HasDisplacement)
             run.Update(run.Live with { Height = observation with { TargetZ = z + RemainingLift } });
         if (_terrain != null && await RecoverHeight(frame, scene, here, run, token).ConfigureAwait(false) is { } recovery)
             return recovery;
-        if (!_arrived && !_finishAfterVertical && !_rotation.LightEffect(frame.CapturedMs) &&
-            _game.Scanner?.Scan(frame, scene, here, run) == true)
+        if (!_arrived && !_finishAfterVertical &&
+            _game.Scanner?.Scan(frame, scene, here, run, duringSwitch: _rotation.DuringSwitch(frame.CapturedMs)) == true)
         {
             // Brake once. Releasing again on each frame could cancel the forward tap.
             if (!_reviewing)

@@ -350,8 +350,11 @@ public sealed partial class GroundTravel : IRouteTravel
         if (Spatial && run.Live.Height is { } observation && observation.AtMs == frame.CapturedMs)
             run.Update(run.Live with { Height = observation with { TargetZ = _return?.Point != null ? null : _goalZ } });
         Measured = here;
-        if (!Mixed && !locateOnly && _game.Scanner?.WaitForRefresh(_rotation, frame, scene, run, _game) == true)
+        if (!Mixed && !locateOnly && _game.WaitForArrivalSwitch(_rotation, frame, scene, run))
+        {
+            _game.Scanner?.Scan(frame, scene, here, run, duringSwitch: _rotation.DuringSwitch(frame.CapturedMs));
             return Arrival.Approaching;
+        }
         if (_return != null && await RecoverFlight(frame, scene, here, run, token).ConfigureAwait(false) is { } recovery)
             return recovery;
         if (_route.Flight && _rotation.Checking)
@@ -373,8 +376,8 @@ public sealed partial class GroundTravel : IRouteTravel
                 _movement.Halt(run, true, releaseAll: true);
             _atDestination = false;
         }
-        if (!Mixed && !_arrived && !_finishAfterVertical && !_rotation.LightEffect(frame.CapturedMs) &&
-            _game.Scanner?.Scan(frame, scene, here, run) == true)
+        if (!Mixed && !_arrived && !_finishAfterVertical &&
+            _game.Scanner?.Scan(frame, scene, here, run, duringSwitch: _rotation.DuringSwitch(frame.CapturedMs)) == true)
         {
             // Brake once. Releasing again on each frame could cut the reverse tap short.
             if (!_reviewing)

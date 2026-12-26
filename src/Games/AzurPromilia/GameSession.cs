@@ -95,7 +95,57 @@ public sealed partial class GameSession : IDisposable
     public NavMeshPack? NavMesh { get; }
     public MapLocator? Locator { get; }
     internal PatrolScanner? Scanner { get; }
-    public void EnablePatrolSurvey(KiboMap? catalog) => Scanner?.EnablePatrolSurvey(catalog);
+    private bool _patrolling;
+    private long? _landingConfirmed;
+    private byte[]? _landingHealth;
+
+    public void EnablePatrolSurvey(KiboMap? catalog)
+    {
+        _patrolling = true;
+        Scanner?.EnablePatrolSurvey(catalog);
+    }
+
+    internal void PatrolLanded(long now)
+    {
+        if (!_patrolling) return;
+        Scanner?.Reset();
+        _landingConfirmed = now;
+        _landingHealth = null;
+    }
+
+    internal bool WaitForArrivalSwitch(PatrolRotation rotation, Frame frame, Scene scene, RunContext run)
+    {
+        if (_landingConfirmed is long at)
+        {
+            rotation.BeginTeleport(at);
+            _landingConfirmed = null;
+            run.Status(Settings.SwitchParty ? "nav.teleportDelay" : "nav.teleportManual");
+        }
+        if (!rotation.Arriving) return false;
+        bool current = Settings.SwitchParty && scene.Page == "ap.world" && scene.Overlay == null &&
+            !scene.InCombat && scene.MiniMap != null && frame.Sequence == scene.FrameId &&
+            IsCurrent(frame) && run.Live.PoseMs == frame.CapturedMs && run.Live.PoseCapture == frame.CaptureId;
+        int active = current ? PartyHealth.Active(frame) : 0;
+        bool changed = current && PartyHealth.MaxHealthChanged(frame, ref _landingHealth);
+        // Always advance the deadline, including on an unreadable HUD or a stale capture.
+        var state = rotation.RefreshArrival(run.NowMs, frame.CapturedMs, frame.Sequence, active,
+            out var tap, current && Foreground, changed);
+        if (tap is { } change)
+        {
+            rotation.SendFlight(run, change, active);
+            run.Status("nav.teleportRefresh");
+        }
+        if (state == RefreshState.Wait) return true;
+        _landingHealth = null;
+        if (state == RefreshState.Ready)
+        {
+            run.MarkPulse();
+            run.Log.Add("nav.teleportFresh", $"slot={active}");
+        }
+        else if (Settings.SwitchParty) run.Log.Add("nav.teleportSkipped", $"slot={active}");
+        return false;
+    }
+
     internal Func<Frame, Scene, RunContext, bool>? FarmScan { get; set; }
     private Farm.FarmVision? _farmView;
     internal Farm.FarmVision FarmView => _farmView ??= new(Settings.GameLocale);

@@ -335,7 +335,9 @@ public sealed class DiscoveryArchive(AtlasInfo atlas, double miniMetersPerPixel,
             try { await journal.FlushAsync(CancellationToken.None).ConfigureAwait(false); }
             catch (TimeoutException) { log.Add("discovery.reviewPending"); }
         }
-        log.Add("discovery.patrolSolved", $"{patrol.Samples.Count}/{confirmed}/{results.Count - confirmed}");
+        int excluded = patrol.Samples.Count(s => s.DuringSwitch);
+        if (excluded > 0) log.Add("discovery.switchSamples", $"{excluded}/{patrol.Samples.Count}");
+        log.Add("discovery.patrolSolved", $"{patrol.Samples.Count - excluded}/{confirmed}/{results.Count - confirmed}");
         if (patrol.Samples.Count == 0) return results;
         try
         {

@@ -21,7 +21,7 @@ internal sealed class PatrolSpecialReview(AtlasInfo atlas)
     public void Add(string source, double scale, IEnumerable<PatrolSample> frames)
     {
         foreach (var frame in frames)
-            if (frame.Marks.Any(m => m.Kind == Special)) _sights.Add(new(source, scale, frame));
+            if (!frame.DuringSwitch && frame.Marks.Any(m => m.Kind == Special)) _sights.Add(new(source, scale, frame));
     }
 
     // A clipped icon supplies a bearing, never a distance to the midpoint of the ray.

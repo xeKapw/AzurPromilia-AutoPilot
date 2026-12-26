@@ -78,7 +78,9 @@ public sealed partial class KiboResources
                                 data.Samples.Any(s => s == null || GameDay.Of(s.Time) != day || !map.Contains(s.Position) ||
                                     s.Marks == null || s.Marks.Any(m => m == null || string.IsNullOrEmpty(m.Track))))
                             { skipped++; continue; }
-                            var frames = data.Samples.ToDictionary(s => s.CapturedMs);
+                            // Filter before JPG replay so a switch frame cannot be reintroduced by a second detection.
+                            var frames = data.Samples.Where(s => !s.DuringSwitch).ToDictionary(s => s.CapturedMs);
+                            if (frames.Count == 0) continue;
                             var survey = new PatrolSurvey(map, data.MiniMetersPerPixel, sites);
                             if (detector != null)
                             {

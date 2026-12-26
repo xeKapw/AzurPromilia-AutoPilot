@@ -16,6 +16,10 @@ internal sealed record PatrolSample(long CapturedMs, DateTimeOffset Time, WorldP
     int Segment, string? Image, PatrolMark[] Marks, bool Reviewing = false,
     int? WorldEggs = null, int? WorldSpecials = null, string[]? Approved = null)
 {
+    // Old archives contain only eligible observations. Switch samples are retained
+    // for diagnostics without contributing a track, world vote or absence vote.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool DuringSwitch { get; init; }
     public int Eggs => Marks.Count(m => m.Kind == "discovery.egg");
     public int Specials => Marks.Length - Eggs;
     public int ProjectedEggs { get; internal set; }
@@ -62,6 +66,7 @@ internal sealed class PatrolSurvey(AtlasInfo atlas, double scale, KiboSite[] sit
     {
         if (!atlas.Contains(sample.Position) || _samples.Count > 0 && sample.CapturedMs <= _samples[^1].CapturedMs) return [];
         _samples.Add(sample);
+        if (sample.DuringSwitch) return [];
         if (sample.Marks.Length == 0 && sample.Approved is not { Length: > 0 }) return [];
         var hints = new List<PatrolFix>();
         foreach (var id in sample.Approved ?? [])
@@ -187,6 +192,7 @@ internal sealed class PatrolSurvey(AtlasInfo atlas, double scale, KiboSite[] sit
         foreach (var frame in frames)
         {
             cancel.ThrowIfCancellationRequested();
+            if (frame.DuringSwitch) continue;
             foreach (var kind in frame.Marks.Select(m => m.Kind).Distinct())
             {
                 var matches = ProjectMarks(anchors, frame, kind);
@@ -572,6 +578,7 @@ internal sealed class PatrolSurvey(AtlasInfo atlas, double scale, KiboSite[] sit
         var matches = new Dictionary<long, Dictionary<string, string>>();
         foreach (var frame in _samples)
         {
+            if (frame.DuringSwitch) continue;
             var assigned = ProjectEggs(fixes, frame);
             if (assigned.Count > 0) matches[frame.CapturedMs] = assigned;
         }
