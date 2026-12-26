@@ -563,6 +563,7 @@ internal sealed class PatrolSurvey(AtlasInfo atlas, double scale, KiboSite[] sit
             fixes.Add(new(confirmed ? t.Kind : Candidate(t.Kind), fit.Position, confirmed ? rank : 4,
                 $"{fit.Method}|{votes.Length}|{world}", proof, votes[^1].Frame.Time, fit.Site));
         }
+        PatrolSpecialReview.Reconcile(atlas, scale, _samples, fixes);
         return ReconcileEggs(fixes);
     }
 

@@ -127,5 +127,42 @@ internal static partial class Program
         Check(pair.Single(f => f.Kind == special) is { Position.X: 125, Proof.LastMs: 2400 } &&
             Math.Abs(pair.Single(f => f.Kind == egg).Position.X - 120.1667) < .001,
             "moving creature follows latest direct observation while stationary egg averages fixes");
+
+        var roaming = new PatrolSurvey(atlas, .5, []);
+        PatrolSample Seen(int ms, double x, string track, double target) =>
+            At(ms, x, 100, Mark(track, (target - x) * 2, 0, special, true) with { Verified = true });
+        var near = new[] { Seen(0, 90, "a", 100), Seen(300, 93, "a", 100), Seen(600, 95, "a", 100) };
+        var shifted = Seen(5000, 96, "b", 109);
+        foreach (var frame in near.Append(shifted)) roaming.Add(frame);
+        Check(roaming.Solve() is [{ Kind: special, Proof.Aliases: ["b"] }] && shifted.Specials == 1,
+            "one near marker split by motion keeps the measured fix and original counts");
+
+        var a = confirmed with { Item = confirmed.Item with { Kind = special, Position = new(100, 100) },
+            Proof = new("a", [], 0, 600, new(100, 100), new(100, 100)) };
+        var b = candidate with { Item = candidate.Item with { Kind = special, Position = new(109, 100) },
+            Quality = 201, Proof = new("b", [], 5000, 5000, new(109, 100), new(109, 100)) };
+        bool Combined(PatrolSample[] first, PatrolSample[] second, DiscoveryMeasurement other)
+        {
+            var review = new PatrolSpecialReview(atlas);
+            review.Add(a.Item.Source, .5, first);
+            review.Add(other.Item.Source, .5, second);
+            var links = new Dictionary<long, long>();
+            review.MatchMap([a, other], links, default);
+            return links.GetValueOrDefault(other.Item.Id) == a.Item.Id;
+        }
+        var extraIcon = At(700, 95, 100, Mark("a", 10, 0, special), Mark("jpeg", 28, 0, special));
+        Check(Combined(near, [shifted], b) && !Combined([.. near, extraIcon], [shifted], b) &&
+            !Combined([near[0], At(300, 93, 100)], [shifted], b) &&
+            !Combined(near.Select(s => s with { WorldSpecials = 2 }).ToArray(), [shifted], b) &&
+            !Combined(near, [shifted], b with { Item = b.Item with { Review = "caught" } }),
+            "near count needs independent views and respects JPEG peers, missing icons and manual review");
+        var rim = b with { Quality = 3, Item = b.Item with { Position = new(148.5, 100) },
+            Proof = new("rim", [], 0, 600, null, null, Estimate: new(new(77, 100), new(220, 100))) };
+        var bearings = Enumerable.Range(0, 3).Select(i => At(300 * i, 45 + 2 * i, 100,
+            Mark("rim", 69, 0, special))).ToArray();
+        Check(Combined(near, bearings, rim) && !Combined(near, bearings[..1], rim) &&
+            !Combined(near, [.. bearings, At(900, 52, 100, Mark("rim", -69, 0, special))], rim) &&
+            !Combined(near.Select(s => Seen((int)s.CapturedMs, s.Position.X - 10, "a", 100)).ToArray(), bearings, rim),
+            "consistent bearings and a shared 60 metre observation area required for an outer-ring estimate");
     }
 }

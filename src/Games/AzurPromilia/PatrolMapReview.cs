@@ -55,6 +55,7 @@ public sealed partial class KiboResources
                     var map = atlas(group.Key);
                     var sites = catalog(group.Key).Sites;
                     var rays = new Dictionary<double, List<PatrolSurvey.MapRay>>();
+                    var specials = new PatrolSpecialReview(map);
                     var daily = rows.Where(r => r.Item.MapId == group.Key && GameDay.Of(r.Item.Time) == day).ToArray();
                     var known = daily.Where(r => ConfirmedKind(r.Item.Kind) == null && r.Item.Review != "falsePositive" &&
                         r.Proof is { Unlocated: false } p && (p.Estimate == null || p.Estimate.Start == p.Estimate.End)).ToArray();
@@ -89,10 +90,12 @@ public sealed partial class KiboResources
                             if (!rays.TryGetValue(data.MiniMetersPerPixel, out var bearings))
                                 rays[data.MiniMetersPerPixel] = bearings = [];
                             survey.MatchMap(frames.Values, hints[Origin(id)], known, links, cancel, bearings);
+                            specials.Add(Origin(id), data.MiniMetersPerPixel, frames.Values);
                         }
                         catch (Exception e) when (Missing(e) || e is InvalidDataException or OpenCvSharp.OpenCVException)
                         { skipped++; }
                     }
+                    specials.MatchMap(daily, links, cancel);
                     foreach (var (scale, bearings) in rays)
                         refinements.AddRange(new PatrolSurvey(map, scale, sites).CrossEggs(bearings, links));
                 }

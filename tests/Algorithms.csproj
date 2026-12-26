@@ -47,6 +47,7 @@
     <Compile Include="../src/Games/AzurPromilia/DiscoveryIndex.cs" Link="DiscoveryIndex.cs"/>
     <Compile Include="../src/Games/AzurPromilia/WikiMap.cs" Link="WikiMap.cs"/>
     <Compile Include="../src/Games/AzurPromilia/PatrolSurvey.cs" Link="PatrolSurvey.cs"/>
+    <Compile Include="../src/Games/AzurPromilia/PatrolSpecialReview.cs" Link="PatrolSpecialReview.cs"/>
     <Compile Include="../src/Games/AzurPromilia/PatrolTrail.cs" Link="PatrolTrail.cs"/>
     <Compile Include="../src/Games/AzurPromilia/BossDepartures.cs" Link="BossDepartures.cs"/>
     <Compile Include="../src/Games/AzurPromilia/Vision/HatchCard.cs" Link="HatchCard.cs"/>
