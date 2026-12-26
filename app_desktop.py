@@ -269,6 +269,14 @@ def _startup_lifetime(run):
                     if not instance.acquire():
                         trace.event('instance_wait', 'already_running')
                         return 0
+            # Only an ordinary desktop launch may offer the optional NEXT migration.
+            if getattr(sys, 'frozen', False) and len(sys.argv) == 1 and args.real:
+                try:
+                    from skibo.next_migration import offer
+                    if offer(feedback):
+                        return 0
+                except Exception as exc:
+                    trace.event('next_migration', 'failed', error=exc)
             return run(args, startup)
         except Exception as exc:
             trace.event('startup', 'failed', error=exc)

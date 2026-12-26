@@ -24,7 +24,7 @@ REPO_URL = f'https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}'
 RELEASES_API_URL = f'https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases?per_page=15'
 RELEASES_PAGE_URL = f'{REPO_URL}/releases'
 OBT_MAP_RELEASE_URL = f'{REPO_URL}/releases/tag/obt'
-CURRENT_VERSION = 'v0.3.2-92'
+CURRENT_VERSION = 'v0.3.3-93'
 _VERIFIED_ASSETS_LOCK = threading.RLock()
 _VERIFIED_RELEASE_ASSETS: dict[str, dict] = {}
 _SHA256_RE = re.compile(r'^[0-9a-fA-F]{64}$')
@@ -97,7 +97,11 @@ def check_github_updates(current_version: str = CURRENT_VERSION, timeout: float 
         if tag.lower() == 'obt':
             map_release = rel
             continue
-        if _parse_version(tag) is not None:
+        # Classic APAP never installs a NEXT archive, even after stable NEXT overtakes v93.
+        if _parse_version(tag) is not None and any(
+            str(a.get('name', '')).lower().startswith('azurpromilia-autopilot-')
+            and str(a.get('name', '')).lower().endswith('.zip') for a in rel.get('assets') or []
+        ):
             app_releases.append(rel)
 
     app_releases.sort(key=lambda r: _parse_version(str(r.get('tag_name') or '')) or (0,), reverse=True)
