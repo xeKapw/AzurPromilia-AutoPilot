@@ -20,6 +20,7 @@
     <ProjectReference Include="../Plugins/Rewards/Rewards.csproj"/>
     <ProjectReference Include="../Plugins/WorldLevel/WorldLevel.csproj"/>
     <ProjectReference Include="../Plugins/KiboDuel/KiboDuel.csproj"/>
+    <ProjectReference Include="..\Plugins\KiboRelease\KiboRelease.csproj" />
     <ProjectReference Include="../Plugins/Home/Home.csproj"/>
     <ProjectReference Include="../Plugins/DailyChests/DailyChests.csproj"/>
     <ProjectReference Include="../Plugins/EggThief/EggThief.csproj"/>

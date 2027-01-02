@@ -15,6 +15,7 @@
     <Project Path="src/Plugins/ShinyFarm/ShinyFarm.csproj" />
     <Project Path="src/Community/ChestHost/ChestHost.csproj" />
     <Project Path="src/Desktop/Desktop.csproj" />
+    <Project Path="src/Plugins/KiboRelease/KiboRelease.csproj" />
   </Folder>
   <Folder Name="/tools/">
     <Project Path="tools/VisionInspector/VisionInspector.csproj" />

@@ -1303,6 +1303,8 @@
   "task.worldLevel": "世界等级",
   "wf.hint.worldLevel": "只调整所选地图的世界等级",
   "worldLevel.target": "目标等级",
+  "task.kiboRelease": "奇波放生",
+  "wf.hint.kiboRelease": "逐格检查六维图，放生不含 S/SS/SSS 的奇波",
   "task.duel": "奇波对决",
   "wf.hint.duel": "自动选择首发、出牌补位、结算和重赛。可挑战当前对手、参加地区挑战，或补足每日和每周场次。",
   "duel.plugin.region": "地区挑战由你在地图上选人，APAP 自动传送、靠近并交互。可开启补阵、残血换人和地区领奖。",
@@ -3925,5 +3927,11 @@
   "codex.activeSkill": "主动技能",
   "nav.codex": "奇波图鉴",
   "task.codex": "奇波图鉴",
-  "wf.hint.codex": "查看奇波收集与技能进度，独立扫描星临图志或自动刷取。"
+  "wf.hint.codex": "查看奇波收集与技能进度，独立扫描星临图志或自动刷取。",
+  "kiboRelease.whitelist": "放生白名单",
+  "kiboRelease.whitelistPlaceholder": "输入奇波名（回车添加，支持逗号分隔）",
+  "kiboRelease.add": "添加",
+  "kiboRelease.restoreDefault": "恢复默认",
+  "kiboRelease.remove": "移除",
+  "kiboRelease.whitelistSummary": "白名单 {n}"
 }

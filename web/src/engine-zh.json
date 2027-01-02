@@ -382,6 +382,7 @@
   "reward.check": "核对领取结果",
   "reward.noResult": "未获得明确的领取结果",
   "ap.worldLevel": "世界等级",
+  "ap.kiboRelease": "奇波放生",
   "level.read": "读取当前地图的世界等级",
   "level.select": "选择目标世界等级",
   "level.verify": "重新打开等级面板核对结果",
