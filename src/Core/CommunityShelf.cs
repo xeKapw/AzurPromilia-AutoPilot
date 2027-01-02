@@ -3,7 +3,7 @@ using System.Security.Cryptography;
 namespace Apap.Core;
 
 public sealed record CommunityItem(string Id, string Version, string Title, string Author, string Description,
-    string Digest, string ManifestDigest, string[] Capabilities, string MinHost);
+    string Digest, string ManifestDigest, string[] Capabilities, string MinHost, string? Workspace = null);
 public sealed record CommunityBlock(string Id, string Version, string Digest);
 public sealed record CommunityCatalog(CommunityItem[] Packages, CommunityBlock[] Blocked);
 public sealed record CommunityInstall(string Source, CommunityItem Item, bool Enabled = false, string? Generation = null)
@@ -51,8 +51,9 @@ public sealed class CommunityShelf(string root)
     public bool Blocked(CommunityInstall row) => _index.Catalog.Blocked.Any(b =>
         b.Digest == row.Item.Digest || row.Source == "hub" && b.Id == row.Item.Id && b.Version == row.Item.Version);
 
-    public object List() => new
+    public object List(string? source = null, string? digest = null) => new
     {
+        Imported = source == null ? null : new { Source = source, Digest = digest },
         Installed = _index.Installed.Select(row => new { row.Source, row.Item, row.Enabled, Blocked = Blocked(row) }),
         Available
     };
@@ -106,9 +107,10 @@ public sealed class CommunityShelf(string root)
             item.MinHost != "0.0.0" && CommunityArchive.Label(item.Title) && CommunityArchive.Label(item.Author) &&
             CommunityArchive.Label(item.Description, 500) && PackFiles.IsHash(item.Digest) &&
             PackFiles.IsHash(item.ManifestDigest) && item.Capabilities is { Length: <= 16 } && item.Capabilities.Distinct().Count() == item.Capabilities.Length
-            && item.Capabilities.All(c => c is "scene.read" or "nav.read" or "task.patrol" or "nav.goto" or "task.read"
+            && (item.Workspace == "chestRoute" ? item.Capabilities is ["task.chests"] :
+                item.Workspace == null && item.Capabilities.All(c => c is "scene.read" or "nav.read" or "task.patrol" or "nav.goto" or "task.read"
                 or "task.daily" or "task.mail" or "codex.read" or "state.write" or "map.layer"
-                or "workflow.add" or "task.home" or "home.revisit");
+                or "workflow.add" or "task.home" or "home.revisit"));
         if (value.Packages == null || value.Blocked == null || !value.Packages.All(Valid) ||
             value.Packages.DistinctBy(i => i.Id).Count() != value.Packages.Length ||
             value.Packages.DistinctBy(i => i.Digest).Count() != value.Packages.Length ||
@@ -138,8 +140,10 @@ public sealed class CommunityShelf(string root)
             throw new DataError("community.digest");
         var row = new CommunityInstall(source, item);
         if (Blocked(row)) throw new DataError("community.disabled");
+        // Local rebuilds may reuse a version. Keep the active digest until the user
+        // explicitly approves its replacement. Hub versions remain immutable.
         var old = _index.Installed.SingleOrDefault(i => i.Source == source && i.Item.Id == item.Id &&
-            i.Item.Version == item.Version);
+            i.Item.Version == item.Version && (source == "hub" || i.Item.Digest == item.Digest));
         if (old != null && old.Item.Digest != item.Digest) throw new DataError("community.conflict");
         Directory.CreateDirectory(root);
         var file = Zip(item.Digest);
@@ -161,7 +165,7 @@ public sealed class CommunityShelf(string root)
         row = Find(row.Source, row.Item.Digest);
         if (enable && Blocked(row)) throw new DataError("community.disabled");
         var next = _index.Installed.Select(i => i == row ? i.Select(enable)
-            : enable && i.Source == row.Source && i.Item.Id == row.Item.Id ? i.Select(false) : i);
+            : enable && i.Item.Id == row.Item.Id ? i.Select(false) : i);
         Save(_index with { Installed = next.ToArray() });
     }
 

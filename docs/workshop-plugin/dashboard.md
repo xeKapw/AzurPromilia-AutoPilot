@@ -1,5 +1,7 @@
 # V2 面板与地图图层
 
+在每个标签页加入可选的 screen 可排版现有控件，见 [界面 SDK](screen.md)。
+
 沿用原有 `manifest.json`。在 `plugin.json` 设置 `schemaVersion: 2` 和 `view.source: "dashboard"`。面板可单独使用，也可与手动 `actions` 共存。所有数据内联，包内只放这两个 JSON 文件。
 
 ## 让 AI 离线制作清单

@@ -15,7 +15,7 @@
 ```powershell
 node deployment/route-hub/build.cjs
 Set-Location deployment/route-hub
-tar -cf candidate.tar Dockerfile next_main.py next_hub.py next_validation.py community_pack.py community_hub.py notify_gateway.py site/hub.js site/hub.css site/index.html
+tar -cf candidate.tar Dockerfile next_main.py next_hub.py next_validation.py community_pack.py community_api.py community_hub.py notify_gateway.py site/hub.js site/hub.css site/index.html
 ```
 
 将归档解到独立构建目录。在服务器上复用已发布的 site/felis.webp 和 site/sprout-valley.webp，或用 Pillow 将旧服务的 basemaps/felis.jpg、basemaps/sprout_valley.jpg 缩至最长边 2048，按质量 82 转为对应 WebP。构建上下文只包含上述文件。基础镜像需要包含 v92 的 app 和 static，固定在已验证的 v92 标签。不要把生产环境变量、用户数据或本机线路放进上下文。
@@ -26,7 +26,7 @@ docker run -d --name apap-next-check -p 127.0.0.1:18091:8080 --tmpfs /data:rw,si
   -e DATA_DIR=/data -e SESSION_SECRET="$(openssl rand -hex 32)" apap-route-hub:next-candidate
 ```
 
-将本机 IPv6 回环端口 19091 转发到服务器 127.0.0.1 的 18091。确认目标为上述全新、使用 tmpfs 的一次性测试容器后，使用带 requests 的 Python 运行 smoke.py。脚本会注册临时账号和写入测试资源，禁止连接生产服务或生产数据卷。验证社区插件时，创建测试容器时另加 `-e APAP_COMMUNITY_PREVIEW=1` 并留空 `APAP_PLUGIN_AUTHORS`，用来验证普通账号没有投稿权限。完成后删除测试容器。
+将本机 IPv6 回环端口 19091 转发到服务器 127.0.0.1 的 18091。确认目标为上述全新、使用 tmpfs 的一次性测试容器后，使用带 requests 的 Python 运行 smoke.py。脚本会注册临时账号和写入测试资源，禁止连接生产服务或生产数据卷。验证社区插件时，创建测试容器时另加 `-e APAP_COMMUNITY_PREVIEW=1` 和 `-e 'APAP_PLUGIN_AUTHORS=*'`，验证登录投稿、匿名读取和管理员审核。完成后删除测试容器。
 
 ## 发布与回滚
 
@@ -37,23 +37,37 @@ docker run -d --name apap-next-check -p 127.0.0.1:18091:8080 --tmpfs /data:rw,si
 
 ## 客户端边界
 
-独立 WebView 只接收指定页面发出的 ready、choose 和 import 消息。用户先在客户端选择本机线路，再确认公开发布。下载线路会在本地重新校验并保存为副本。插件页支持管理员发布 NEXT 声明式 ZIP，用户下载后在「创意工坊 → 已安装」中手动导入。
+独立 WebView 只接收指定页面发出的 ready、choose、import、plugins 和 choosePlugin 消息。plugins 可携带 64 位十六进制摘要，只定位已核验目录中的卡片，不能触发下载、授权或启用。用户先在客户端选择本机线路，再确认公开发布。下载线路会在本地重新校验并保存为副本。旧数据包在「创意工坊 → 已安装 → 数据包」导入。新版 NEXT 的「创意工坊 → 插件」直接展示审核目录。点击卡片上的「安装和更新」，确认版本和权限后启用。普通浏览器提供 ZIP 下载，可在「插件管理」导入。
 
-## 社区插件受邀预览
+客户端通过 `pluginPicker` 声明支持原生选框。选择文件时，`choosePlugin` 只携带请求 ID。客户端用主窗口所属的 Windows 对话框选择 ZIP，在本地检查包结构、大小和清单摘要。只向原工坊页面回传文件名与已校验的内容，不接收页面指定的路径，不传本地路径。点「提交审核」才会向服务器发送文件。独立浏览器沿用网页文件选择框。
 
-该模块默认关闭，关闭时不挂载新接口，也不初始化社区表。启用 `APAP_COMMUNITY_PREVIEW=1` 后，插件目录公开可读。未设置 `APAP_PLUGIN_AUTHORS` 时只有管理员可以投稿和审核。需要邀请作者时，填写用逗号分隔的现有数字用户 ID，逗号两侧不加空格。受邀作者可以投稿，审核仍限管理员。配置改变后需重建工坊服务。
+验收时从软件内进入「创意工坊 → 插件 → 上传插件」，确认 Windows 文件对话框实际可见，取消后能再选，选错文件有提示，选好文件后仅在点击「提交审核」时发出一次请求。拦截浏览器文件选择事件无法验证原生窗口是否出现。投稿测试只用隔离账号与隔离工坊。
+
+## 社区插件投稿与审核
+
+该模块默认关闭，关闭时不挂载新接口，也不初始化社区表。启用 `APAP_COMMUNITY_PREVIEW=1` 后，插件目录公开可读。设置 `APAP_PLUGIN_AUTHORS=*` 允许所有已登录用户投稿。也可以填写逗号分隔的账号 ID 限定投稿人，留空时仅管理员可投稿。审核始终只允许管理员操作。新版本通过前，已上架版本仍可下载。配置改变后需重建工坊服务。
 
 1. 先运行 `py -3.13 deployment/route-hub/check_community.py`。使用[独立作者工具](../../docs/workshop-plugin/README.md)生成非示例标识、真实最低版本的包。按上文构建页面和隔离容器。
-2. 登录后在工坊的「插件」中打开「插件投稿」或「插件审核」。提交走独立的 `POST /api/next/plugins/submit`，沿用已有账号和请求头要求。首个有效投稿绑定作者。相同内容重复提交返回已有状态，每名作者最多同时待审十版。单个 ZIP 最大 512 KiB。
-3. 审核页按投稿时间倒序展示，每页 300 条，刷新回到首页。核对版本时，对照同一 ID 下除当前摘要外已批准的最高三段数字版本，范围与双版本目录一致。含 `workflow.add` 的巡航和领奖权限使用工作流文案，逐项确认加入方案。手动入口仍须每次另行确认。管理员通过、拒绝、撤回或封禁指定摘要。拒绝、撤回和封禁须填写原因。所有动作保留账号与时间。拒绝后使用新版本重新投稿。
+2. 在工坊「插件」页点右上角「上传插件」，登录后选择插件 ZIP，再点「提交审核」。首次投稿和更新使用同一入口。提交后进入「我的发布 → 插件」，包含管理员在内的所有用户只看到本人的投稿。管理员从「管理中心 → 插件审核」处理全站投稿。提交走独立的 `POST /api/next/plugins/submit`，沿用已有账号和请求头要求。首个有效投稿绑定作者。相同内容重复提交返回已有状态，每名作者最多同时待审十版。单个 ZIP 最大 512 KiB。
+3. 审核页先显示待审版本，同组按投稿时间倒序展示，每页 300 条，搜索与状态筛选先于分页，刷新保留筛选和页码。核对版本时，对照同一 ID 下除当前摘要外已批准的最高三段数字版本，范围与双版本目录一致。含 `workflow.add` 的巡航和领奖权限使用工作流文案，逐项确认加入方案。手动入口仍须每次另行确认。管理员通过、拒绝、撤回或封禁指定摘要。拒绝、撤回和封禁须填写原因。所有动作保留账号与时间。拒绝后使用新版本重新投稿。
 4. `GET /api/next/plugins/catalog` 默认返回每个标识最高的已批准 v1 包和完整封禁列表。仅已批准版本可通过 `download/{sha256}` 下载。撤回会回落到其余已批准版本，封禁额外通知刷新目录的客户端停用。网页没有向桌面派发游戏命令的权限。
-5. `resources.db` 的 community_authors、community_versions、community_reviews 三张独立表按原备份流程保存。预览包随版本一同保存在数据库内，旧表和旧文件不变。关闭预览可撤掉新接口，请先考虑已安装用户获取封禁清单的需要。
+5. `resources.db` 的 community_authors、community_versions、community_reviews 和 community_favorites 四张独立表按原备份流程保存。预览包随版本一同保存在数据库内，旧表和旧文件不变。关闭预览可撤掉新接口，请先考虑已安装用户获取封禁清单的需要。
+
+网页的 `GET /api/next/plugins/browse` 复用客户端版本筛选，仅返回已上架的公开版本、实际投稿账号昵称及当前账号的收藏状态。`PUT /api/next/plugins/favorite/{id}?active=true` 需要登录，收藏按账号与插件 ID 保存，切换版本后继续有效。撤回或封禁所有版本后不再展示。客户端目录协议不含账号或收藏信息。
+
+### 路线规则与发行版
+
+投稿、核对和批准共用验包入口。工坊校验两份 JSON、大小、摘要、清单、工作区、手动入口、动作和权限集合。`chestRoute` 只允许 `task.chests`。工坊把 `routine` 作为非空 JSON 对象保存，检查文档深度、数值与字符。安装和运行时由本机校验具体规则。作者工具打包时按配套 SDK 严格校验。审核前请在目标发行版上验证。后续新增路线参数、决策和界面字段无需部署工坊，新增权限或宿主动作仍需同步。
+
+目录和内嵌网页分别请求 `catalog?schema=2&workspace=chestRoute&host=0.2.12` 和 `browse?host=0.2.12`。按三段数字比较，先筛最低兼容版本再取各 ID 的最高版本。路线工作区以 0.2.12 为首个目标发行版，清单声明更高时以清单为准。目录保留清单原值供摘要和元数据复核，网页和审核队列显示生效的最低版本。旧客户端未报版本的目录按 0.2.11 处理。无合适版本时内嵌网页提示升级，目录省略该插件。独立浏览器不带 host，展示最新已批准版本。封禁列表不按版本过滤。
+
+回退到读取 plugin.schema.json 的旧工坊之前，核对已批准和待审的路线包能否用旧规则解析。旧版本无法预览它不认识的规则，也不按发行版筛选目录。保留原包、审核历史和数据库。
 
 ## 社区插件 v2 升级与回退
 
 - v2 指 `plugin.json` 的 `schemaVersion`，与清单版本、插件发行版本和 `minHost` 分开。旧记录的 `meta` 缺少该字段时按 v1 读取，无需迁表或重打包。新投稿从服务端校验结果写入该字段。
-- 仅 `GET /api/next/plugins/catalog?schema=2` 同时接受 v1、v2，返回项带 `schemaVersion`。其余请求保持原字段和 v1 范围。先过滤再按同一 ID 的三段数字版本取最高版。仅有 v2 的 ID 不出现在旧目录。两种目录都保留所有封禁摘要。代理须透传查询串并遵守 `no-store`。
-- 新客户端访问只支持 v1 的旧服务时，服务会忽略参数，缺少版本字段按 v1 处理。旧客户端内嵌网页也会加载服务端的投稿页，受邀账号能提交 v2 不代表本机能安装。管理员的「发布插件包」走普通 `/api/next/packs`，社区包请走「插件投稿」或「插件审核」中的「提交新版本」。下载按已批准摘要授权，目录筛选不限制直接下载。
+- 目录参数 schema=2 同时接受 v1、v2。再加 workspace=chestRoute 和受支持的 host 版本时返回通过审核的手动宝箱工作区。省略 schema 时只返回 v1。先过滤再按同一 ID 的三段数字版本取最高版。仅有 v2 的 ID 不出现在旧目录。两种目录都保留所有封禁摘要。代理须透传查询串并遵守 `no-store`。
+- 新客户端访问只支持 v1 的旧服务时，服务会忽略参数，缺少版本字段按 v1 处理。旧客户端内嵌网页也会加载服务端的投稿页，登录账号能提交 v2 不代表本机能安装。管理员的「发布数据包」走普通 `/api/next/packs`，社区包请走「插件」页右上角的「上传插件」。下载按已批准摘要授权，目录筛选不限制直接下载。
 
 ### 部署顺序
 

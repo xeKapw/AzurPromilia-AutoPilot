@@ -10,7 +10,7 @@ import { emergencyStop, useWorkspace } from '../workspace'
 import { latLng, mapPanes, planStroke } from './Drawing'
 import { plannedColor } from '../routeSketch'
 import { TerrainMap } from './TerrainMap'
-import { TaskMapControls, useTaskMap } from './TaskMap'
+import { TaskMapControls, useTaskAtlas, useTaskMap } from './TaskMap'
 import { KiboSites, useKibo, useSiteVisits } from './KiboCatalog'
 import { eggMarkers } from './mapLayers'
 import './canvas.css'
@@ -145,9 +145,9 @@ function EggView() {
   const current = running ? state.activeLine : undefined
   const revision = useDiscoveryRevision()
   const { run, busy } = useAction()
-  const locked = active || busy || starting
-  const [mapId, setMap] = useState(eggTarget?.mapId || (running && state.mapId) || home?.atlas.id)
-  const atlas = home?.atlases.find(a => a.id === mapId) ?? home?.atlas
+  const { atlas, previewMap, changeMap: switchAtlas, switchingMap } = useTaskAtlas(
+    eggTarget?.mapId ?? (running ? state.mapId : undefined))
+  const locked = active || busy || starting || switchingMap
   const [data, setData] = useState<EggPreview>()
   const [history, setHistory] = useState(!!eggTarget)
   const [focus, setFocus] = useState(eggTarget?.nestId ?? '')
@@ -178,17 +178,21 @@ function EggView() {
   const refresh = useCallback(() => setCycle(i => i + 1), [])
   const completed = running ? state.completedActions : undefined
   const eggRun = state?.plugin === 'egg' ? state.runId : undefined
-  const changeMap = useCallback((next: string) => {
-    if (next === id) return
+  const resetMap = useCallback(() => {
     setEggTarget(undefined)
-    setMap(next)
     setJump(undefined)
     setDraft(undefined)
     setFocus('')
-  }, [id, setEggTarget])
+  }, [setEggTarget])
+  function changeMap(next: string) {
+    if (next !== id) switchAtlas(next, resetMap)
+  }
   useEffect(() => {
-    if (!eggTarget && running && state.mapId) changeMap(state.mapId)
-  }, [running, state?.mapId, changeMap, eggTarget])
+    if (!eggTarget && running && state.mapId && state.mapId !== id) {
+      previewMap(state.mapId)
+      resetMap()
+    }
+  }, [running, state?.mapId, id, previewMap, resetMap, eggTarget])
   useEffect(() => {
     if (!id) return
     let live = true
@@ -260,7 +264,7 @@ function EggView() {
         </div>
         {visible?.unsaved && <div className="warning" role="alert">{t('egg.unsaved')}</div>}
         <div className="segments patrol-maps">
-          {home?.atlases.map(a => <button key={a.id} aria-pressed={a.id === id} disabled={running}
+          {home?.atlases.map(a => <button key={a.id} aria-pressed={a.id === id} disabled={running || switchingMap || starting}
             onClick={() => changeMap(a.id)}>{mapName(a.id)}</button>)}
         </div>
         <div className="segments">

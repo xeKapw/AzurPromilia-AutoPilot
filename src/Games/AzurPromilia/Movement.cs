@@ -75,6 +75,7 @@ public sealed partial class Movement(Settings settings, GroundPlanner planner, T
     private readonly List<WorldPoint> _obstructions = [];
     private bool _escapeLeft;
     private FlightProgress? _flight;
+    private readonly FlightObstacle _obstacle = new();
 
     public void Reset(bool newTarget = false, bool keepMotion = false, bool keepBearing = false)
     {
@@ -100,6 +101,7 @@ public sealed partial class Movement(Settings settings, GroundPlanner planner, T
             _stuck.Reset();
             _flight = null;
             _flightBlock = null;
+            if (!Returning) _obstacle.Clear();
         }
         else SuspendFlight();
         _attemptDistance = 0;
@@ -303,7 +305,11 @@ public sealed partial class Movement(Settings settings, GroundPlanner planner, T
         double distance = excluded && _path != null ? p.DistanceTo(_path.Path[1]) : p.DistanceTo(goal);
         var flight = target.Travel == Travel.Air && scene.Flying
             ? _flight ??= new FlightProgress() : null;
-        if (flight != null) flight.Measure(frame.CapturedMs);
+        if (flight != null)
+        {
+            flight.Measure(frame.CapturedMs);
+            if (Terrain != null && !Returning) _obstacle.Track(p, Terrain.UnitsPerMeter);
+        }
         else SuspendFlight();
         var old = _previous;
         double elapsed = Math.Clamp((frame.CapturedMs - _lastAt) / 1000d, 0, 4);
@@ -395,9 +401,13 @@ public sealed partial class Movement(Settings settings, GroundPlanner planner, T
         }
 
         bool cloudFlight = flight != null && frame.Source == CaptureMode.Cloud;
-        var action = flight?.Observe(p, _path.Remaining(p), settings.MoveMetersPerSecond, cloudFlight) ?? FlightAction.Continue;
+        var action = flight?.Observe(p, _path.Remaining(p), settings.MoveMetersPerSecond,
+            cloudFlight, seekingPad: LastClimb != null) ?? FlightAction.Continue;
         if (action != FlightAction.Continue)
             run.Log.Add("nav.flightProgress", $"point={run.Live.GoalIndex + 1} remaining={distance:F1}m active={flight?.ActiveMs}ms action={action}");
+        // Only escalate a measured local blockage, never a turn loop or slow flight alone.
+        if (_obstacle.BeforeFallback(action, AllowClimb && !Returning) && distance > target.Radius && !_passed)
+            return Recover(p, aim, target, run, token, "progress-" + action);
         if (action == FlightAction.Reanchor) return DriveResult.Reanchor;
         if (action == FlightAction.Timeout)
         {
@@ -716,7 +726,10 @@ public sealed partial class Movement(Settings settings, GroundPlanner planner, T
             NewPath(p, target, run, token, "exitBlocked");
             return _path == null ? DriveResult.NoPath : DriveResult.Moving;
         }
+        if (flying && LastClimb != null) return DriveResult.Blocked;
         _recovery++;
+        bool escalate = flying && _obstacle.Attempt(p, AllowClimb);
+        if (escalate) _recovery = 3;
         if (flying && MixedFlight && Terrain != null && FlightZ.HasValue && LastClimb == null)
         {
             _flightBlock = FlightBlock.Ahead(Terrain.CellAt(p), Terrain.CellAt(aim), _recovery)
@@ -730,13 +743,14 @@ public sealed partial class Movement(Settings settings, GroundPlanner planner, T
         {
             if (RecoveryLadder.SkipsWaypoint(true, StuckSeverity.Mild, _recovery)) return DriveResult.Blocked;
             run.Release();
-            var routine = _recovery >= 3 && AllowClimb
+            var routine = escalate
                 ? RecoveryLadder.Flight(1, _escapeLeft)
                 : RecoveryLadder.Side(_escapeLeft, MixedFlight ? _recovery : 1);
             // Keep the shared back-off, strafe and dash sequence. Scale only the final climb.
             if (routine.Moves[^1] is { Kind: RecoveryMoveKind.Climb } climb)
             {
                 LastClimb = p;
+                run.Log.Add("nav.stuckFlight", $"event=climb reason={reason} z={FlightZ:F1}");
                 double lead = routine.LeadSeconds + routine.Moves.Take(routine.Moves.Length - 1).Sum(move => move.Seconds);
                 long at = run.NowMs + (long)Math.Round(lead * 1000);
                 double hold = flightSpeed.Duration(climb.Seconds, AltitudeMode.Stop, at);

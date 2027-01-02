@@ -345,6 +345,15 @@ public sealed partial class RunJournal : IAsyncDisposable
         return (prior.Day == day ? prior.Count : 0, prior.LastMs);
     }
 
+    // Read once after the attempt barrier. The live cache only retains the latest game day.
+    public int CountCompletions(string subject, DateOnly first, DateOnly last)
+    {
+        using var db = Open();
+        using var command = Query(db, "SELECT count(*) FROM completions WHERE subject=$0 AND day BETWEEN $1 AND $2",
+            ProgressKeys.Store(Profile, subject), first.ToString("O"), last.ToString("O"));
+        return (int)(long)command.ExecuteScalar()!;
+    }
+
     public int Complete(long run, int goal, string subject, DateTimeOffset at)
     {
         var day = GameDay.Of(at);

@@ -1,6 +1,7 @@
 using Apap.Games.AzurPromilia;
 using Apap.Plugins.EggThief;
 using Apap.Plugins.Farm;
+using Apap.Plugins.KiboDuel;
 using Apap.Plugins.Patrol;
 using Apap.Plugins.ShinyFarm;
 
@@ -25,7 +26,8 @@ internal sealed partial class Workbench
     private Job PrepareHistory(Job job, IReadOnlyDictionary<string, Route> routes, bool denoiseMini, bool destination)
     {
         if (job.StartError != null) return job;
-        if (job.Plugin == EggActivity.Spec.Id) return job with { ReadsJournal = true };
+        if (job.Plugin == EggActivity.Spec.Id || job.Plugin == DuelActivity.Spec.Id && DuelProgress.UsesHistory(job))
+            return job with { ReadsJournal = true };
         if (job.Plugin == FarmBatch.Id)
         {
             // Snapshot the authored lines in selection order, without runtime party or battle overrides.

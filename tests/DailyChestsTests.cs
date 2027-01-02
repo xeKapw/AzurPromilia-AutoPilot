@@ -385,7 +385,7 @@ internal static partial class Program
         Check(mimicWin.Intent == ChestIntent.Finish && mimicWin.Outcome is { Status: ChestOutcomeStatus.CollectedMimic, MimicTriggered: true },
             "essence reward finishes mimic chest");
 
-        // Sustained sight loss (>= 8s) runs 3.5s blind LMB magnetism before aborting cleanly to fly to next chest.
+        // Sustained sight loss (>= 8s) runs 5s blind LMB magnetism before aborting cleanly to fly to next chest.
         policy.Begin(spec, 20000);
         Check(policy.Step(ctx0 with { ElapsedSeconds = 0.1 }, snapAtF with { FrameSequence = 50, CapturedMs = 20100 }).Intent == ChestIntent.PressF &&
               policy.Step(ctx0 with { ElapsedSeconds = 0.6 }, snapMimicMounted with { FrameSequence = 51, CapturedMs = 20600 }).Intent == ChestIntent.DismountT &&
@@ -394,12 +394,12 @@ internal static partial class Program
               policy.Step(ctx0 with { ElapsedSeconds = 1.8 }, snapFlicker with { FrameSequence = 54, CapturedMs = 21800 }).Intent == ChestIntent.TurnYaw,
             "lost-target flow enters visual search after opening attack");
         var blindStart = policy.Step(ctx0 with { ElapsedSeconds = 9.9 }, snapFlicker with { FrameSequence = 55, CapturedMs = 29900 });
-        var blindKeep = policy.Step(ctx0 with { ElapsedSeconds = 12.0 }, snapFlicker with { FrameSequence = 56, CapturedMs = 32000 });
-        var lostAbort = policy.Step(ctx0 with { ElapsedSeconds = 13.5 }, snapFlicker with { FrameSequence = 57, CapturedMs = 33500 });
+        var blindKeep = policy.Step(ctx0 with { ElapsedSeconds = 14.0 }, snapFlicker with { FrameSequence = 56, CapturedMs = 34000 });
+        var lostAbort = policy.Step(ctx0 with { ElapsedSeconds = 15.0 }, snapFlicker with { FrameSequence = 57, CapturedMs = 35000 });
         Check(blindStart is { Intent: ChestIntent.AttackLmb, Note: "combat_lost_blind_attack" } &&
               blindKeep is { Intent: ChestIntent.AttackLmb, Note: "combat_lost_blind_attack" } &&
               lostAbort.Intent == ChestIntent.Finish && lostAbort.Outcome?.Reason == "combat_target_lost_timeout",
-            "sustained 8s mimic sight loss tries 3.5s blind LMB magnetism then aborts cleanly to fly to next chest");
+            "sustained 8s mimic sight loss tries 5s blind LMB magnetism then aborts cleanly to fly to next chest");
 
         // Post-F >= 3s without reward scans 360deg to catch off-screen/edge mimics and pauses on first hit to confirm pair.
         policy.Begin(spec, 30000);

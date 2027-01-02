@@ -1,7 +1,7 @@
-import type { CommunityStart } from './communityModel'
+import type { CommunityStart, CommunityRow, CommunityPanel } from './communityModel'
 import { isFarm } from './map/discoveryFilters'
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
-import { desktop, handleExternal, receive, request, type ExternalCommand } from './bridge'
+import { desktop, handleExternal, receive, request, useActive, type ExternalCommand } from './bridge'
 import type { Atlas, CloudStatus, Discovery, HistoryGroup, HistoryRow, Home, Job, ReviewState, Settings, Summary, TrackPage, SavedPlan, UpdateStatus, WorkflowResult } from './model'
 import { message, t } from './text'
 import { notify, report } from './ui'
@@ -14,7 +14,7 @@ import { useFarmShiny } from './useFarmShiny'
 import { cloudView, type CloudPending } from './cloudView'
 import { useReadiness } from './useReadiness'
 
-export type Page = 'archive' | 'egg' | 'farm_shiny' | 'farm' | 'dailyChests' | 'codex' | 'tools' | 'plugins' | 'home' | 'session' | 'cloud' | 'map' | 'editor' | 'workflow' | 'history' | 'workshop' | 'resources' | 'settings' | 'diagnostics'
+export type Page = 'community' | 'archive' | 'egg' | 'farm_shiny' | 'farm' | 'dailyChests' | 'codex' | 'tools' | 'plugins' | 'home' | 'session' | 'cloud' | 'map' | 'editor' | 'workflow' | 'history' | 'workshop' | 'resources' | 'settings' | 'diagnostics'
 export type Preferences = 'about' | 'appearance' | 'device' | 'cloud' | 'keys' | 'map' | 'general' | 'storage' | 'notify'
 export type HistoryTab = 'history' | 'discoveries'
 export type Highlight = { row: Pick<HistoryRow, "mapId" | "routeId"> & { emptyMap?: boolean }; track: TrackPage[]; plans: SavedPlan[]; loaded: boolean }
@@ -32,6 +32,11 @@ function preferred(routes: Home['routes'], mapId: string, ...ids: (string | unde
 
 export function useWorkspaceState() {
   const [shareId, setShareId] = useState('')
+  const [catalogRequest, setCatalogRequest] = useState<string>()
+  function browsePlugins(digest = '') {
+    setCatalogRequest(digest)
+    go('resources')
+  }
   const [page, setPage] = useState<Page>('home')
   const [sessionLogin, setSessionLogin] = useState(false)
   const [home, setHome] = useState<Home>()
@@ -272,6 +277,37 @@ export function useWorkspaceState() {
   })
   const japanese = home?.settings.gameLocale === 'ja-JP'
   const disabledPlugins = userDisabled
+  const [boards, setBoards] = useState<CommunityRow[]>([])
+  const [board, setBoard] = useState<{ row: CommunityRow; panel: CommunityPanel }>()
+  const active = useActive()
+  const boardToken = useRef(0)
+  function refreshBoards(rows: CommunityRow[]) {
+    const available = rows.filter(r => r.enabled && !r.blocked && r.item.workspace === 'chestRoute')
+    boardToken.current++
+    setBoards(available)
+    setBoard(old => old && available.some(r => r.source === old.row.source &&
+      r.item.digest === old.row.item.digest) ? old : undefined)
+  }
+  useEffect(() => {
+    let alive = true
+    boardToken.current++
+    setBoard(undefined)
+    setBoards([])
+    if (ready && desktop) void request('community', { action: 'list' }).then(data => {
+      if (alive && 'installed' in data) refreshBoards(data.installed)
+    }).catch(report)
+    return () => { alive = false }
+  }, [ready, japanese])
+  async function openBoard(row: CommunityRow, panel?: CommunityPanel) {
+    const token = ++boardToken.current
+    try {
+      const data = panel ?? (active && board?.row.item.digest === row.item.digest ? board.panel :
+        await request('community', { action: 'open', digest: row.item.digest, source: row.source }))
+      if (token !== boardToken.current || !('program' in data)) return
+      setBoard({ row, panel: data })
+      go('community')
+    } catch (error) { report(error) }
+  }
   async function switchJapanese(enabled: boolean) {
     if (settingsEdits || savingSettings || starting) throw new Error('jp.saveFirst')
     setSavingSettings(true)
@@ -299,7 +335,7 @@ export function useWorkspaceState() {
   }
   function navigate(next: Page) {
     if (next !== 'egg' || disabledPlugins.includes('egg')) setEggTarget(undefined)
-    if (next !== 'resources') setShareId('')
+    if (next !== 'resources') { setShareId(''); setCatalogRequest(undefined) }
     if (next !== 'session') setSessionLogin(false)
     if (next !== 'history') setHighlight(undefined)
     setPage(next !== 'home' && disabledPlugins.includes(next === 'map' ? 'patrol' : next) ? 'plugins' : next)
@@ -373,8 +409,8 @@ export function useWorkspaceState() {
     try {
       receive(await request('start', Array.isArray(jobs) ? { jobs, workflow } : { communityTask: jobs.communityTask }))
       // A run is followed on the page of its task: the map for a patrol, the farm page, the page of the farm batch.
-      if (!Array.isArray(jobs)) go(jobs.kind === 'patrol' ? 'map' : 'tools')
-      else if (!workflow) go(jobs[0]?.plugin === 'egg' ? 'egg' : jobs[0]?.plugin === 'farm' ? 'farm' : jobs[0]?.plugin === 'farm_shiny' ? 'farm_shiny' : jobs[0]?.plugin === 'daily-chests' ? 'dailyChests' : 'map')
+      if (!Array.isArray(jobs)) { if (jobs.kind !== 'chestRoute') go(jobs.kind === 'patrol' ? 'map' : 'tools') }
+      else if (!workflow) go(jobs[0]?.plugin === 'duel' ? 'tools' : jobs[0]?.plugin === 'egg' ? 'egg' : jobs[0]?.plugin === 'farm' ? 'farm' : jobs[0]?.plugin === 'farm_shiny' ? 'farm_shiny' : jobs[0]?.plugin === 'daily-chests' ? 'dailyChests' : 'map')
     } catch (error) {
       resources.handleStartError(error)
     } finally {
@@ -400,8 +436,9 @@ export function useWorkspaceState() {
     return removed
   }
   return {
-    updateStatus, setUpdateStatus, resources, japanese, switchJapanese, sessionLogin,
+    boards, board, openBoard, refreshBoards, updateStatus, setUpdateStatus, resources, japanese, switchJapanese, sessionLogin,
     cloud, cloudError, cloudPending, cloudConnect, cloudDisconnect,
+    catalogRequest, setCatalogRequest, browsePlugins,
     page, go, shareId, setShareId, tab, setTab, configure, scrollToAtlas, historyTab, setHistory, home, patrol, farmShiny, today, failure, retry: () => retry(n => n + 1),
     settingsEdits, setSettingsEdits, savingSettings, saveSettings,
     leavingSettings: !!settingsDestination, finishSettingsLeave,

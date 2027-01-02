@@ -240,6 +240,8 @@ public sealed record Route(
 {
     // Execution-only choice. A downloaded route cannot opt out of protection.
     [JsonIgnore] public string FindAction { get; init; } = FarmOptions?.PauseOnFind == true ? "pause" : "skip";
+    [JsonIgnore] internal FarmAxis? BossAxis { get; init; }
+    [JsonIgnore] internal bool UseRouteAxis { get; init; }
 
     // Reject retired calibration files before either legacy migration or mixed route conversion.
     [JsonInclude, JsonPropertyName("flightSurvey")]
@@ -483,7 +485,8 @@ public static class RoutePurpose
 /// </summary>
 public sealed record RouteSummary(string Id, string Name, int Revision, RouteSource Source,
     int PointCount, string MapVersion, string MapId, bool Flight, bool PreviewOnly, bool ManualStart,
-    string Purpose = RoutePurpose.Patrol, int? SpatialVersion = null, string? PreviewReason = null, PartySlots? LineParty = null, bool FarmStations = false, Waypoint? BossStart = null);
+    string Purpose = RoutePurpose.Patrol, int? SpatialVersion = null, string? PreviewReason = null, PartySlots? LineParty = null,
+    bool FarmStations = false, Waypoint? BossStart = null, bool HasRouteAxis = false);
 public sealed record Leg(int From, int To, WorldPoint[] Path, bool Gap, int Layer, Travel Travel, bool Circuit = false);
 public sealed record RoutePlan(Leg[] Legs, double Distance, FarmAction[][]? Steps = null, Leg[]? Circuits = null,
     int? HeightIssue = null);

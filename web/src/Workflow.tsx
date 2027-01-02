@@ -208,7 +208,8 @@ export default function Workflow() {
   const state = flow && data ? data.state === 'done' ? data.status : 'task.' + data.state : 'wf.pending'
   function entry(e: ModuleLog) {
     const name = e.plugin === 'rewards' ? 'task.' + e.category : home?.plugins.find(p => p.id === e.plugin)?.nameKey ?? 'task.' + e.plugin
-    return [time(e.startedAt, true), t(name), e.plugin === 'worldLevel' ? mapName(e.category) : e.routeId,
+    const detail = e.plugin === 'worldLevel' ? mapName(e.category) : e.plugin === 'duel' ? t('duel.mode.' + e.category) : e.routeId
+    return [time(e.startedAt, true), t(name), detail,
       e.attemptId && t('history.attemptId', { id: e.attemptId }), packLabel(e.sourcePack),
       e.completedActions && e.outputs.actions == null && t('history.confirmedActions', { n: e.completedActions }),
       t('wf.iteration', { round: e.round, repeat: e.repeat, job: e.jobRound, retry: e.retry }), t(e.status), e.summary !== e.status && t(e.summary), ...e.warnings.map(w => t(w)), e.durationMs + ' ms',
@@ -289,8 +290,17 @@ export default function Workflow() {
           <dl>
             <dt>{t('wf.current')}</dt><dd>{current && flow ? t('task.' + current.kind) + ' · ' + t('wf.stepInfo', { round: flow.round, repeat: flow.repeat }) : '—'}</dd>
             <dt>{t('wf.engine')}</dt><dd>{data ? t(flow && active ? flow.phase || data.status : data.device.state) : t('shell.preview')}</dd>
-            <dt>{t('wf.map')}</dt><dd>{flow && active && data?.mapId ? mapName(data.mapId) : maps}</dd>
-            <dt>{t('wf.lines')}</dt><dd>{(flow && active && data?.plugin === 'patrol' && data.routeName) || idleRoutes.map(r => r.name).join('、') || t('wf.none')}</dd>
+            {current?.kind === 'duel' ? <>
+              <dt>{t('duel.option.mode')}</dt><dd>{t('duel.mode.' + current.duelMode)}</dd>
+              {data?.plugin === 'duel' && data.goalCount > 0 && <>
+                <dt>{t('var.count')}</dt><dd>{t('duel.progress', { n: data.goalIndex, total: data.goalCount })}</dd>
+                {(current.duelMode === 'daily' || current.duelMode === 'weekly') &&
+                  <><dt>{t('duel.thisRun')}</dt><dd>{t('duel.option.games', { n: data.completedActions ?? 0 })}</dd></>}
+              </>}
+            </> : <>
+              <dt>{t('wf.map')}</dt><dd>{flow && active && data?.mapId ? mapName(data.mapId) : maps}</dd>
+              <dt>{t('wf.lines')}</dt><dd>{(flow && active && data?.plugin === 'patrol' && data.routeName) || idleRoutes.map(r => r.name).join('、') || t('wf.none')}</dd>
+            </>}
           </dl>
           {active && flow && data && <HeightReadout data={data}/>}
         </div>

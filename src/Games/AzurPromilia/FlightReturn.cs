@@ -8,6 +8,34 @@ namespace Apap.Games.AzurPromilia;
 internal sealed class FlightReturn(GameSession _game, FlightTerrain _terrain, Movement _movement,
     GroundPlanner _planner, Positioning _position)
 {
+    private readonly LiftWatch _watch = new();
+    internal bool LiftUnverified => _watch.Pending;
+
+    internal void NewLeg() => _watch.Clear();
+
+    internal void ObserveLift(Frame? frame, Scene? scene, long? pulse, RunContext run)
+    {
+        if (!_game.Settings.CalibrateFlight || _game.Pin == null || Point != null || Pin != null || Retained) return;
+        bool visible = frame != null && scene is { Page: "ap.world" } && _game.IsCurrent(frame);
+        if (_watch.Observe(run.NowMs, pulse, visible, frame?.Source == CaptureMode.Cloud))
+            run.Log.Add("nav.flightHeight", $"event=liftGap point={run.Live.GoalIndex + 1}");
+    }
+
+    internal bool VerifyLift(WorldPoint here, Scene scene, double? level, RunContext run)
+    {
+        if (!_watch.Pending || level is not double z || !double.IsFinite(z) || !_game.Foreground ||
+            !scene.Flying || scene.InCombat || scene.Overlay != null || scene.Hits.ContainsKey("danger") ||
+            scene.Hits.ContainsKey("transportCost") || _movement.Recovering || _movement.LastClimb != null ||
+            Pin != null || Point != null || Retained || _game.Locator == null || _game.Pin == null ||
+            !_game.Settings.CalibrateFlight || !_watch.CheckSite(run.NowMs) ||
+            !_terrain.PinCandidates(here, z).Any()) return false;
+        _movement.Halt(run, true, releaseAll: true);
+        _movement.Reset();
+        Begin(here, z);
+        run.Log.Add("nav.flightRemeasure", $"point={run.Live.GoalIndex + 1} target={z:F1} reason=liftGap");
+        return true;
+    }
+
     internal FlightPin? Pin { get; private set; }
     internal bool Retained { get; private set; }
     internal WorldPoint? Point { get; private set; }
@@ -41,6 +69,7 @@ internal sealed class FlightReturn(GameSession _game, FlightTerrain _terrain, Mo
             Point = point;
             TargetZ = target;
         }
+        _watch.Clear();
         _movement.LastClimb = null;
         _movement.Returning = true;
     }

@@ -462,7 +462,8 @@ public sealed class GameLibrary
             return new RouteSummary(route.Id, route.Name, route.Revision, x.Source, route.Points.Length,
                 route.MapVersion, route.MapId, route.Flight, reason != null, route.Flight && route.Points[0].Teleport == null,
                 route.Purpose, route.SpatialVersion, reason, BattlePlan.LineParty(route), MixedRoute.GroundStations(route),
-                route.Points[0] is { BossName.Length: > 0, Teleport: not null } start ? start : null);
+                route.Points[0] is { BossName.Length: > 0, Teleport: not null } start ? start : null,
+                BattlePlan.HasRouteAxis(route));
         }).ToArray();
     }
 

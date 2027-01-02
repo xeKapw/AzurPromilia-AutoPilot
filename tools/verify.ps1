@@ -91,6 +91,7 @@ $required = $levelAssets + $codexAssets + $flightRoutes + $terrain + @($profiles
     'content/games/azur-promilia/icons/zh-CN/home_kibo_manage_1920x1080_1776_943.png',
     'content/games/azur-promilia/icons/zh-CN/home_bench.png',
     'Apap.Plugins.WorldLevel.dll',
+    'Apap.Plugins.KiboDuel.dll',
     'content/games/azur-promilia/icons/zh-CN/home_studio.png',
     'content/games/azur-promilia/icons/zh-CN/home_pot.png',
     'content/games/azur-promilia/icons/zh-CN/home_kitchen.png',

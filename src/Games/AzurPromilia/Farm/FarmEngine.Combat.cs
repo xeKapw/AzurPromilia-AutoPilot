@@ -9,7 +9,8 @@ public sealed partial class FarmEngine
     private readonly LockSearch _search = new();
     private readonly LockSweep _sweepLock = new();
     private bool QuickSweep => _rotate && !_bossPoint;
-    private readonly BattlePlan? _outputPlan;
+    private readonly BattlePlan? _normalOutput, _bossOutput;
+    private BattlePlan? _outputPlan => _bossPoint ? _bossOutput : _normalOutput;
     private readonly BattleSequence _output = new();
 
     private Stage _fight;
@@ -46,7 +47,7 @@ public sealed partial class FarmEngine
         // still checks the authored centre, soft limit and hard exclusions.
         var search = Mixed ? point.Station!.SearchStep() : "rotate";
         _rotate = search == "rotate" && _game.FullSearch;
-        run.Log.Add("farm.begin", $"point={_index + 1} S search={search} full={_game.FullSearch} output={_outputPlan?.OutputSummary ?? "builtin"}");
+        run.Log.Add("farm.begin", $"point={_index + 1} S boss={_bossPoint} search={search} full={_game.FullSearch} output={_outputPlan?.OutputSummary ?? "builtin"}");
         _sweepLock.Reset();
         (_mode, _origin) = (Mode.Fight, _located && search == "sweep" ? _here : point.Position);
         (_round, _clearedRounds, _failedEngages) = (0, 0, 0);
@@ -645,8 +646,13 @@ public sealed partial class FarmEngine
         }
     }
 
-    private FarmStep SpotDone(RunContext run, long now, FightExit? exit = null)
+    private FarmStep SpotDone(RunContext run, long now, FightExit? exit = null, bool reviewed = false)
     {
+        if (!reviewed && _bossPoint && _bossBar == null && _picture is { } frame &&
+            (BossFinish.HasValue || _bossEngaged && exit is not (FightExit.TimedOut or FightExit.Leashed)
+                && _game.ClearView(frame)) && StartChallenges(run)) return FarmStep.Running;
+        if (_bossPoint && _challenges is { Conflicting: true }) BossFinish = null;
+        if (_bossPoint && BossFinish.HasValue) _clearedRounds++;
         if (_bossPoint && BossFinish == null && (_bossEngaged || exit == FightExit.TimedOut))
         {
             BossUnconfirmed = exit is not (FightExit.TimedOut or FightExit.Leashed) && _bossSite.HasValue &&

@@ -9,6 +9,7 @@ namespace Apap.Plugins.DailyChests;
 
 public sealed record ChestVisionOptions(string ModelPath, string TemplateDirectory)
 {
+    public bool ReadHudRewards { get; init; } = true;
     public BossBarOptions BossBar { get; init; } = BossBarOptions.Default;
     public double ChestConfidence { get; init; } = .45;
     public double MimicConfidence { get; init; } = .65;
@@ -202,7 +203,9 @@ public sealed class ChestPerceptionEngine : IChestPerceptionEngine
     {
         int? amount = hud.Amount ?? ocr;
         if (!amount.HasValue && hud.LowRoi.Width > 0) amount = _hud.ReadEnlarged(_native, hud.LowRoi);
-        var reward = _tracker.Observe(frame.Sequence, stamp, hud.Currency, amount, hud.Essence);
+        var reward = _options.ReadHudRewards
+            ? _tracker.Observe(frame.Sequence, stamp, hud.Currency, amount, hud.Essence)
+            : new RewardEvidence();
         if ((hud.LowRoi.Width > 0 || ocr.HasValue) && reward.YuniAmount.HasValue)
             reward = reward with { EvidenceSource = ocr.HasValue ? "currency_ocr" : "digit_bank_enlarged" };
         if (_native.Height != 1080)

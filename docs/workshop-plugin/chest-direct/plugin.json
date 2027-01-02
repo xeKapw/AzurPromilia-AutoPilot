@@ -1,0 +1,193 @@
+{
+  "schemaVersion": 2,
+  "workspace": "chestRoute",
+  "capabilities": [
+    "task.chests"
+  ],
+  "actions": {
+    "valley50": {
+      "label": "新芽山谷示例",
+      "sources": [
+        "manual"
+      ],
+      "parameters": {},
+      "outputs": {},
+      "entry": "offer",
+      "nodes": {
+        "offer": {
+          "op": "task.chests",
+          "mapId": "sprout-valley",
+          "limit": 50,
+          "distanceCm": 135,
+          "fanDeg": 40
+        }
+      }
+    },
+    "felis50": {
+      "label": "弗利斯城邦示例",
+      "sources": [
+        "manual"
+      ],
+      "parameters": {},
+      "outputs": {},
+      "entry": "offer",
+      "nodes": {
+        "offer": {
+          "op": "task.chests",
+          "mapId": "felis",
+          "limit": 50,
+          "distanceCm": 135,
+          "fanDeg": 40
+        }
+      }
+    }
+  },
+  "routine": {
+    "version": 1,
+    "events": {
+      "order": [
+        "catalog"
+      ],
+      "travel": [
+        "near:link",
+        "teleport"
+      ],
+      "blocked": [
+        "connected:rescue",
+        "review"
+      ],
+      "hover": [
+        "front:orient",
+        "box+!other+!misaligned:probe",
+        "scan",
+        "finish"
+      ],
+      "ground": [
+        "front:probe",
+        "finish"
+      ],
+      "enemy": [
+        "newBar:fight",
+        "ignore"
+      ],
+      "attack": [
+        "ultimateReady:ultimate",
+        "skillReady:skill",
+        "attack"
+      ],
+      "lost": [
+        "expired:review",
+        "wait"
+      ],
+      "after": [
+        "continue"
+      ],
+      "journal": [
+        "detected:unconfirmed",
+        "review"
+      ]
+    },
+    "limits": {
+      "linkExtraM": 50,
+      "hoverCm": 50,
+      "probeMs": 1500,
+      "rewardMs": 5000,
+      "lostMs": 4000,
+      "battleMs": 30000,
+      "skillMs": 9000,
+      "maxPress": 2,
+      "maxMoves": 4,
+      "heightWeight": 100
+    },
+    "controls": [
+      "continue",
+      "retry",
+      "all",
+      "clear"
+    ],
+    "retry": [
+      "unopened",
+      "review"
+    ],
+    "priority": [],
+    "ui": {
+      "mapOrder": [
+        "sprout-valley",
+        "felis"
+      ],
+      "header": [
+        "maps",
+        "tabs",
+        "controls"
+      ],
+      "details": [
+        "identity",
+        "coordinates",
+        "segment"
+      ],
+      "arrows": "current"
+    },
+    "flow": {
+      "start": [
+        "flying+near:lower",
+        "!near:move",
+        "search@scan"
+      ],
+      "scan": [
+        "flying+probed+!other:descend@start",
+        "search"
+      ]
+    },
+    "tuning": {
+      "reachCm": 215,
+      "probeDepthCm": 150,
+      "landingExtraMoves": 3,
+      "landingMarginCm": 50,
+      "canopyGapCm": 50,
+      "brakeLeadCm": 85,
+      "ultimateMs": 15000,
+      "faceRetryMs": 120,
+      "turnBudgetMs": 950,
+      "chestScorePct": 60
+    },
+    "screen": [
+      {
+        "layout": "row",
+        "when": "always",
+        "items": [
+          "title:{title}",
+          "maps"
+        ]
+      },
+      {
+        "layout": "tabs",
+        "when": "always",
+        "items": [
+          "button:plan:计划",
+          "button:history:记录"
+        ]
+      },
+      {
+        "layout": "row",
+        "when": "selecting",
+        "items": [
+          "selectAll"
+        ]
+      },
+      {
+        "layout": "list",
+        "when": "plan",
+        "items": [
+          "points"
+        ]
+      },
+      {
+        "layout": "list",
+        "when": "history",
+        "items": [
+          "history"
+        ]
+      }
+    ]
+  }
+}

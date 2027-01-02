@@ -386,6 +386,18 @@ public sealed partial class NavMeshPack
     public bool IsWalkable(AtlasInfo atlas, WorldPoint p) =>
         TryWorldToCell(atlas, p, out int r, out int c) && IsCellWalkable(r, c);
 
+    // For an adjacent footprint sample only. A high layer alone cannot establish a floor.
+    public bool HasLandBelowRoof(AtlasInfo atlas, WorldPoint p, double floor, double tolerance)
+    {
+        if (atlas.Id != MapId || !IsWalkable(atlas, p) || AirWall(atlas, p) ||
+            !TryGroundHeight(atlas, p, out float ground) || Layers is not { } grid || !grid.Matches(atlas)) return false;
+        return RoofOnly(grid.At(Cell.Nearest(WorldToScene(atlas, p))), ground, floor, tolerance);
+    }
+
+    internal static bool RoofOnly(Layer[] column, double ground, double floor, double tolerance) =>
+        tolerance is > 0 and <= .6 && Math.Abs(ground - floor) <= tolerance &&
+        column.Length > 0 && column.All(layer => layer.Kind >= 3 && layer.Height > floor + 5);
+
     private Dictionary<int, float> _treeTops = [];
     internal float? TreeTop(AtlasInfo atlas, WorldPoint p) =>
         TryWorldToCell(atlas, p, out int r, out int c) && _treeTops.TryGetValue(r * GridWidth + c, out var z) ? z : null;

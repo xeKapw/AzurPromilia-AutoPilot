@@ -74,8 +74,19 @@ public readonly record struct InputAction(
     long CaptureId = 0,
     bool ForegroundOnly = false)
 {
-    // For inertial lists only. Keep the pointer still before releasing the drag.
+    // DurationMs covers movement. Hold still after pressing or before releasing a drag.
+    public int DragStartHoldMs { get; init; }
     public int DragEndHoldMs { get; init; }
+    // Move without pressing again, only after a normally completed click.
+    public Pixel? MoveAfterClick { get; init; }
+    public const int AfterClickDelayMs = 200;
+
+    public (int Start, int End) DragHolds(int remainingMs)
+    {
+        if (Kind != InputKind.Drag || remainingMs <= 0) return default;
+        int start = Math.Clamp(DragStartHoldMs, 0, remainingMs);
+        return (start, Math.Clamp(DragEndHoldMs, 0, remainingMs - start));
+    }
 }
 
 /// <summary>BGRA8, top down, in physical client pixels. One reference per capture slot or reader.</summary>

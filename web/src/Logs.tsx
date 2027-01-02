@@ -14,7 +14,7 @@ const moduleNames = new Map(Object.entries({
   session: 'logs.sessionModule', device: 'logs.device', diagnostics: 'logs.runtime', vision: 'logs.vision',
   nav: 'logs.navigation', home: 'logs.home', task: 'nav.jobs', workflow: 'nav.workflow', patrol: 'task.patrol',
   farm: 'task.farm', farmShiny: 'task.farm_shiny', mill: 'task.mill', hatch: 'task.hatch', egg: 'task.egg', dailyChests: 'nav.dailyChests',
-  worldLevel: 'task.worldLevel',
+  worldLevel: 'task.worldLevel', duel: 'task.duel',
   kiboRelease: 'task.kiboRelease',
 }))
 

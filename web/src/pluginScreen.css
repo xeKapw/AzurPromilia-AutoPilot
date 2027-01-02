@@ -1,0 +1,25 @@
+.community-dashboard .plugin-screen { padding:0; overflow:visible; flex:none }
+.plugin-row > .cd-block { flex:1 }
+.plugin-screen { min-height:0; min-width:0; display:flex; flex-direction:column; flex:1; gap:9px;
+  padding:14px 14px 6px; overflow:auto; overflow-wrap:anywhere }
+.plugin-row { display:flex; gap:7px; flex:none; align-items:center; min-width:0 }
+.plugin-row h2 { margin:0 }
+.plugin-row small { color:var(--sub) }
+.plugin-row > .segments, .plugin-row > .sdk-actions { flex:1 }
+.plugin-row > .caption { flex:1; min-width:0 }
+.plugin-row > button.link { font-size:12px; white-space:normal }
+.plugin-row > button:disabled { cursor:default }
+.plugin-row > button svg { flex:none }
+.plugin-row.plugin-split { justify-content:space-between; flex-wrap:wrap }
+.plugin-row.plugin-card { background:var(--muted); border-radius:11px; padding:9px 11px; flex-wrap:wrap;
+  justify-content:space-between; font-size:12px; color:var(--sub); font-variant-numeric:tabular-nums }
+.plugin-card b, .plugin-card strong { color:var(--ink) }
+.plugin-row.plugin-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) }
+.plugin-row.plugin-stack { flex-direction:column; align-items:stretch }
+.plugin-row.plugin-list { flex:1; align-items:stretch; min-height:106px }
+.plugin-list .sdk-history { padding:0 }
+.plugin-badge { background:var(--active); color:var(--green-text); border-radius:8px; padding:3px 8px }
+.plugin-screen .plugin-tabs { gap:3px }
+.plugin-screen .plugin-tabs button { flex:1; justify-content:center; gap:5px; display:flex; align-items:center }
+.plugin-screen .sdk-list button { gap:6px; grid-template-columns:20px 1fr auto auto }
+.plugin-row label.check { white-space:nowrap; cursor:pointer; gap:5px }

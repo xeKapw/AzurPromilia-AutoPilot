@@ -1,11 +1,22 @@
 using Apap.Games.AzurPromilia;
 using Apap.Games.AzurPromilia.Vision;
+using Apap.Plugins.KiboDuel;
 using Apap.Windows;
 
 namespace Apap.Desktop;
 
 internal sealed partial class Workbench
 {
+    private static Settings ReadSettings(Settings candidate)
+    {
+        var normalized = candidate.Normalize();
+        GameDevice.CheckBindings(normalized.Device.StopKey, normalized.Bindings
+            .Where(pair => !(pair.Key is "attack" or "counter" && pair.Value is "LButton" or "RButton"))
+            .Select(pair => pair.Value)
+            .Concat(normalized.SwitchParty ? normalized.PartyKeys.Split(',') : Array.Empty<string>()));
+        return normalized;
+    }
+
     private void ValidateGamePaths(Settings settings)
     {
         if (!_child && settings.Cloud?.Enabled == true) return;
@@ -152,6 +163,9 @@ internal sealed partial class Workbench
     {
         using var vision = new GameVision(assets.VisualRoot, settings.GameLocale, GameDevice.ReadTextAsync,
             assets.ModelRoot, assets.Pages, settings.OcrEngine);
+        bool initialDuel = allowMenu && _engine.ActivePlugin == DuelActivity.Spec.Id;
+        static bool HasWarning(Scene scene) => scene.Hits.ContainsKey("danger") || scene.Hits.ContainsKey("transportCost") ||
+            scene.Hits.ContainsKey("purchaseOffer");
         long lastFrame = -1, nextClick = 0, nextFocus = 0;
         int clicks = 0, focusAttempts = 0;
         string? previous = null;
@@ -186,6 +200,17 @@ internal sealed partial class Workbench
             if (!_local.ClientMatches(settings.GameExe)) { Observe("clientMismatch"); continue; }
             lastFrame = frame.Sequence;
             var scene = await vision.ObserveAsync(frame, null, "ap.title", cancel).ConfigureAwait(false);
+            // The title reader can mistake the opponent detail for a normal teleport panel.
+            bool duelReady = false;
+            if (initialDuel && clicks == 0 && !HasWarning(scene) &&
+                scene is { Page: "ap.unknown" or "ap.world", Overlay: null, MiniMap: null } or
+                    { Page: "ap.map", Overlay: "ap.teleport" })
+            {
+                var duel = await vision.ObserveAsync(frame, null, "ap.duel", cancel).ConfigureAwait(false);
+                duelReady = duel.DuelMap != null || scene.Overlay == null &&
+                    (duel.Page == "ap.duelLobby" || duel.Page == "ap.world" && duel.Hits.ContainsKey("duelNpc"));
+                if (duelReady || duel.Overlay != null || HasWarning(duel)) scene = duel;
+            }
             cancel.ThrowIfCancellationRequested();
             if (frame.CaptureId != _local.Status.CaptureId || !_local.ClientMatches(settings.GameExe))
             {
@@ -193,9 +218,8 @@ internal sealed partial class Workbench
                 continue;
             }
             Observe(scene.Page);
-            if (scene.Overlay != null || scene.Hits.ContainsKey("danger") || scene.Hits.ContainsKey("transportCost") ||
-                scene.Hits.ContainsKey("purchaseOffer")) throw new DataError("game.blocked");
-            if (scene.Page == "ap.world" && scene.MiniMap != null) return;
+            if (scene.Overlay != null || HasWarning(scene)) throw new DataError("game.blocked");
+            if (duelReady || scene.Page == "ap.world" && scene.MiniMap != null) return;
             if (allowMenu && clicks == 0 && scene.Page is not ("ap.title" or "ap.unknown" or "ap.loading" or "ap.world")) return;
             if (scene.Page != "ap.title" || !scene.Hits.TryGetValue("startJourney", out var hit) ||
                 clicks >= 3 || Environment.TickCount64 < nextClick) continue;

@@ -5,6 +5,7 @@ import { useWorkspace } from '../workspace'
 import { fitPoints, latLng, LiveDrawing } from './Drawing'
 import { ExploreControls, ExploreStatus, type ExploreMenu } from './ExploreControls'
 import { t } from '../text'
+import { report } from '../ui'
 import { PointCard, usePointCard } from './PointCard'
 import { useAtlasMap } from './useAtlasMap'
 import { LayerMenu } from './LayerMenu'
@@ -12,9 +13,27 @@ import { AtlasSwitcher, MapControls } from './MapControls'
 import { TeleportSites } from './KiboCatalog'
 import { useMapLayers } from './useMapLayers'
 
-export function useTaskMap(atlas: Atlas | undefined, page: 'egg' | 'chest') {
-  const prefs = useMapLayers(page)
-  const view = useAtlasMap(atlas, prefs.layers.image, page)
+// Running tasks and links into history may temporarily display another atlas.
+export function useTaskAtlas(initialPreview?: string) {
+  const { home, selectMap, switchingMap, starting } = useWorkspace()
+  const active = useActive()
+  const [preview, previewMap] = useState(initialPreview)
+  const atlas = home?.atlases.find(a => a.id === preview) ?? home?.atlas
+  function changeMap(id: string, reset: () => void) {
+    if (switchingMap || starting) return
+    if (active) {
+      previewMap(id)
+      reset()
+      return
+    }
+    void selectMap(id).then(() => { previewMap(undefined); reset() }).catch(report)
+  }
+  return { atlas, previewMap, changeMap, switchingMap }
+}
+
+export function useTaskMap(atlas: Atlas | undefined, page: 'egg' | 'chest', storageKey: string = page) {
+  const prefs = useMapLayers(page, storageKey)
+  const view = useAtlasMap(atlas, prefs.layers.image, storageKey)
   const [menu, setMenu] = useState<'atlas' | 'layers' | ExploreMenu>()
   const { inspect } = useWorkspace()
   const { card, close, events } = usePointCard(view.map, discovery => inspect({ discovery }), () => {
@@ -38,7 +57,7 @@ export function TaskMapControls({ view, points, request, changeMap, mapLocked, v
   view: ReturnType<typeof useTaskMap>; points: Point[]; request?: Point[]; changeMap: (id: string) => void; mapLocked?: boolean
 }) {
   const { prefs, map, atlas, follow, setFollow, menu, setMenu, card, close, events, dismiss } = view
-  const { home } = useWorkspace()
+  const { home, switchingMap, starting } = useWorkspace()
   const active = useActive()
   const liveMap = useRunningMap()
   useEffect(() => { if (mapLocked && menu === 'atlas') setMenu(undefined) }, [mapLocked, menu, setMenu])
@@ -50,7 +69,7 @@ export function TaskMapControls({ view, points, request, changeMap, mapLocked, v
   }, [map, request, setFollow])
   return <>
     {atlas && <div className="atlas-controls">
-      <AtlasSwitcher atlas={atlas} atlases={home?.atlases} disabled={mapLocked} open={menu === 'atlas'}
+      <AtlasSwitcher atlas={atlas} atlases={home?.atlases} disabled={mapLocked || switchingMap || starting} open={menu === 'atlas'}
         toggle={() => setMenu(menu === 'atlas' ? undefined : 'atlas')} change={changeMap}/>
     </div>}
     {map && prefs.layers.tpSites &&

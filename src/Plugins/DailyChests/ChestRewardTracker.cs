@@ -3,6 +3,16 @@ namespace Apap.Plugins.DailyChests;
 /// <summary>One timestamp per visible popup, including digit dropouts and staggered essence.</summary>
 public sealed class ChestRewardTracker(long gapMs = 600)
 {
+    // Join staggered rows without adding quantities from repeated frames.
+    public static RewardEvidence? Merge(RewardEvidence? prior, RewardEvidence next, int minimum)
+    {
+        if (prior?.YuniAmount != null || !next.MeetsThreshold(minimum)) return prior;
+        int essence = Math.Max(prior?.EssenceCount ?? 0, next.EssenceCount);
+        if (next.YuniAmount >= minimum)
+            return next with { Kind = essence > 0 ? RewardKind.Both : RewardKind.Yuni, EssenceCount = essence };
+        return prior ?? next with { Kind = RewardKind.Essence, YuniAmount = null };
+    }
+
     private long? _first, _absent;
     private long _sequence = -1, _captured = -1;
     private RewardEvidence _last = new();

@@ -466,6 +466,7 @@ internal sealed partial class Shell
                 ? null : await Dispatcher.InvokeAsync(() => _closing.IsCancellationRequested ? null : Dialog(command, body), DispatcherPriority.Normal);
             var cancel = _closing.Token;
             cancel.ThrowIfCancellationRequested();
+            if (command == "community") body = await CommunityResponse(body, cancel);
             if (command == "hubView")
             {
                 await HubView(body);

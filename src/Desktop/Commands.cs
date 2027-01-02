@@ -1,6 +1,7 @@
 using Apap.Games.AzurPromilia;
 using Apap.Plugins.Patrol;
 using Apap.Plugins.Rewards;
+using Apap.Plugins.KiboDuel;
 using Apap.Plugins.Home;
 using Apap.Plugins.ShinyFarm;
 using Apap.Windows;
@@ -536,7 +537,7 @@ internal sealed partial class Workbench
                 ? ConfirmCommunityTask(body, intent, operation!) : null;
             if (command is "start" or "explore" or "farmRecordStart")
                 await _engine.WhenStopped(retiringOnly: true).WaitAsync(TimeSpan.FromSeconds(5), cancel).ConfigureAwait(false);
-            if (_cloud is not null && command is ("start" or "explore" or "codexScanStart" or "codexFarmStart"))
+            if (_cloud is not null && command is ("explore" or "codexScanStart" or "codexFarmStart"))
                 await PrepareCloudAsync(command, intent, cancel).ConfigureAwait(false);
             switch (command)
             {
@@ -674,8 +675,10 @@ internal sealed partial class Workbench
                     var workflow = body.TryGetProperty("workflow", out var flow) ? Body<Workflow>(flow) : null;
                     if (_child && workflow?.Shutdown > 0) throw new DataError("session.guard.shutdown");
                     if (workflow?.Shutdown > 0 && file != "confirmed") throw new DataError("wf.cancelledPower");
-                    Start(confirmed == null ? Body<Job[]>(body.GetProperty("jobs")) : [confirmed.Job], intent, workflow,
-                        community: confirmed);
+                    Job[] startJobs = confirmed == null ? Body<Job[]>(body.GetProperty("jobs")) : [confirmed.Job];
+                    if (_cloud is not null && !startJobs.Any(DuelActivity.Observing))
+                        await PrepareCloudAsync(command, intent, cancel).ConfigureAwait(false);
+                    Start(startJobs, intent, workflow, community: confirmed);
                     return Snapshot(false);
                 case "mark":
                     var position = Body<WorldPoint>(body.GetProperty("position"));

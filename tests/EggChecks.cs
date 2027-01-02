@@ -377,6 +377,36 @@ internal static partial class Program
             FineApproach.ReadyForLandingTap(-12, 2, true) &&
             FineApproach.ReadyForLandingTap(135, 4, true) &&
             FineApproach.ReadyForLandingTap(135, 0, false), "egg.turnBeforeRearTap");
+        // 150151 and 2100020 previously teleported again without dismounting.
+        Check(FineApproach.TryOnFoot(.47, false, true, true) && FineApproach.TryOnFoot(.41, false, true, true) &&
+            !FineApproach.TryOnFoot(.47, false, true, false) && !FineApproach.TryOnFoot(.47, false, false, true) &&
+            !FineApproach.TryOnFoot(.81, true, true, true) && !FineApproach.TryOnFoot(1.26, false, true, true),
+            "egg.tryNearbyBeforeReflying");
+        Check(FineApproach.FinishDescent(.87, true, 14, true, true) &&
+            !FineApproach.TryOnFoot(.87, true, true, true) &&
+            !FineApproach.FinishDescent(.87, true, 14, true, false) &&
+            !FineApproach.FinishDescent(.96, true, 14, true, true) &&
+            FineApproach.FinishDescent(.78, true, 6, false, true) &&
+            !FineApproach.FinishDescent(.78, true, 5, false, true), "egg.150223DescendThenRecheck");
+        Check(fine.ForwardLanding(From(.64, 183), From(.63, 183), nest, 154, true, true) &&
+            !fine.ForwardLanding(From(.64, 183), From(.35, 183), nest, 154, true, true) &&
+            !fine.ForwardLanding(From(.64, 183), From(.63, 183), nest, 130, true, true),
+            "egg.150122SkipUnsafeExtraPulse");
+        var slow = new FineApproach(atlas, true);
+        var spot = From(1.04, 90);
+        for (int i = 0; i < 3; i++)
+        {
+            slow.Apply(spot, (0, 55, 90));
+            spot = From(.99 - i * .05, 90);
+            for (int j = 0; j < 3; j++) slow.Stable(spot, i * 710 + j * 90, .22);
+        }
+        var goal = slow.DescentAim(spot, nest);
+        int baseline = slow.Plan(spot, goal, 90, 3, true, true).Ms;
+        int scaled = slow.Plan(spot, goal, 90, 3, true, true, true).Ms;
+        Check(scaled > baseline && scaled <= Math.Ceiling(1.5 * baseline) &&
+            slow.Plan(spot, goal, 110, 3, true, true, true).Ms == baseline, "egg.shortRunOnlyAlongMeasuredAxis");
+        slow.AfterTurn();
+        Check(slow.Plan(spot, goal, 90, 3, true, true, true).Ms == baseline, "egg.clearGainOnTurn");
         var approach = From(1.28, 107);
         var shortened = fine.DescentAim(approach, nest);
         Close(atlas.DistanceMeters(shortened, nest), .52, "egg.reserveDismountShiftBeforeDescent");

@@ -41,6 +41,8 @@ public sealed partial class GameSession : IDisposable
         return !delay.Decisions.Read(frame.CaptureId, frame.Sequence) && IsCurrent(frame);
     }
     internal FlightSpeed Speed { get; }
+    public double StationaryFlightSeconds(double meters, long at) => Speed.ForMeters(meters, AltitudeMode.Stop, at);
+    public double ForwardFlightRate(long at) => FlightSpeed.ForwardAtReference * FlightSpeed.Scale(EffectiveFlightSpeed(at));
     public double? EffectiveFlightSpeed(long at) => Speed.Estimate == null ? null : Speed.Effective(at);
     public (int Milliseconds, double Meters) StationaryAdjustment(long now, double delta, int limitMs) =>
         VerticalMotion.Adjustment(Speed, now, delta, limitMs, Hud.Sprinting);
@@ -191,7 +193,7 @@ public sealed partial class GameSession : IDisposable
     public bool Foreground => _device().Foreground;
     internal bool HasWorldCompass(Frame frame) => IsCurrent(frame) && _vision.HasWorldCompass(frame);
     internal HudProfile WideHud => _vision.WideHud;
-    internal double? FarmCamera(Frame frame, Scene scene, WorldPoint? position, double score) =>
+    public double? FarmCamera(Frame frame, Scene scene, WorldPoint? position, double score) =>
         _vision.FarmCamera(frame, scene, Locator, position, score);
     /// <summary>The owner clears battles itself: positions stay valid and controls are kept while fighting.</summary>
     internal bool Fights => _fight;
@@ -249,6 +251,7 @@ public sealed partial class GameSession : IDisposable
         Spatial.Reset();
         _mapFrame = -1;
         _mapResult = CurrentMap = null;
+        StationCheck = null;
         ClearBossEvidence();
         _party = default;
         _vision.Revival.Reset();
@@ -377,9 +380,17 @@ public sealed partial class GameSession : IDisposable
         return IsCurrent(frame) && scene is { Page: "ap.world", Overlay: null, MiniMap: not null } ? scene : null;
     }
 
+    // Inspect the same target without entering session recovery, navigation or popup handling.
+    public async ValueTask<Scene?> ReadDuelAsync(Frame frame, CancellationToken token)
+    {
+        if (!IsCurrent(frame)) return null;
+        var scene = await _vision.ObserveAsync(frame, null, "ap.duel", token).ConfigureAwait(false);
+        return IsCurrent(frame) ? scene : null;
+    }
+
     public bool MillReady(Frame frame) => IsCurrent(frame) && _vision.MillReady(frame);
 
-    private bool ReadyFrame(Frame? frame, RunContext run, bool keyboard)
+    private bool ReadyFrame(Frame? frame, RunContext run, bool keyboard, bool drag = false)
     {
         if (frame == null)
         {
@@ -387,9 +398,11 @@ public sealed partial class GameSession : IDisposable
             return false;
         }
         var device = _device();
-        // Navigation requires the keyboard even if clicks and turns use background messages.
-        if (!device.Foreground && Settings.Device.Input is { Keyboard: InputChannel.SendInput } &&
-            (keyboard || Settings.Device.Input is { Click: InputChannel.SendInput, Turn: InputChannel.SendInput }))
+        var input = Settings.Device.Input;
+        bool needsKeyboard = input is { Keyboard: InputChannel.SendInput } &&
+            (keyboard || input is { Click: InputChannel.SendInput, Turn: InputChannel.SendInput });
+        bool needsPointer = drag && input is not { Click: InputChannel.PostMessage, Drag: InputChannel.PostMessage };
+        if (!device.Foreground && (needsKeyboard || needsPointer))
         {
             _lostFocus = true;
             Interrupt(run, "device.focus");
@@ -427,7 +440,8 @@ public sealed partial class GameSession : IDisposable
         bool pendingHatchResult = false, bool insideMill = false, bool insideHatch = false, bool returningFromHarvest = false,
         bool identifyingBuilding = false, Positioning? position = null, bool fighting = false, bool millLocal = false,
         bool checkParty = false, bool readingPin = false, bool waitingPin = false, bool worldLevel = false,
-        bool stationaryProbe = false, bool insideProduction = false, WorldPoint? approachingBoss = null, bool readEgg = false)
+        bool stationaryProbe = false, bool insideProduction = false, WorldPoint? approachingBoss = null, bool readEgg = false,
+        bool? bossMapDetail = null, bool duel = false)
     {
         CombatViewMissing = false;
         BlockedReason = null;
@@ -461,7 +475,8 @@ public sealed partial class GameSession : IDisposable
         }
         if (!pendingCard) _card.Reset();
         MinimumSettleMs = homeTarget is "ap.mill" or "ap.hatch" ? 1000 : 0;
-        if (!ReadyFrame(frame, run, position != null) || frame == null) return null;
+        if (!ReadyFrame(frame, run, position != null || bossMapDetail.HasValue || duel, drag: duel) || frame == null) return null;
+        if (bossMapDetail.HasValue && frame.Sequence == _afterFrame) return null;
         long now = run.NowMs;
         bool crestChecked = false;
         if (position?.Teleport is { Locating: false, NextCrestAt: long due } loadingTrip)
@@ -478,11 +493,12 @@ public sealed partial class GameSession : IDisposable
             // Resume full recognition on this same frame, without matching the crest twice.
             crestChecked = true;
         }
-        bool seekMap = readingPin || position?.InMap == true;
+        bool seekMap = readingPin || position?.InMap == true || bossMapDetail.HasValue;
         bool acceptTeleport = readingPin || position?.AwaitingDetail == true;
-        string? target = worldLevel ? "ap.worldLevel" : homeTarget ?? (lookForInteraction ? "ap.interact" : Navigation.Goal ?? (seekMap ? "ap.map" : null));
+        string? target = duel ? "ap.duel" : worldLevel ? "ap.worldLevel" :
+            homeTarget ?? (lookForInteraction ? "ap.interact" : Navigation.Goal ?? (seekMap ? "ap.map" : null));
         var scene = await _vision.ObserveAsync(frame, _previousPage, target, cancel,
-            readingPin ? TeleportRead.Marker : position?.ReadDetail ?? TeleportRead.None,
+            bossMapDetail == true ? TeleportRead.Challenges : readingPin ? TeleportRead.Marker : position?.ReadDetail ?? TeleportRead.None,
             _wipeUntil > now || _reviveClicks > 0, millLocal, pendingCard, farm: _fight, stationaryProbe: stationaryProbe, readEgg: readEgg).ConfigureAwait(false);
         if (millLocal && scene is { Page: "ap.mill", Overlay: null }) MinimumSettleMs = 330;
         CurrentMap = null;
@@ -582,6 +598,16 @@ public sealed partial class GameSession : IDisposable
             WatchParty(frame, scene, run, cancel, scene is { Page: "ap.world", Overlay: null, MiniMap: not null } &&
                 BossBar.SkillHudVisible(frame), false)) return null;
         if (FarmScan?.Invoke(frame, scene, run) == true) return null;
+        if (bossMapDetail.HasValue)
+        {
+            // The read-only counter owns the map. Do not recover the panel as a
+            // stray menu or advance combat while its world clock is paused.
+            if (WatchFind(frame, scene, run, cancel)) return null;
+            if (scene is { Page: "ap.world", Overlay: null } &&
+                WatchParty(frame, scene, run, cancel, scene.MiniMap != null && BossBar.SkillHudVisible(frame),
+                    BossBar.Read(frame, bossSite: true).HasValue)) return null;
+            return scene;
+        }
         if ((fighting || checkParty && !ReturningFromMob) && WatchParty(frame, scene, run, cancel,
             scene is { Page: "ap.world", Overlay: null, MiniMap: not null, Mounted: false } &&
                 BossBar.SkillHudVisible(frame), false)) return null;
@@ -636,7 +662,7 @@ public sealed partial class GameSession : IDisposable
         }
         // Carousel animations can hide every label. Wait for the next frame without
         // sending Escape or discarding the verified region and expected difficulty.
-        if (worldLevel && scene.Overlay == null && (scene.Transition || scene.Page == "ap.unknown") &&
+        if ((worldLevel || duel) && scene.Overlay == null && (scene.Transition || scene.Page == "ap.unknown") &&
             !scene.Hits.ContainsKey("danger"))
         {
             _waitUntil = now + 180;
@@ -666,6 +692,9 @@ public sealed partial class GameSession : IDisposable
                             !scene.Hits.ContainsKey("danger") && !scene.Hits.ContainsKey("transportCost")) ||
                         (scene.Overlay == "ap.teleport" && acceptTeleport) ||
                         (scene.Overlay == "ap.settlement" && awaitingReward);
+        // In a duel the generic Escape / blank action can summon a card or open the forfeit dialog.
+        if (duel && (scene.Overlay is not (null or "ap.reconnect") || scene.Hits.ContainsKey("danger") ||
+            scene.Hits.ContainsKey("transportCost"))) return scene;
         if (!accepted && (scene.Overlay != null || scene.Page == "ap.unknown"))
         {
             if (pendingCard || pendingHatchResult)

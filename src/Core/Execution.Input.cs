@@ -60,9 +60,13 @@ public sealed partial class Engine
 
 public sealed partial class RunContext
 {
+    internal bool ReadOnly { get; init; }
     internal Func<RunContext, CancellationToken, Task?>? PrepareDevice { get; init; }
-    public void SendForFrame(Frame frame, InputAction action) =>
+    public void SendForFrame(Frame frame, InputAction action)
+    {
+        if (ReadOnly) return;
         _dispatch(_lease, action with { CaptureId = frame.CaptureId });
+    }
     public long InputWaitMs { get; private set; }
     public int InputRevision { get; private set; }
 

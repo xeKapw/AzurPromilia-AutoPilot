@@ -343,14 +343,18 @@ public sealed partial class EggActivity : IActivity
         // The mount may touch down during the final vertical hold. Recheck on site before another TP.
         if (arrival == Arrival.Unavailable && run.FailureReason == "nav.flightLost" &&
             _waypoint == points.Length - 1 &&
-            run.Live.Spatial is { Flying: false } fix && fix.CapturedMs == frame?.CapturedMs &&
-            _atlas.DistanceMeters(fix.Position, points[^1].Position) <= .65)
+            run.Live.Spatial is { Flying: false } fix && fix.CapturedMs == frame?.CapturedMs)
         {
-            _hint = fix.Position;
-            _waypoint++;
-            Settle(fix.Mounted ? Stage.Hover : Stage.Ground, run, fix.Mounted ? 18000 : 20500);
-            run.Stage("egg.align", $"{Current.Id} touchdown={_stage} d={_atlas.DistanceMeters(fix.Position, Current.At):F2}");
-            return StepResult.Continue;
+            double error = _atlas.DistanceMeters(fix.Position, points[^1].Position);
+            bool direct = !_leg.SideEntry && points[^1].Position == Current.At;
+            if (error <= .65 || direct && error <= FineApproach.FootRange(_leg.Narrow))
+            {
+                _hint = fix.Position;
+                _waypoint++;
+                Settle(fix.Mounted ? Stage.Hover : Stage.Ground, run, fix.Mounted ? 18000 : 20500);
+                run.Stage("egg.align", $"{Current.Id} touchdown={_stage} d={_atlas.DistanceMeters(fix.Position, Current.At):F2}");
+                return StepResult.Continue;
+            }
         }
         if (arrival != Arrival.Confirmed) return Retry(run, run.FailureReason.Length > 0 ? run.FailureReason : "egg.flightFailed");
         _hint = run.Live.Pose;
@@ -388,10 +392,14 @@ public sealed partial class EggActivity : IActivity
             Dismount(scene, run);
             return StepResult.Continue;
         }
-        if (_stage == Stage.Land && !scene.Mounted)
+        bool justLanded = _stage == Stage.Land && !scene.Mounted;
+        if (justLanded)
         {
-            if (_walking.ConfirmCurrent(true, frame.CapturedMs, 95)) Settle(Stage.Ground, run, 20500);
-            return StepResult.Continue;
+            if (!_walking.ConfirmCurrent(true, frame.CapturedMs, 95)) return StepResult.Continue;
+            Settle(Stage.Ground, run, 20500);
+            // The confirmation frame may already show a selected egg. All other
+            // actions still wait for ground settling and three new fixes.
+            if (AtMine || scene.Flying) return StepResult.Continue;
         }
         bool ground = _stage == Stage.Ground;
         // A slightly low estimate can leave the mount standing on a ledge.
@@ -401,7 +409,7 @@ public sealed partial class EggActivity : IActivity
             _fine.Clear();
             return StepResult.Continue;
         }
-        _nextRead = frame.CapturedMs + 80;
+        _nextRead = frame.CapturedMs + (ground && _turns > 0 && _steps == 0 && !_facingTapped ? 50 : 80);
         if (_game.Locator!.LocatePrecise(frame, scene, _hint ?? Aim, token) is not { Position: { } p } fix ||
             _atlas.DistanceMeters(p, Aim) > 9 || _leg.Narrow && fix.Score < .45)
         {
@@ -416,7 +424,7 @@ public sealed partial class EggActivity : IActivity
         var stable = _fine.Stable(p, frame.CapturedMs, precise ? .22 : .35, scene.HeadingDeg);
         // An already selected pickup can be used while the position window fills.
         // Keep scrolling, blind input and walking behind the three-fix check.
-        if (stable is not { } here)
+        if (justLanded || stable is not { } here)
         {
             if (ground && !AtMine && !fix.Ambiguous && fix.Score >= .60 && _atlas.DistanceMeters(p, Aim) <= 1.5 &&
                 _interactions < MaxInteractions && frame.CapturedMs >= _menuUntil &&
@@ -428,8 +436,13 @@ public sealed partial class EggActivity : IActivity
                         $"bearing={Geometry.Bearing(p, Aim):F0} camera={scene.CameraDeg:F0} heading={scene.HeadingDeg:F0} score={fix.Score:F2}");
                 await StartPickup(frame, scene, run, selected, token).ConfigureAwait(false);
             }
+            if (justLanded) _fine.Clear();
             return StepResult.Continue;
         }
+        if (_stage == Stage.Hover && _steps == 0 && _turns == 0 && !_leg.SideEntry && Aim == Current.At &&
+            _measured is { } beforeDescent)
+            run.Log.Add("egg.align", $"{Current.Id} descentDrift={_atlas.DistanceMeters(beforeDescent, here):F3} " +
+                $"score={fix.Score:F2} ambiguous={fix.Ambiguous}");
         _measured = here;
         double distance = _atlas.DistanceMeters(here, Aim);
         int limit = ground && !_leg.WalkFrom.HasValue ? 10 : _stage == Stage.Hover && precise && distance <= .65 ? 18 : 14;
@@ -515,9 +528,12 @@ public sealed partial class EggActivity : IActivity
         bool facingIn = direct && FineApproach.FacingIn(_inbound, scene.HeadingDeg);
         double error = Math.Max(distance, _atlas.DistanceMeters(p, Aim));
         bool inZone = direct && _fine.InZone(here, p, Aim, _inbound);
+        bool ending = _steps >= limit || run.NowMs + 1600 >= _deadline;
+        bool reliable = !fix.Ambiguous && fix.Score >= .55;
         if (_stage == Stage.Center)
         {
-            if (direct ? FineApproach.CanDescend(error, _leg.Narrow, inZone)
+            if (direct ? FineApproach.CanDescend(error, _leg.Narrow, inZone) ||
+                FineApproach.FinishDescent(error, _leg.Narrow, _steps, ending, reliable)
                 : readyOutside || distance <= (offsetDescent ? .4 : .65))
             {
                 if (outerTurn)
@@ -532,7 +548,7 @@ public sealed partial class EggActivity : IActivity
             }
         }
         bool hover = _stage == Stage.Hover;
-        bool exhausted = hover && (_steps >= limit || run.NowMs + 1600 >= _deadline);
+        bool exhausted = hover && ending;
         bool stalled = false;
         if (hover && !perched && !fix.Ambiguous && fix.Score >= .45)
         {
@@ -545,11 +561,14 @@ public sealed partial class EggActivity : IActivity
         bool nearby = hover && !fix.Ambiguous && fix.Score >= .45 &&
             (!direct || _fine.InZone(here, p, Aim, facingIn ? _inbound : null, core: .40, reach: .80)) &&
             FineApproach.CanDropNearby(error, offset, _steps, stalled, exhausted, perched);
+        bool onFoot = hover && direct && !nearby && FineApproach.TryOnFoot(error, _leg.Narrow,
+            exhausted || perched || stalled && _steps >= 5 && error <= .65,
+            reliable || error <= .65 && !fix.Ambiguous && fix.Score >= .45);
         // Re-read the camera after each bounded turn. Neither turn nor walk on a visible prompt.
         bool atCore = direct && hover && FineApproach.AtCore(error, !fix.Ambiguous && fix.Score >= .45);
         bool faceNest = walkingIn || !atCore && (hover || direct || ground && _steps == 0) &&
             (offset ? distance <= .32 : distance is >= .18 and <= 1.6);
-        if (faceNest && !perched && !nearby && _turns < (walkingIn ? 6 : 4) &&
+        if (faceNest && !perched && !nearby && !onFoot && _turns < (walkingIn ? 6 : 4) &&
             yaw is { } angle && Math.Abs(angle) > 30 &&
             canFace && run.NowMs + 1600 < _deadline)
         {
@@ -568,12 +587,14 @@ public sealed partial class EggActivity : IActivity
             _fine.AlignedLanding(distance, bearing, direction, scene.HeadingDeg, direct || _leg.Narrow);
         bool normalDrop = aligned || (direct ? atCore : distance <= (precise ? .32 : .62) ||
             perched && offset && distance <= .4 || !precise && _steps >= 9 && distance <= 1.4);
-        double? arrow = hover && !offset && !normalDrop && !nearby && _retries == 0 &&
+        double? arrow = hover && !offset && !normalDrop && !nearby && (_retries == 0 || direct) &&
             !perched && !stalled && !exhausted && !fix.Ambiguous && fix.Score >= .60 &&
             reliableView && yaw is >= -30 and <= 30 && distance <= 1.6
             ? _fine.HoverArrow(here, Aim) : null;
         bool forwardDrop = direct && arrow is double stableHeading &&
             _fine.ForwardLanding(here, p, Aim, stableHeading, _leg.Narrow);
+        bool nearDrop = direct && !forwardDrop && arrow is double headingNow &&
+            _fine.ForwardLanding(here, p, Aim, headingNow, _leg.Narrow, allowNear: true);
         bool close = (!direct || inZone && facingIn) && arrow is double forward && _fine.CloseLanding(here, p, Aim, forward);
         // With a reliable near view, turn the camera first and advance along it.
         // Never steer toward a lateral offset just to improve the last few centimetres.
@@ -582,11 +603,14 @@ public sealed partial class EggActivity : IActivity
             hover && !offset && yaw is >= -30 and <= 30 && _steps < 8
                 ? _fine.Approach(here, Aim, _leg.Narrow) : Aim;
         var pulse = _fine.Plan(here, aim, direction, _steps, precise && !walkingIn,
-            canFace && (ground || direct || hover && !offset && distance <= 1.6));
+            canFace && (ground || direct || hover && !offset && distance <= 1.6),
+            scaleShort: direct && reliableView && reliable && distance > .75);
         bool stopShort = direct && !close && _fine.HoldBeforeCrossing(here, p, Aim, _inbound, arrow, pulse);
-        if (hover && (normalDrop || forwardDrop || nearby || close || stopShort))
+        if (hover && (normalDrop || forwardDrop || nearDrop || nearby || onFoot || close || stopShort))
         {
-            string reason = normalDrop ? "normal" : forwardDrop ? "forward" : close ? "close" : stopShort ? "hold" : perched ? "perched" : exhausted ? "limit" : "stalled";
+            string reason = normalDrop ? "normal" : forwardDrop ? "forward" : nearDrop ? "near" :
+                onFoot ? "onFoot" : close ? "close" : stopShort ? "hold" :
+                perched ? "perched" : exhausted ? "limit" : "stalled";
             double toNest = _atlas.DistanceMeters(here, Current.At);
             string forecast = "";
             if (scene.HeadingDeg is double heading)

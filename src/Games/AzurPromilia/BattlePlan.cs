@@ -37,8 +37,9 @@ public sealed class BattlePlan
     private readonly Dictionary<(int Slot, string Skill), int> _recovery = [];
 
     public bool Enabled(string key) => !_disabled.Contains(key);
-    internal string OutputSummary => Smart ? $"smart slots={string.Join(',', Slots)} main={Main} pull={PullSlot}"
-        : $"axis steps={Axis.Length} delay={Delay}ms pull={PullSlot}";
+    private string Source { get; init; } = "shared";
+    internal string OutputSummary => (Smart ? $"smart slots={string.Join(',', Slots)} main={Main}"
+        : $"axis steps={Axis.Length}") + $" delay={Delay}ms pull={PullSlot} source={Source}";
     internal static int DefaultRecoveryMs(string key) => key switch { "E" => 2000, "R" => 5000, _ => 0 };
     public int RecoveryMs(int slot, string key) => _recovery.GetValueOrDefault((slot, key), DefaultRecoveryMs(key));
 
@@ -53,12 +54,20 @@ public sealed class BattlePlan
         settings.FindAction is null or "skip" or "off" or "pause" &&
         settings.BossVisit is null or "routeVisit" or "oneVisit" or "dailyVisit" &&
         settings.StationSeconds is null or >= 30 and <= 86400 &&
-        settings.Delay is >= 40 and <= 5000 &&
         settings.DeathRetryCount is null or >= 0 and <= 2 && settings.MinimapScore is null or >= 0 and <= 1 &&
-        (settings.Axis == null || BattleSequence.Valid(settings.Axis)) &&
-        (settings.Rotation == null || settings.Rotation.All(pair => OutputFields.Contains(pair.Key) &&
+        ValidAxis(settings.Axis, settings.Delay, settings.Rotation) &&
+        (settings.BossAxis is not { } boss || settings.Smart.HasValue && ValidAxis(boss.Axis, boss.Delay, boss.Rotation));
+
+    private static bool ValidAxis(string[]? axis, int delay, JsonObject? rotation) =>
+        delay is >= 40 and <= 5000 && (axis == null || BattleSequence.Valid(axis)) &&
+        (rotation == null || rotation.All(pair => OutputFields.Contains(pair.Key) &&
             (!pair.Key.StartsWith("boss_", StringComparison.Ordinal) || pair.Value is JsonValue flag && flag.TryGetValue<bool>(out _))) &&
-            settings.Rotation["ring_action"]?.ToString() is null or "off" or "guard" or "dodge");
+            rotation["ring_action"]?.ToString() is null or "off" or "guard" or "dodge");
+
+    // Check before Apply creates a fallback. A manual preset without steps has no authored output.
+    internal static bool HasRouteAxis(Route route) =>
+        (route.Purpose != RoutePurpose.FarmShiny || route.SpatialVersion == 1) &&
+        route.FarmOptions is { Smart: true } or { Axis.Length: > 0 };
 
     // Build a private execution copy. The same route can also appear in another job without overrides.
     public static Route Apply(Route route, FarmOverrides? settings)
@@ -76,9 +85,10 @@ public sealed class BattlePlan
                 ? p with { Station = area with { BossCampKills = daily ? 5 : 1, BossDailyLimit = 5, BossRespawnS = 60 } }
                 : p)] };
         }
+        bool authored = settings.PreferRouteAxis && HasRouteAxis(route);
         var preset = route.FarmOptions ?? new FarmPreset(true, null, 140, 0, 1);
         var rotation = preset.Rotation?.DeepClone().AsObject() ?? new JsonObject();
-        if (settings.Smart is { } smart)
+        if (!authored && settings.Smart is { } smart)
         {
             var profile = route.V92Profile?.DeepClone().AsObject();
             foreach (var key in OutputFields)
@@ -90,7 +100,7 @@ public sealed class BattlePlan
             preset = preset with { Smart = smart, Axis = settings.Axis, Delay = settings.Delay };
             route = route with { V92Profile = profile };
         }
-        return route with { FarmOptions = preset with {
+        return route with { UseRouteAxis = authored, BossAxis = authored ? null : settings.BossAxis, FarmOptions = preset with {
             Rotation = rotation, ShinyAxis = settings.ShinyAxis ?? preset.ShinyAxis,
             PatrolLanding = settings.PatrolLanding ?? preset.PatrolLanding,
             DeathRetryCount = settings.DeathRetryCount ?? preset.DeathRetryCount,
@@ -116,9 +126,23 @@ public sealed class BattlePlan
 
     private static int Slot(JsonNode? node) => node?.ToString() switch { "1" => 1, "2" => 2, "3" => 3, _ => 0 };
 
-    internal static BattlePlan? ShinyOutput(Route route) =>
-        route.Purpose == RoutePurpose.Mixed && route.FarmOptions is { ShinyAxis: true } preset
-            ? new(MixedRoute.NormalBattle(route), route.V92Profile, true, preset.Rotation) : null;
+    // The caller supplies an execution copy from Apply. Standalone jobs can still carry
+    // their own axis, so resolve both the key sequence and its rotation together here.
+    internal static BattlePlan ForStation(Job job, Route route, bool boss)
+    {
+        bool mixed = route.Purpose == RoutePurpose.Mixed;
+        if (boss && route.BossAxis is { } axis)
+            return new(job with { Party = null, FarmSettings = new(axis.Smart, axis.Axis, axis.Delay) },
+                null, mixed, axis.Rotation) { Source = "boss" };
+        if (route.UseRouteAxis && route.FarmOptions is { } preset)
+            return new(job with { Party = null, FarmSettings = new(preset.Smart, preset.Axis, Math.Clamp(preset.Delay, 40, 5000)) },
+                route.V92Profile, mixed, preset.Rotation) { Source = "route" };
+        return new(job, route.V92Profile, mixed, route.FarmOptions?.Rotation);
+    }
+
+    internal static BattlePlan? ShinyOutput(Route route, bool boss = false) =>
+        route.Purpose == RoutePurpose.Mixed && route.FarmOptions is { ShinyAxis: true }
+            ? ForStation(MixedRoute.NormalBattle(route), route, boss) : null;
 
     internal static PartySlots? LineParty(Route route)
     {

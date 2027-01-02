@@ -13,7 +13,7 @@ public sealed partial class GameSession
     public int Revivals { get; private set; }
     private int _retryAfter = -1;
     private int _combatMask = 7, _mainMask;
-    private void RecoveryRoster(BattlePlan plan)
+    internal void RecoveryRoster(BattlePlan plan)
     {
         if (_combatMask != plan.CombatMask || _mainMask != plan.MainMask) _party.CancelPartial();
         (_combatMask, _mainMask) = (plan.CombatMask, plan.MainMask);
@@ -28,7 +28,7 @@ public sealed partial class GameSession
 
     public void ConfigureMixedRecovery(Route route, RunContext run)
     {
-        RecoveryRoster(new BattlePlan(MixedRoute.NormalBattle(route), route.V92Profile, true, route.FarmOptions?.Rotation));
+        ConfigureBattlePlans(MixedRoute.NormalBattle(route), route);
         _retryAfter = route.FarmOptions?.DeathRetryCount ?? 0;
         if (HealingPin(route, null) != null) return;
         if (_retryAfter > 0 || _combatMask != 7 || _mainMask != 0) run.Log.Add("farm.noHealingPin");

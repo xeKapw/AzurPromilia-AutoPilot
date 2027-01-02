@@ -88,9 +88,32 @@ export function HeightReadout({ data }: { data: Snapshot }) {
   </>
 }
 
+function DuelReadout({ data }: { data: Snapshot }) {
+  const observed = data.pageCurrent ? data.duelObservation : null
+  const read = (value: number) => value < 0 ? t('common.unknown') : value
+  return <div className="run-progress">
+    <b>{t('duel.observe.title')}</b>
+    <small>{t(data.status)} · {t(data.pageCurrent ? data.page : 'vision.pending')}</small>
+    {observed && <>
+      {data.page === 'ap.duelBattle' && <>
+        <small>{t('duel.observe.field', { active: read(observed.active), energy: read(observed.energy), hand: read(observed.hand) })}</small>
+        <small>{t('duel.observe.evidence', { bars: read(observed.bars), reserve: read(observed.reserve), rings: read(observed.rings) })}</small>
+        <small>{t('duel.observe.health', {
+          hp: observed.hp < 0 ? t('common.unknown') : observed.hp + '%',
+          lead: t(observed.lead > 0 ? 'duel.observe.ahead' : observed.lead < 0 ? 'duel.observe.behind' : 'duel.observe.noLead'),
+          weak: observed.weak > 0 ? observed.weak : t('common.empty'),
+        })}</small>
+      </>}
+      <small>{t('duel.observe.decision', { reason: t(observed.reason) })}
+        {observed.card && ' · ' + t('duel.observe.card.' + observed.card)}</small>
+    </>}
+  </div>
+}
+
 export function Progress({ data, preview = false, view = 'full' }: {
   data: Snapshot; preview?: boolean; view?: 'full' | 'home' | 'patrol'
 }) {
+  if (data.plugin === 'duel' && data.readOnly) return <DuelReadout data={data} />
   const current = Math.min(data.goalIndex, data.goalCount)
   const home = view === 'home'
   const remaining = data.remainingSeconds && ['farm.waiting', 'farm.routeWait', 'farm.respawn'].includes(data.status)
@@ -121,6 +144,7 @@ export function Progress({ data, preview = false, view = 'full' }: {
       <small>{!home && t(data.status)}{remaining}</small>}
     {data.plugin === 'egg' && <small>{t('egg.collected', { n: data.completedActions ?? 0 })}{!home && ' · ' + t(data.status)}</small>}
     {!home && data.plugin === 'worldLevel' && <small>{t(data.status)}</small>}
+    {data.plugin === 'duel' && <small>{t('duel.played', { n: data.completedActions ?? 0 })}{!home && ' · ' + t(data.status)}</small>}
     {data.plugin === 'home' && !!data.nests?.length && <NestTimes data={data} />}
     {data.goalCount > 0 && <div className="h-stack" title={home ? target : undefined}>
       <progress aria-label={t('task.progress')} className="fill" value={current} max={data.goalCount} />

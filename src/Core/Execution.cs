@@ -24,6 +24,8 @@ public interface IActivity : IDisposable
 }
 
 public sealed record ProductionProgress(int? Recipe, int Completed, int Total, int Occupied);
+public sealed record DuelObservation(int Active, int Energy, int Hand, int Bars, int Reserve, int Rings,
+    int Hp, int Lead, int Weak, string? Card, string Reason);
 public sealed record SteeringView(double? Degrees, string Source, long CaptureId, long CapturedMs);
 
 public sealed record ProgressView(
@@ -34,7 +36,7 @@ public sealed record ProgressView(
     long PoseMs = 0, bool Mounted = false, bool Flying = false, string? ActiveLine = null, long PoseCapture = 0,
     SpatialFix? Spatial = null, ProductionProgress? MillProgress = null, SteeringView? Steering = null, double? RejoinHeight = null,
     WorldPoint[]? RejoinAreas = null, long PageCapture = 0, long PageMs = 0, CaptureMode PageSource = CaptureMode.Auto,
-    HeightObservation? Height = null)
+    HeightObservation? Height = null, DuelObservation? DuelObservation = null)
 {
     public bool PageCurrent(DeviceStatus device, long now, long since) => device.State == "device.live" &&
         PageCapture != 0 && PageCapture == device.CaptureId && PageSource == device.Capture &&
@@ -52,6 +54,7 @@ public sealed record RunView(
     public long SnapshotSequence { get; } = System.Diagnostics.Stopwatch.GetTimestamp();
     public string MapId { get; init; } = "";
     public string ActivityStatus { get; init; } = Live.Status;
+    public bool ReadOnly { get; init; }
     public string? GameLocale { get; init; }
     public FlowProgress? StoppedFlow { get; init; }
 }
@@ -147,6 +150,7 @@ public sealed partial class RunContext
 
     public void Send(InputAction action)
     {
+        if (ReadOnly) return;
         if (action.Kind is not (InputKind.ReleaseAll or InputKind.Release)) LastCommandFrame = FrameSequence;
         _dispatch(_lease, action with { CaptureId = CaptureId });
     }
@@ -274,7 +278,7 @@ public sealed partial class Engine : IAsyncDisposable
                 live, job == null || !includeTrack ? [] : _run?.Track(out count, _run.Id == knownRun ? knownCount : -1) ?? [],
                 count, _flow, _startId, _pageAfterMs)
                 { MapId = _run?.MapId ?? "", ActivityStatus = activityStatus, GameLocale = _gameLocale,
-                    StoppedFlow = _stoppedFlow };
+                    StoppedFlow = _stoppedFlow, ReadOnly = job?.ReadOnly == true };
         }
     }
 
@@ -493,7 +497,7 @@ public sealed partial class Engine : IAsyncDisposable
                             {
                                 Plugin = job.Plugin, MapId = job.Plan?.MapId ?? "", WasPaused = _state == RunState.Paused,
                                 LastInBatch = round == leader.Rounds && index == pending[^1],
-                                PrepareDevice = _prepareDevice,
+                                ReadOnly = job.ReadOnly, PrepareDevice = job.ReadOnly ? null : _prepareDevice,
                                 AttemptDetail = $"route={job.RouteId} round={round} retry={retry}" +
                                     (job.SourcePack is { } pack ? $" pack={pack.Id} version={pack.Version}" : "") +
                                     (job.Community is { } c ? $" community={c.Source}/{c.Id} version={c.Version} plan={c.Plan}" : "")
@@ -686,7 +690,8 @@ public sealed partial class Engine : IAsyncDisposable
                     run.Update(new("task.starting"));
                     return null;
                 }
-                if (_lease == 0)
+                if (run.ReadOnly) reset |= resume || restart;
+                else if (_lease == 0)
                 {
                     _lease = Interlocked.Increment(ref _id);
                     reset |= claimed;
@@ -717,7 +722,7 @@ public sealed partial class Engine : IAsyncDisposable
                     await WaitForDeviceAsync(preparing, run, pulse).ConfigureAwait(false);
                     continue;
                 }
-                await run.CheckInputAsync(RecoverInput, pulse).ConfigureAwait(false);
+                if (!run.ReadOnly) await run.CheckInputAsync(RecoverInput, pulse).ConfigureAwait(false);
                 using (var frame = _acquire())
                 {
                     run.CaptureId = frame?.CaptureId ?? 0;

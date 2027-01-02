@@ -9,6 +9,7 @@ import { mapName, t } from './text'
 import { emergencyStop, useWorkspace, useWorkspaceState, Workspace, type Page } from './workspace'
 import { IconButton, Loading, Notices, notify, report, useAction, ViewBoundary, type Icon } from './ui'
 import Dashboard from './Dashboard'
+const CommunityBoard = lazy(() => import('./CommunityBoard'))
 import { ChartNoAxesCombined } from 'lucide-react'
 import { appearanceKey, currentIcon, iconUrl, readAppearance, readColorMode, resolveTheme, skinFor } from './appearance'
 import { QuickAppearance, type AppearanceProps } from './AppearancePanel'
@@ -33,7 +34,7 @@ const ExplorationArchive = lazy(() => import('./ExplorationArchive'))
 
 function Rail({ folded, toggle, logo }: { folded: boolean; toggle: () => void; logo: string }) {
   const { page, go, draftChanged, settingsEdits, home, historyTab, setHistory, configure } = useWorkspace()
-  const { disabledPlugins: hidden, starting, updateStatus } = useWorkspace()
+  const { boards, board, openBoard, disabledPlugins: hidden, starting, updateStatus } = useWorkspace()
   const active = useActive() || starting
   const running = useRunningPlugin()
   const nav = useRef<HTMLElement>(null)
@@ -89,6 +90,9 @@ function Rail({ folded, toggle, logo }: { folded: boolean; toggle: () => void; l
           item(running === 'farm' || hidden.includes('farm_shiny') ? 'farm' : 'farm_shiny', 'farm', Swords)}
         {!hidden.includes('egg') && item('egg', 'egg', Egg)}
         {!hidden.includes('dailyChests') && item('dailyChests', 'dailyChests', Package)}
+        {boards.map(row => <button key={row.item.digest} aria-label={row.item.title} title={row.item.title}
+          aria-current={page === 'community' && board?.row.item.digest === row.item.digest ? 'page' : undefined}
+          onClick={() => void openBoard(row)}><Boxes size={18} /><span>{row.item.title}</span></button>)}
         {!hidden.includes('codex') && item('codex', 'codex', BookMarked)}
         {(!hidden.includes('overlay') || !hidden.includes('convert') || utilityKinds.some(key => key !== 'dailyChests' && key !== 'egg' && !hidden.includes(key))) && item('tools', 'tools', LayoutGrid)}
         {item('workflow', 'workflow', ListOrdered)}
@@ -143,7 +147,7 @@ function MapPicker() {
 }
 
 function Header({ appearance }: { appearance: AppearanceProps }) {
-  const { page, go, configure, home, starting, historyTab, cloud } = useWorkspace()
+  const { page, go, configure, home, starting, historyTab, cloud, board } = useWorkspace()
   const data = useSnapshot()
   const shot = data?.screenshot
   const feedbackMark = data?.feedbackMark
@@ -201,7 +205,7 @@ function Header({ appearance }: { appearance: AppearanceProps }) {
         <button aria-pressed={page === 'resources'} onClick={() => go('resources')}>{t('hub.browse')}</button>
         <button aria-pressed={page === 'workshop'} onClick={() => go('workshop')}>{t('nav.workshop')}</button>
       </div>
-    </> : <h1>{t('nav.' + (page === 'map' ? 'patrol' : page === 'history' ? historyTab === 'discoveries' ? 'discover' : 'runs' : page))}</h1>}
+    </> : page === 'community' ? <h1>{board?.row.item.title}</h1> : <h1>{t('nav.' + (page === 'map' ? 'patrol' : page === 'history' ? historyTab === 'discoveries' ? 'discover' : 'runs' : page))}</h1>}
     <div className="topbar-spacer game-display" role="status" aria-atomic="true">
       {warning && <span className="display-warning" data-brief={t(uidFailure ? 'settings.uidOverlayAlert' : 'display.alert')} title={warning}>{warning}</span>}
       <span className="display-badge" data-warning={!!warning}
@@ -306,6 +310,7 @@ function Shell() {
             {page === 'cloud' && !home?.sessionChild && home?.settings.cloud?.enabled && <CloudWindow />}
             {page === 'egg' && <EggWorkspace />}
             {page === 'dailyChests' && <DailyChestsWorkspace />}
+            {page === 'community' && <CommunityBoard />}
             {page === 'codex' && !hidden.includes('codex') && <KiboCodex />}
             {page === 'history' && <DiscoveryMap />}
             {page === 'workflow' && <Workflow />}

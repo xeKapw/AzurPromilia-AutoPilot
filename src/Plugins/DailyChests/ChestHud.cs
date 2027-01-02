@@ -131,6 +131,8 @@ internal sealed class ChestHud(ChestVisionOptions options) : IDisposable
             }
             prompt = Math.Round(promptTextScore, 5) >= options.PromptTextScore;
         }
+        if (!options.ReadHudRewards)
+            return new(Mounted(pad), prompt, promptScore, promptTextScore, false, null, false, default);
         Ink(ink, new(54, 560, 185, 241), 0, true);
         var (score, at) = Match(ink, "currency");
         bool currency = Math.Round(score, 4) >= options.CurrencyScore;

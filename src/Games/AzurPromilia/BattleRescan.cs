@@ -110,7 +110,8 @@ public sealed partial class GameSession
 
     private bool AcquireInBattle(Frame frame, Scene scene, RunContext run, CancellationToken cancel, bool searching = false)
     {
-        if (!searching && (!BossInView || !_boss.Fought) || _watchedBoss is not { } site ||
+        if (!searching && (!BossInView || !_boss.Fought && !(_battleStart != 0 && _boss.Health > 0)) ||
+            _watchedBoss is not { } site ||
             _station is not { Station: { } area } anchor) return false;
         (bool Locked, bool Combo)? evidence = FarmView.Prepare(frame) && FarmView.Locked
             ? (true, false) : BossMarks(frame);

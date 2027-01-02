@@ -29,7 +29,7 @@ public sealed class EggReader : IDisposable
 
     public EggPrompt Prompt(Frame frame) => ReadPickup(frame, _icon);
 
-    internal static EggPrompt ReadPickup(Frame frame, Mat icon)
+    internal static EggPrompt ReadPickup(Frame frame, Mat icon, int? targetY = null)
     {
         // Cover two rows above the single-item prompt and three below the two-item prompt.
         const int left = 1148, width = 52, pad = 22;
@@ -61,7 +61,7 @@ public sealed class EggReader : IDisposable
                 Math.Min(matches.Rows, hit.Y + EggPrompt.Pitch / 2 + 1));
             row.SetTo(Scalar.All(0));
         }
-        return EggPrompt.FromIcons(icons[..count]);
+        return targetY is { } y ? EggPrompt.ForRow(icons[..count], y) : EggPrompt.FromIcons(icons[..count]);
     }
 
     private ValueTask<IReadOnlyList<TextHit>> LabelText(Frame frame, PixelRect area, CancellationToken token) =>

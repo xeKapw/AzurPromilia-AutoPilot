@@ -1269,8 +1269,47 @@ footer input {
 }
 
 .community-review { overflow-wrap: anywhere; }
+.plugin-picker .line { gap: 12px; margin-top: 8px; }
+.plugin-picker .button { flex: none; }
+.plugin-picker bdi { overflow-wrap: anywhere; }
+.pluginUpload input[type='file'] { cursor: pointer; padding: 6px; }
+.pluginUpload input::file-selector-button {
+  background: var(--wash);
+  color: var(--green-text);
+  border: 0;
+  border-radius: 5px;
+  padding: 6px 10px;
+  margin-right: 10px;
+  font: inherit;
+  cursor: pointer;
+}
 .community-review section { padding:16px 0; border-bottom:1px solid var(--stroke) }
 .community-review small { display:block; margin-bottom:12px; color:var(--sub) }
 .community-review input { min-width:0; flex:1 }
 .review-columns { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(350px,100%),1fr)); gap:12px; margin:12px 0 }
 .review-columns pre { background:var(--muted); padding:12px; white-space:pre-wrap; max-height:360px; overflow:auto }
+.catalog-item { display:flex; align-items:center; gap:16px; padding:18px 0; overflow-wrap:anywhere }
+.catalog-mark { flex:none; display:grid; place-items:center; width:48px; height:48px; border-radius:13px; color:var(--green-text); background:var(--wash) }
+.catalog-item .grow { min-width:0 }
+.catalog-item .line, .community-review .h-stack { flex-wrap:wrap }
+.catalog-item .catalog-actions { flex:none }
+.catalog-item small { color:var(--sub) }
+.review-filters { padding-top:14px; justify-content:space-between }
+.review-filters select { width:auto }
+.community-review > p { padding:10px 0; color:var(--sub) }
+.community-review .empty { padding:24px 0 }
+.community-review .h-stack input { flex-basis:240px }
+.community-review .review-columns { min-width:0 }
+.community-review .review-columns > div { min-width:0 }
+.bar .segments button { white-space:nowrap }
+.catalog-item + .catalog-item { border-top:1px solid var(--line) }
+.catalog-item p { margin:6px 0 }
+.catalog-item a { flex:none; text-decoration:none }
+.bar.pack-bar { height:auto; min-height:68px; flex-wrap:wrap; padding-block:10px }
+.pack-bar .segments { max-width:100%; overflow-x:auto }
+@media (max-width: 700px) {
+  .catalog-item { flex-wrap:wrap; gap:10px }
+  .catalog-actions { width:100%; justify-content:flex-end }
+  .catalog-mark, .topbar h1 { display:none }
+  .plugin-catalog, .community-review { flex:none; padding-inline:12px }
+}

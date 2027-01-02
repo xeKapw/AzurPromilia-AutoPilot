@@ -1,0 +1,42 @@
+.sdk-board .patrol-panel { overflow-y:auto }
+.sdk-board .patrol-footer { border-top:1px solid var(--stroke); gap:7px }
+.sdk-board .patrol-footer small { color:var(--sub) }
+.sdk-board .patrol-footer p { margin:4px 0 }
+.sdk-board .sdk-list { flex:1; overflow-y:auto }
+.sdk-board .sdk-confirm { padding:8px 10px; font-size:12px }
+.sdk-chest-pin { display:grid; place-items:center; border-radius:7px 7px 4px 4px; border:1.5px solid #fff;
+  background:linear-gradient(#ffda7c 36%, #f3b347 37%); color:#3b280b; box-shadow:0 1px 4px #14273999;
+  font:700 11px/1 'Segoe UI',sans-serif; font-variant-numeric:tabular-nums }
+.sdk-chest-pin.visited { background:#c4d3da; color:#364752 }
+.sdk-chest-pin.hot { background:#126c56; color:white; outline:3px solid #fff9 }
+.sdk-chest-arrow span { display:block; width:10px; height:10px; border:solid white; border-width:3px 3px 0 0;
+  filter:drop-shadow(0 1px 2px #092946) drop-shadow(0 0 1px #092946) }
+.sdk-board h2 { display:flex; align-items:center; gap:7px }
+.sdk-board .button[aria-pressed=true], .sdk-list button[aria-pressed=true] { background:var(--active); color:var(--ink); border-color:var(--bright) }
+.sdk-board progress { width:100%; accent-color:var(--accent); height:9px }
+.sdk-confirm { padding:14px; background:var(--muted); border-radius:12px; font-size:13px }
+.sdk-list { overflow:auto; min-height:0 }
+.sdk-list button { display:grid; width:100%; grid-template-columns:26px 1fr auto auto; gap:12px; align-items:center; text-align:left; padding:9px 8px; border:1px solid transparent; border-bottom-color:var(--stroke); background:transparent; color:var(--sub); border-radius:7px; font-variant-numeric:tabular-nums }
+.sdk-list button:hover { background:var(--hover) }
+.sdk-list button:disabled { opacity:1 }
+.sdk-list button span:last-child { color:var(--green-text) }
+
+.sdk-choice,.sdk-actions { display:flex; align-items:center; gap:6px }
+.sdk-choice button { flex:1; min-width:0 }
+.sdk-actions { justify-content:space-between }
+.sdk-actions button { background:var(--muted); border:1px solid var(--stroke); border-radius:7px; padding:6px; font-size:12px; color:var(--ink) }
+.sdk-actions button:hover { background:var(--active) }
+.sdk-history { padding:0 14px; overflow-y:auto; flex:1 }
+.sdk-history article { padding:12px 0; border-bottom:1px solid var(--stroke) }
+.sdk-history small { color:var(--sub); overflow-wrap:anywhere }
+.sdk-history article > header { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 8px;
+  margin-bottom:6px; font-size:13px; font-variant-numeric:tabular-nums }
+.sdk-history header span,.sdk-history time { color:var(--sub); font-size:12px }
+.sdk-history header .taken { color:var(--green-text) }
+.sdk-history time { margin-left:auto }
+.sdk-receipt { display:flex; align-items:center; gap:5px; flex-wrap:wrap; margin-top:4px; font-size:12px }
+.sdk-receipt > span,.sdk-receipt > small { background:var(--muted); border-radius:5px; padding:3px 7px;
+  font-size:12px; line-height:18px; overflow-wrap:anywhere; font-variant-numeric:tabular-nums }
+.sdk-receipt .sdk-yuni { background:var(--active); color:var(--ink) }
+.sdk-receipt .sdk-yuni strong { margin-left:2px; font-size:15px; font-weight:750 }
+.sdk-board .sdk-chest-pin.visited.hot { background:#c4d3da; color:#364752 }

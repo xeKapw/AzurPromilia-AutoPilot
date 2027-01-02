@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { ArrowDown, ArrowUp, ArrowUpDown, BookMarked, ChevronRight, ListOrdered, Play, Plus, RotateCcw } from 'lucide-react'
-import { desktop, useSnapshot, useTaskActive } from './bridge'
+import { ArrowDown, ArrowUp, ArrowUpDown, BookMarked, ChevronRight, Eye, ListOrdered, Play, Plus, RotateCcw } from 'lucide-react'
+import { desktop, useActive, useSnapshot, useTaskActive } from './bridge'
 import { Progress, StateTag } from './Jobs'
 import { icons, Settings } from './WorkflowRows'
 import { compile, copy, insert, row, switchWorldMap, utilityKinds, valid, type Row } from './workflowPlan'
@@ -66,6 +66,14 @@ function ToolOrder({ order, close, save }: {
   </div>
 }
 
+function ObserveDuel({ disabled, observe }: { disabled: boolean; observe: () => void }) {
+  const active = useActive()
+  return <button className="link h-stack duel-observe" disabled={!desktop || active || disabled} onClick={observe}
+    title={t('duel.observe.hint')} aria-description={t('duel.observe.hint')}>
+    <Eye size={15} />{t('duel.observe.start')}
+  </button>
+}
+
 function ToolCard({ kind, locked }: { kind: Tool; locked: boolean }) {
   const { go, start, storePlans, workflowLibrary, setPluginFocus } = useWorkspace()
   const { run, busy } = useAction()
@@ -103,7 +111,10 @@ function ToolCard({ kind, locked }: { kind: Tool; locked: boolean }) {
   return <section className={'panel tool-card task-card' + (kind === 'home' ? ' hud-card' : '')} aria-label={name}>
     <header className="h-stack">
       <span className="tool-icon"><Icon size={21} /></span>
-      <div><h2>{name}</h2><p>{t('wf.hint.' + kind)}</p></div>
+      <div><h2>{name}</h2>{kind !== 'duel' && <p>{t('wf.hint.' + kind)}</p>}</div>
+      {kind === 'duel' && <ObserveDuel disabled={locked || busy} observe={() => void run(() => start([
+        { plugin: 'duel', category: 'observe', routeId: '', rounds: 1, resume: false, quantity: 1 },
+      ]))} />}
     </header>
     <fieldset className="plugin-options" disabled={locked || busy} aria-label={name}>
       <Settings r={draft} patch={patch} compact startOne={item => startOne(item, 'immediate')} />
@@ -124,7 +135,7 @@ function ToolCard({ kind, locked }: { kind: Tool; locked: boolean }) {
 
 function ToolProgress() {
   const data = useSnapshot()
-  if (!data || !(data.workflow ? data.workflow.plan.startsWith('tools.') : data.plugin === 'rewards')) return null
+  if (!data || !(data.workflow ? data.workflow.plan.startsWith('tools.') : data.plugin === 'rewards' || data.readOnly)) return null
   return <div className="panel tool-progress">
     <StateTag snapshot={data} />
     <Progress data={data} />

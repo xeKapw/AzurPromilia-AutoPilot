@@ -38,6 +38,8 @@ public sealed partial class TimedFlight : IRouteTravel
     public bool HasLayers => _planner.Layers != null;
 
     private readonly bool _knownDeparture;
+    private WorldPoint? _localDeparture;
+    internal bool PreferLocalDeparture { get; init; }
     internal Func<int, WorldPoint, bool>? ReadyForAlignment { get; init; }
 
     public TimedFlight(GameSession game, AtlasInfo atlas, Route route) : this(game, atlas, route, null) { }
@@ -72,6 +74,36 @@ public sealed partial class TimedFlight : IRouteTravel
     void IRouteTravel.Target(int index, WorldPoint? lastMeasured, bool continuous, bool lastPoint) =>
         Target(index, lastMeasured, continuous, lastPoint);
 
+    // A caller that has already stopped and refined XY can execute the last
+    // absolute height hold in place, without steering back to the authored XY.
+    public void TargetFinalHeight(WorldPoint measured, double? pauseZ = null)
+    {
+        var point = _route.Points[^1];
+        if (point is not { Travel: Travel.Air, Kind: WaypointKind.Stop, HoldTarget.Z: not null } ||
+            _vertical.Pending) throw new DataError("route.verticalTarget");
+        if (pauseZ is double level)
+        {
+            // An intermediate hold is downward only. Keep the authored endpoint
+            // intact so the next fresh fix can resume the remaining displacement.
+            if (EstimatedZ is not double current || !(level > point.HoldTarget.Z && level < current))
+                throw new DataError("route.verticalTarget");
+            point = point with { HoldTarget = point.HoldTarget with { Z = level },
+                AltitudeSeconds = FlightSpeed.ReferenceSeconds(level - current) };
+        }
+        Target(_route.Points.Length - 1, measured, true, true, point with { X = measured.X, Y = measured.Y });
+        _arrived = true;
+    }
+
+    public bool InterruptFinalHeight(long at)
+    {
+        if (!_lastPoint || !_localStop || _return?.Point != null || _return?.Pin != null ||
+            !_arrived && !_finishAfterVertical) return false;
+        _vertical.StopPulse(at);
+        _vertical.Clear();
+        _arrived = _finishAfterVertical = false;
+        return true;
+    }
+
     void IRouteTravel.Resume(long releasedAt, WorldPoint? checkpoint, bool targetSet)
     {
         if (targetSet && _game.Settings.RejoinFlight && _return != null &&
@@ -88,6 +120,7 @@ public sealed partial class TimedFlight : IRouteTravel
         // Only a cold checkpoint has no executed actions to replay. A skipped point adds no lift.
         if (_target == null && index > 0)
             _height.Restore(_height.Origin, Altitude.Planned(0, _route, index, false));
+        _return?.NewLeg();
         _index = index;
         _localStop = localStop != null;
         var point = localStop ?? _route.Points[index];
@@ -112,10 +145,15 @@ public sealed partial class TimedFlight : IRouteTravel
         _lastInteract = _noPromptAt = 0;
         _atDestination = false;
         _wasControlling = carry;
+        // The previous fix only seeds the minimap search. Require fresh stable
+        // frames before launch, with the usual map fallback on loss of position.
+        _localDeparture = PreferLocalDeparture && index == 0 && !continuous &&
+            point is { Kind: WaypointKind.Takeoff, Teleport: null } ? lastMeasured : null;
         if (!continuous || point.Teleport != null)
         {
             _game.Scanner?.Reset();
-            _position.Reset(point.Teleport, lastMeasured, point, requireTeleport: _knownDeparture && point.Teleport.HasValue);
+            if (_localDeparture is { } near) _position.ReacquireNear(near);
+            else _position.Reset(point.Teleport, lastMeasured, point, requireTeleport: _knownDeparture && point.Teleport.HasValue);
         }
         if (point.Teleport is { } a) _used.Add(a);
         _continuity = _game.Discontinuity;
@@ -128,6 +166,7 @@ public sealed partial class TimedFlight : IRouteTravel
         _game.Scanner?.Reset();
         _movement.Reset();
         if (_return?.Point is { } point) _position.ReacquireNear(point);
+        else if (_localDeparture is { } near) _position.ReacquireNear(near);
         else _position.Reset(_wasControlling ? null : _target?.Teleport, departure: _target);
         _reviewing = false;
         _launch.Reobserve();
@@ -147,6 +186,7 @@ public sealed partial class TimedFlight : IRouteTravel
             waitingPin: _return?.Pin?.WaitingForHud(run.NowMs) == true,
             lookForInteraction: _atDestination && target.Kind == WaypointKind.Interact)
             .ConfigureAwait(false);
+        _return?.ObserveLift(frame, scene, _vertical.PulseAt, run);
         long observed = run.NowMs;
         if (_game.Discontinuity != _continuity)
         {
@@ -183,7 +223,7 @@ public sealed partial class TimedFlight : IRouteTravel
         if (_return?.Pin is { } pin)
         {
             var reading = await _return.ReadAltitude(frame, scene, run, token).ConfigureAwait(false);
-            if (pin.Deferred) _initialTried = false;
+            if (pin.Deferred && !VerifyDepartureHeight) _initialTried = false;
             return reading;
         }
 
@@ -275,6 +315,8 @@ public sealed partial class TimedFlight : IRouteTravel
             }
         }
         if (_vertical.Settling(run.NowMs)) return Arrival.Approaching;
+        if (!_vertical.Pending && !_rotation.Settling(run.NowMs) &&
+            _return?.VerifyLift(here, scene, EstimatedZ, run) == true) return Arrival.Approaching;
         if (_finishAfterVertical) return Arrival.Confirmed;
         if (_arrived) return FinishFlight(target, run);
 
@@ -325,7 +367,8 @@ public sealed partial class TimedFlight : IRouteTravel
         }
         _movement.FlightZ = !_vertical.Pending && _movement.LastClimb == null ? EstimatedZ : null;
         _movement.AllowClimb = _movement.FlightZ.HasValue && _game.Settings.CalibrateFlight &&
-            _game.Pin != null && !_return!.Retained && !scene.InCombat;
+            _game.Pin != null && _return is { Retained: false } && _game.Foreground &&
+            _game.Locator != null && !scene.InCombat;
         bool through = _canContinue && !movingHold;
         // A plugin may take over precise XY alignment after the ordinary brake and rest checks.
         // Only this measurement can qualify. Keep the planned point, steering and lift unchanged.

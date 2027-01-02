@@ -649,7 +649,14 @@ public sealed partial class CloudDevice : IGameDevice
         var press = await PressAsync("mouse:" + button, isKey: false, button: button, key: default, x: x, y: y,
             untilEpochMs: EpochMs(Now + MaxHoldMs / 1000.0), generation).ConfigureAwait(false);
         if (press is null) return PressFailed(generation);
-        return await PulseAsync(press, hold, generation).ConfigureAwait(false);
+        var result = await PulseAsync(press, hold, generation).ConfigureAwait(false);
+        if (move && action.MoveAfterClick is { } point && result == CloudDelivery.Delivered && Current(generation))
+        {
+            await Task.Delay(InputAction.AfterClickDelayMs, _life.Token).ConfigureAwait(false);
+            if (Current(generation))
+                await MoveAsync(Clamp(point.X, GameWidth), Clamp(point.Y, GameHeight), null, generation).ConfigureAwait(false);
+        }
+        return result;
     }
 
     private async Task<CloudDelivery> MouseDragAsync(InputAction action, long generation)
@@ -668,17 +675,20 @@ public sealed partial class CloudDevice : IGameDevice
         try
         {
             int ms = Duration(action, 280, MaxHoldMs);
+            var holds = action.DragHolds(MaxHoldMs - ms);
             int steps = Math.Max(1, (int)Math.Ceiling(ms / 1000.0 * 45));
             var watch = Stopwatch.StartNew();
             for (int i = 1; i <= steps; i++)
             {
                 double t = i / (double)steps;
                 int x = x0 + (int)Math.Round((x1 - x0) * t), y = y0 + (int)Math.Round((y1 - y0) * t);
-                int wait = (int)(ms * t - watch.ElapsedMilliseconds);
-                if (wait > 0) await Task.Delay(wait).ConfigureAwait(false);
+                int wait = (int)(holds.Start + ms * t - watch.ElapsedMilliseconds);
+                if (wait > 0) await Task.Delay(wait, _life.Token).ConfigureAwait(false);
                 delivery = await MoveAsync(x, y, press, generation).ConfigureAwait(false);
                 if (delivery != CloudDelivery.Delivered) break;
             }
+            if (holds.End > 0 && delivery == CloudDelivery.Delivered && Current(generation))
+                await Task.Delay(holds.End, _life.Token).ConfigureAwait(false);
         }
         finally { released = await ReleaseAsync(press, closing: false).ConfigureAwait(false); }
         if (!released) return CloudDelivery.Ambiguous;

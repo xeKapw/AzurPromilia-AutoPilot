@@ -1,13 +1,27 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { desktop, request } from './bridge'
+import { desktop, request, useActive } from './bridge'
 import { Dialog, report } from './ui'
 import { mapName, message, t } from './text'
 import type { Route } from './model'
 import { useWorkspace } from './workspace'
 import Workshop from './Workshop'
+import Community from './Community'
+import './plugins.css'
 
 export default function ResourceHub({ installed }: { installed: boolean }) {
-  const { home, shareId, setShareId, refreshRoutes } = useWorkspace()
+  const { home, shareId, setShareId, refreshRoutes, start, starting, disabledPlugins,
+    japanese, savingSettings, resources, catalogRequest, setCatalogRequest } = useWorkspace()
+  const locked = useActive() || starting || savingSettings || resources.installing
+  const [ready, setReady] = useState(false)
+  const [plugins, showPlugins] = useState(false)
+  const [focus, focusVersion] = useState<string>()
+  const [packs, showPacks] = useState(false)
+  useEffect(() => {
+    if (!ready || installed || catalogRequest === undefined) return
+    focusVersion(catalogRequest)
+    setCatalogRequest(undefined)
+    showPlugins(true)
+  }, [ready, installed, catalogRequest, setCatalogRequest])
   const slot = useRef<HTMLDivElement>(null)
   const [mode, setMode] = useState<'choose' | 'import' | ''>('')
   const [routes, setRoutes] = useState<Route[]>([])
@@ -15,7 +29,6 @@ export default function ResourceHub({ installed }: { installed: boolean }) {
   const [busy, setBusy] = useState(false)
   const [error, fail] = useState('')
   const [retry, reload] = useState(0)
-  const [ready, setReady] = useState(false)
   const local = home?.routes.filter(r => r.source === 'local') ?? []
   const share = useRef(shareId)
   const modal = useRef(false)
@@ -36,6 +49,9 @@ export default function ResourceHub({ installed }: { installed: boolean }) {
           if (!active) return
           return request('hubView', { action: 'send', message: { type: 'publish', routes: [route] } })
         }).catch(e => { if (active) report(e) })
+      } else if (!modal.current && value?.type === 'plugins') {
+        focusVersion(value.focus)
+        showPlugins(true)
       } else if (!modal.current && value?.type === 'choose') {
         select([])
         setMode('choose')
@@ -56,7 +72,7 @@ export default function ResourceHub({ installed }: { installed: boolean }) {
   }, [retry, setShareId])
 
   useLayoutEffect(() => {
-    modal.current = !!mode
+    modal.current = !!mode || plugins
     if (!desktop) return
     const element = slot.current!
     const panel = element.closest('main')!
@@ -69,12 +85,12 @@ export default function ResourceHub({ installed }: { installed: boolean }) {
       // Round margins inward in device pixels. Never rescale them by the last reported viewport.
       const inset = (css: number) => Math.ceil(css * devicePixelRatio)
       const { palette, theme } = document.documentElement.dataset
-      const hidden = installed || !rect.width || !rect.height || mode || error || document.querySelector('.shade, :popover-open')
+      const hidden = plugins || installed || !rect.width || !rect.height || mode || error || document.querySelector('.shade, :popover-open')
       void request('hubView', hidden ? { action: 'hide' } :
         { action: 'show', leftPx: inset(rect.left), topPx: inset(rect.top),
           rightPx: inset(root.right - rect.right), bottomPx: inset(root.bottom - rect.bottom),
           radiusPx: inset(radius),
-          theme: { type: 'theme', palette, theme } })
+          theme: { type: 'theme', palette, theme, pluginCatalog: true, pluginPicker: true } })
         .catch(() => { if (active) fail(t('hub.unavailable')) })
     }
     const sizes = new ResizeObserver(position)
@@ -95,7 +111,7 @@ export default function ResourceHub({ installed }: { installed: boolean }) {
       observer.disconnect()
       dialogs.disconnect()
     }
-  }, [installed, mode, error, retry])
+  }, [installed, plugins, mode, error, retry])
 
   useEffect(() => {
     if (!desktop || ready || error) return
@@ -127,8 +143,20 @@ export default function ResourceHub({ installed }: { installed: boolean }) {
 
   const choosing = mode === 'choose'
   return <>
-    {installed && <Workshop />}
-    <section style={{ height: '100%', display: installed ? 'none' : 'flex', background: 'color-mix(in srgb, var(--base) 58%, var(--panel))' }}>
+    {installed && <div className="installed-library">
+      <div className="segments">
+        <button aria-pressed={!packs} onClick={() => showPacks(false)}>{t('community.title')}</button>
+        <button aria-pressed={packs} onClick={() => showPacks(true)}>{t('hub.pluginResources')}</button>
+      </div>
+      {packs ? <Workshop /> : <div className="page page-scroll plugins">
+        <Community key={String(japanese)} locked={locked} start={start} disabled={disabledPlugins}/>
+      </div>}
+    </div>}
+    {!installed && plugins && <div className="page page-scroll plugins">
+      <button className="button" onClick={() => { focusVersion(undefined); showPlugins(false) }}>{t('community.back')}</button>
+      <Community key={String(japanese)} locked={locked} start={start} disabled={disabledPlugins} workshop focus={focus}/>
+    </div>}
+    <section style={{ height: '100%', display: installed || plugins ? 'none' : 'flex', background: 'color-mix(in srgb, var(--base) 58%, var(--panel))' }}>
       <div ref={slot} style={{ flex:1, minHeight:0, display:'grid', placeItems:'center' }}>
         {!desktop ? <a href="https://ap.88480721.xyz/next/" target="_blank" rel="noreferrer">{t('hub.open')}</a>
           : error ? <div>{error} <button className="button" onClick={() => { fail(''); setReady(false); reload(n=>n+1) }}>{t('common.retry')}</button></div>

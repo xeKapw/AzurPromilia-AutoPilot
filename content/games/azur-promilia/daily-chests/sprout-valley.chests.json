@@ -5,7 +5,7 @@
   "planner_defaults": {
     "viewpoint_lead_meters": 7.5,
     "viewpoint_waypoint_radius_meters": 2.0,
-    "default_viewpoint_altitude_above_chest_meters": 1.6,
+    "default_viewpoint_altitude_above_chest_meters": 1.4,
     "safe_obstacle_clearance_meters": 3.0,
     "takeoff_initial_lift_meters": 8.0,
     "horizontal_cruise_meters_per_second": 12.5,
@@ -175,7 +175,7 @@
         -2237.1,
         -462.0
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "SegmentEndTeleport",
       "preferred_teleport": "tp-boss-02"
     },
@@ -185,7 +185,7 @@
         -1221.8,
         2320.1
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     },
     {
@@ -194,7 +194,7 @@
         -514.3,
         -1763.7
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     },
     {
@@ -203,7 +203,7 @@
         -1168.1,
         -1917.0
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     },
     {
@@ -212,7 +212,7 @@
         -78.2,
         -2344.6
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6
+      "viewpoint_altitude_above_chest_meters": 1.4
     },
     {
       "chest_id": "chest-100-100801",
@@ -239,7 +239,7 @@
         -265.5,
         -1035.5
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "force_approach": false,
       "exit_policy": "SegmentEndTeleport",
       "before_transit_map_xy": [
@@ -258,7 +258,7 @@
         894.9,
         -1065.4
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "force_approach": false,
       "exit_policy": "SegmentEndTeleport",
       "preferred_teleport": "tp-02",
@@ -294,7 +294,7 @@
         441.3,
         -1510.9
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "SegmentEndTeleport",
       "is_review_flagged": false,
       "review_reason": "manual_f11_seg05_04_open_sky_clear_viewpoint"
@@ -305,7 +305,7 @@
         1474.1,
         -1399.3
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff",
       "is_review_flagged": false,
       "review_reason": "manual_f11_seg08_watchtower_clear_viewpoint"
@@ -350,7 +350,7 @@
         -2921.7,
         304.7
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff",
       "avoid_teleports": [
         "tp-03"
@@ -364,7 +364,7 @@
         -1462.5,
         -177.4
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff",
       "after_chest_id": "chest-100-100906",
       "before_transit_map_xy": [[-1636.0, 49.7], [-1609.0, -176.2]],
@@ -377,7 +377,7 @@
         -1673.8,
         31.4
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff",
       "before_transit_map_xy": [
         [
@@ -407,7 +407,7 @@
         -1229.8,
         203.3
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "transit_lift_meters": 1.1,
       "force_approach": false,
       "exit_policy": "SegmentEndTeleport",
@@ -435,7 +435,7 @@
         2142.5,
         390.6
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff",
       "preferred_teleport": "tp-boss-04",
       "is_review_flagged": false,
@@ -480,7 +480,7 @@
         1270.9,
         -63.2
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "force_approach": false,
       "exit_policy": "InPlaceTakeoff",
       "under_canopy": false,
@@ -505,7 +505,7 @@
     {
       "chest_id": "chest-100-101010",
       "viewpoint_override_map_xy": [1187.8, 553.1],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff",
       "is_review_flagged": false,
       "review_reason": "manual_f9_route3_chest2_tent_front_viewpoint"
@@ -527,7 +527,7 @@
         1632.4,
         1540.6
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     }
   ],

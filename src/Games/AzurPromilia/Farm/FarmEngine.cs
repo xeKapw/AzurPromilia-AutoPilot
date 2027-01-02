@@ -124,7 +124,8 @@ public sealed partial class FarmEngine : IDisposable
         // before it, learn into the same one, and the next launch starts from it.
         _calibration = game.Calibration;
         _route = route;
-        _outputPlan = BattlePlan.ShinyOutput(route);
+        _normalOutput = BattlePlan.ShinyOutput(route);
+        _bossOutput = route.BossAxis == null ? _normalOutput : BattlePlan.ShinyOutput(route, true);
         if (shared != null)
         {
             _position = shared;
@@ -171,6 +172,8 @@ public sealed partial class FarmEngine : IDisposable
     {
         _lastStepAt = run.NowMs;
         token.ThrowIfCancellationRequested();
+        if (_mode == Mode.Fight && _challenges is { Reviewing: true } check)
+            return await CheckChallenges(check, frame, run, token).ConfigureAwait(false);
         if (_team.Pending) return AwaitTeam(frame, run, _lastStepAt);
         // The teleport panel of the line's start is expected here: without accepting it the session would close it.
         int revivals = _game.Revivals;
@@ -397,6 +400,9 @@ public sealed partial class FarmEngine : IDisposable
 
     public void Interrupt(long releasedAt)
     {
+        _challenges = null;
+        _bossContact = null;
+        if (_mode == Mode.Fight) BossFinish = null;
         _team.Reset();
         _aimStartedAt = _aimSettleUntil = 0;
         _aimTurns = 0;

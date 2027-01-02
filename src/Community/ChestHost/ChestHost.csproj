@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Apap.Community.ChestHost</RootNamespace>
+    <AssemblyName>Apap.Community.ChestHost</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../Core/Core.csproj" />
+    <ProjectReference Include="../../Games/AzurPromilia/AzurPromilia.csproj" />
+    <ProjectReference Include="../../Plugins/DailyChests/DailyChests.csproj" />
+  </ItemGroup>
+</Project>

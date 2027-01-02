@@ -1,4 +1,5 @@
 import { HomeSettings } from './HomeSettings'
+import { DuelSettings, duelSummary } from './DuelSettings'
 import { FarmOptions } from './FarmOptions'
 import { useEffect, useState } from 'react'
 import { request } from './bridge'
@@ -13,7 +14,7 @@ import { Dialog } from './ui'
 import { farmLoopSummary, WorkflowLoop, WorkflowRoutes } from './WorkflowRoutes'
 import { copy, defaultKiboWhitelist, flatten, fixedRoutes, insert, levelNames, packLabel, revisitModules, routeIssue, utilityKinds, workflowSelection, worldLevels, worldMaps, type Row } from './workflowPlan'
 
-export const icons = { condition: GitBranch, farm: Swords, farm_shiny: Sparkles, patrol: Compass, loop: Repeat2, wait: Hourglass, daily: Gift, mail: Mail, home: Factory, harvest: Sprout, smelt: Factory, mill: Factory, hatch: Egg, egg: Egg, dailyChests: Package, worldLevel: MapPinned, kiboRelease: Sparkles, shutdown: Power }
+export const icons = { condition: GitBranch, farm: Swords, farm_shiny: Sparkles, patrol: Compass, loop: Repeat2, wait: Hourglass, daily: Gift, mail: Mail, home: Factory, harvest: Sprout, smelt: Factory, mill: Factory, hatch: Egg, egg: Egg, dailyChests: Package, worldLevel: MapPinned, duel: Swords, kiboRelease: Sparkles, shutdown: Power }
 type Props = {
   list: Row[]; set: (list: Row[]) => void; open: string[]; toggle: (id: string) => void
   editTask: (item: Row) => void
@@ -111,6 +112,7 @@ export function Settings({ r, patch, direct, compact, startOne, configuring, edi
     {number('repeats', 1, loop ? 999 : 99, loop ? 'wf.loopRounds' : 'wf.repeats')}
     {number('gap', 0, 3600, loop ? 'wf.loopGap' : 'wf.gap')}
     {!loop && check('skip', 'wf.skip')}
+    {r.kind === 'duel' && <small className="duel-schedule">{t('duel.schedule')}{t(r.skip ? 'duel.schedule.skip' : 'duel.schedule.stop')}</small>}
   </>
   return <>
     {routeTask && !r.sourcePack && <><WorkflowRoutes r={r} patch={patch} /><WorkflowLoop r={r} patch={patch} number={number} /></>}
@@ -170,7 +172,8 @@ export function Settings({ r, patch, direct, compact, startOne, configuring, edi
         {worldLevels(r.map).map(n => <option key={n} value={n}>{levelNames[n - 1]}</option>)}
       </select></label>
     </>}
-    {r.kind !== 'egg' && r.kind !== 'worldLevel' && !r.millUntilEmpty && utilityKinds.some(kind => kind === r.kind) && number('rounds', 1, 999, 'task.rounds')}
+    {r.kind === 'duel' && <DuelSettings r={r} patch={patch} number={number} compact={compact} />}
+    {r.kind !== 'egg' && r.kind !== 'worldLevel' && r.kind !== 'duel' && !r.millUntilEmpty && utilityKinds.some(kind => kind === r.kind) && number('rounds', 1, 999, 'task.rounds')}
     {r.kind === 'kiboRelease' && (
       <div className="field-wide" style={{ display: 'flex', flexDirection: 'column', gap: 6, width: '100%' }}>
         <label style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -270,6 +273,7 @@ export function WorkflowRows(props: Props) {
       : r.kind === 'egg' ? mapName(r.map || 'sprout-valley') + ' · ' + (r.targets ? t('egg.fixed', { n: r.targets.length }) : t('egg.auto'))
       : r.kind === 'worldLevel' ? mapName(r.map) + ' · ' + levelNames[r.quantity - 1]
       : r.kind === 'kiboRelease' ? (r.targets?.length ? t('kiboRelease.whitelistSummary', { n: r.targets.length }) : '')
+      : r.kind === 'duel' ? duelSummary(r)
       : r.kind === 'dailyChests' ? [r.map ? mapName(chestMap) : t('wf.activeMap'),
         chests[chestMap ?? '']?.segments.find(s => s.id === r.route)?.title || r.route || t('dailyChests.all')].join(' · ')
       : r.kind === 'home' ? [r.rescan && t('hub.scan'), r.home?.harvest && t('hub.harvest'),
@@ -292,7 +296,7 @@ export function WorkflowRows(props: Props) {
             onNest={loop || out ? undefined : target => set(insert(list.filter(s => s !== r), r, list[target].id))} />}
         <input type="checkbox" checked={r.enabled} disabled={locked} aria-label={t('wf.enable', { n: i + 1 })} onChange={() => patch({ enabled: !r.enabled })} />
         <button className="wf-summary" aria-expanded={shown} style={{ opacity: r.enabled ? 1 : .5 }} onClick={() => toggle(r.id)}>
-          <Glyph /><b>{title}</b><small title={text}>{text}</small><ChevronDown />
+          <Glyph /><b>{title}</b><small className={r.kind === 'duel' ? 'duel-summary' : undefined} title={text}>{text}</small><ChevronDown />
         </button>
       </div>
       {shown && <fieldset disabled={locked}>

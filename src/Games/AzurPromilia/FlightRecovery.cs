@@ -63,7 +63,8 @@ public sealed partial class GroundTravel
             !_vertical.Pending && _movement.LastClimb == null
             ? ReferenceZ(run.NowMs) : null;
         _movement.AllowClimb = _movement.FlightZ.HasValue && _return is { Retained: false } &&
-            _game.Pin != null && _game.Settings.CalibrateFlight && !scene.InCombat;
+            _game.Pin != null && _game.Settings.CalibrateFlight && _game.Foreground &&
+            _game.Locator != null && !scene.InCombat;
     }
 
     private Arrival? RecoverEscape(WorldPoint here, Waypoint target, Scene scene, RunContext run, bool force = false)

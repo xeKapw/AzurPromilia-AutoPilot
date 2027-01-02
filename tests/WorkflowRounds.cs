@@ -93,5 +93,23 @@ internal static partial class Program
         Reject(tail with { Groups = [lines, new(1, 0, [new("wait", 0, 1, 0, false, 10, false)])] }, first, second);
         Reject(tail, first, second with { Rounds = 1 });
         Reject(tail, first, second with { IntervalSec = 60 });
+
+        var scout = new Job("patrol");
+        var duel = new Job("duel", Category: "matches", Quantity: 3);
+        PluginSpec[] specs = [new("patrol", "task.patrol", "1.0.0", ["rounds"]),
+            new("duel", "task.duel", "1.0.0", ["category", "quantity", "duel"]) { AllowsBindings = false }];
+        var source = new FlowStep("scout", 1, 1, 0, false, 0, false);
+        var binding = new FlowRule(source.Id, "count", "bind", "");
+        var bound = new FlowStep("bound", 1, 1, 0, false, 0, false, Binding: binding, Target: "rounds");
+        Workflow Bind(FlowStep target) => new("plan", "test", "", [new(1, 0, [source, target])], 0);
+        Bind(bound).ValidateRules([scout, scout], specs);
+        Bind(bound with { Binding = null }).ValidateRules([scout, duel], specs);
+        foreach (var (target, jobs) in new (FlowStep, Job[])[] {
+            (bound, [scout, duel]),
+            (bound with { Count = 2, Binding = null, Bindings = new() { ["rounds"] = binding } }, [scout, scout, duel]) })
+        {
+            try { Bind(target).ValidateRules(jobs, specs); Check(false, "reject bindings to fixed inputs"); }
+            catch (DataError error) { Check(error.Key == "wf.invalidVariable", "fixed inputs reject workflow bindings"); }
+        }
     }
 }

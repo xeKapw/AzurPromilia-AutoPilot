@@ -86,6 +86,7 @@ export type PartySlots = { pull?: number; entry?: number; main?: number }
 export type Summary = Pick<Route, 'id' | 'name' | 'mapId' | 'mapVersion' | 'revision' | 'spatialVersion'> & {
   bossStart?: Waypoint
   farmStations?: boolean
+  hasRouteAxis?: boolean
   lineParty?: PartySlots
   source: 'local' | 'builtin' | 'workshop'
   pointCount: number
@@ -172,7 +173,9 @@ export type Settings = {
   partyKeys: string
   cloud?: CloudSettings | null
 }
+export type FarmAxis = Pick<NonNullable<Route['farmOptions']>, 'smart' | 'delay' | 'axis' | 'rotation'>
 export type FarmOverrides = Partial<Omit<NonNullable<Route['farmOptions']>, 'rounds'>> & {
+  bossAxis?: FarmAxis; preferRouteAxis?: boolean
   findAction?: 'off' | 'skip' | 'pause'
   fullSearch?: boolean; verifyTeam?: boolean; ignoreErrors?: boolean
   scan?: boolean; refreshSeconds?: number; bossVisit?: string; stationSeconds?: number
@@ -184,7 +187,13 @@ export type HomeOptions = {
   modules: HomeModule[]; harvest: boolean; repeat: boolean; repeatModules?: HomeModule[]
   craft: ProductionOrder[]; cook: ProductionOrder[]; smelt: ProductionOrder[]; textile: ProductionOrder[]
 }
+export type DuelOptions = { fill: boolean; replace: boolean; claim: boolean; lossLimit: number }
+export type DuelObservation = {
+  active: number; energy: number; hand: number; bars: number; reserve: number; rings: number
+  hp: number; lead: number; weak: number; card?: string | null; reason: string
+}
 export type Job = {
+  duel?: DuelOptions
   community?: { source: 'local' | 'hub'; id: string; version: string; digest: string; plan: string; grant: string }
   home?: HomeOptions
   sourcePack?: Version
@@ -192,7 +201,7 @@ export type Job = {
   smart?: boolean; soft?: number; collect?: boolean; fightSeconds?: number; axis?: string[]; delay?: number; cooldown?: number; dwell?: number
   deathRetryCount?: number
   targets?: string[]
-  plugin: 'egg' | 'farm_shiny' | 'farm' | 'patrol' | 'rewards' | 'home' | 'mill' | 'hatch' | 'harvest' | 'smelt' | 'daily-chests' | 'worldLevel' | 'kiboRelease'
+  plugin: 'egg' | 'farm_shiny' | 'farm' | 'patrol' | 'rewards' | 'home' | 'mill' | 'hatch' | 'harvest' | 'smelt' | 'daily-chests' | 'worldLevel' | 'kiboRelease' | 'duel'
   orders?: { recipe: number; quantity: number }[]
   recipe?: number
   recipes?: number[]
@@ -265,6 +274,7 @@ export type OverlayOptions = {
 export type LogLine = { time: string; key: string; detail: string; level?: 'error' | 'warning'; hint?: string }
 export type Snapshot = {
   snapshotSequence?: number
+  communityRun?: { runId?: string; digest: string; entry: string; ids: string[]; history?: import('./communityModel').ChestVisit[]; lines?: import('./communityModel').RoutePoint[] } | null
   farmRecording?: { samples: number; stations: number; flights: number; confirmed: number; relocks: number; missed: number } | null
   cloudDelay?: { networkMs?: number | null; feedbackMs?: number | null; tracking: boolean; active: boolean; confidence?: number; eligible?: number; participated?: number; checks?: number; adjustments?: number; motionPercent?: number } | null
   displaySize?: import('./gameDisplay').GameDisplaySize | null
@@ -307,6 +317,8 @@ export type Snapshot = {
   goalCount: number
   completedActions?: number
   millProgress?: { recipe?: number | null; completed: number; total: number; occupied: number }
+  readOnly?: boolean
+  duelObservation?: DuelObservation | null
   remainingSeconds?: number
   round: number
   rounds: number
@@ -740,7 +752,7 @@ export interface Commands {
   deleteMark: [{ id: number }, boolean]
   community: [CommunityRequest, CommunityList | CommunityPanel | Job]
   importCommunity: [void, CommunityList | null]
-  communityRun: [CommunityKey & { entry: string; args: Args }, Outcome]
+  communityRun: [CommunityKey & { entry: string; args: Args; targets?: string[] }, Outcome]
   communityCancel: [void, boolean]
   workshop: [{ refresh: boolean }, Work[]]
   playlist: [ById, Job[]]

@@ -1,0 +1,22 @@
+.duel-description { display: grid; gap: 6px; }
+.duel-settings { width: 100%; min-width: 0; display: grid; gap: 14px; }
+.duel-target { display: flex; flex-wrap: wrap; gap: 10px 20px; }
+.duel-guide { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 14px;
+  background: var(--tint); padding: 12px 14px; border-radius: 10px; line-height: 1.65; }
+.duel-guide dt { font-weight: 600; }
+.wf .duel-guide dt { color: var(--green-text); }
+.duel-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 195px), 1fr)); gap: 12px 20px; }
+.duel-settings .duel-options label { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start;
+  gap: 8px; line-height: 1.5; cursor: pointer; }
+.duel-options input[type=checkbox] { margin-top: 2px; }
+.duel-options small { display: block; margin-top: 3px; color: var(--sub); }
+.duel-schedule { display: block; width: 100%; line-height: 1.55; }
+.wf .duel-settings { padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+.wf-summary .duel-summary { white-space: normal; overflow-wrap: anywhere; }
+.tool-card .duel-settings, .tool-card .duel-target { display: grid; gap: 8px; }
+.tool-card .duel-options { gap: 0; }
+.tool-card .duel-options small { font-size: 12px; }
+.tool-card .duel-target select { width: auto; margin-left: auto; max-width: 65%; }
+.tool-card .duel-guide { grid-template-columns: 1fr; margin-top: 10px; padding: 0; background: transparent; font-size: 12px; }
+.tool-card .duel-guide dd { color: var(--sub); }
+.tool-card .duel-guide dt:not(:first-child) { margin-top: 4px; }

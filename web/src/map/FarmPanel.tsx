@@ -13,6 +13,7 @@ import { useRoutePanel } from './useRoutePanel'
 import { FarmDetails, FarmStations } from './FarmShinyPanel'
 import { FarmRecordPanel } from './FarmRecordPanel'
 import { FarmSettings, groundKey, readGround } from './FarmSettings'
+import { AxisSelector, FarmAxisSettings } from './FarmAxisSettings'
 import './patrol.css'
 import './farmPanel.css'
 
@@ -111,6 +112,7 @@ export function FarmPanel({ atlas, route: loaded, records, locate, hover }: { ho
           <div className="route-title">
             <button className="line fill" title={line.name} disabled={locked} aria-current={line === summary || undefined}
               onClick={() => { focus(); requestRouteFocus({ id: line.id }) }}>{line.name}</button>
+            {line.hasRouteAxis && <span className="farm-axis-tag" title={t('farm.routeAxisTagHint')}>{t('farm.routeAxisTag')}</span>}
             {line.previewOnly && <small className="warn-ink" title={t(line.previewReason ?? 'route.previewOnly')}>{t('patrol.preview')}</small>}
             {batch && held.has(line.id) && <button className="link farm-held" onClick={() => showDiscoveries(line.mapId)}>{t(protect ? 'farmShiny.held' : 'farmShiny.unprotected')}</button>}
             {actions}
@@ -147,9 +149,9 @@ export function FarmPanel({ atlas, route: loaded, records, locate, hover }: { ho
           <FolderInput size={14}/>{t('farm.queue')}</button>
       </div>
       <div className="farm-summary">
-        {t('farm.axisStatus', { mode: t(loop.settings?.smart !== false ? 'farm.smart' : 'farm.manual') })}
-        {' · '}{batch && !loop.rounds ? t('farm.infinite') : t('task.roundCount', { n: batch ? loop.rounds : draft.rounds })}
-        {batch && loop.multi && ' · ' + t('farm.cooling', { n: loop.cooldownMin })}
+        <AxisSelector axes={farmShiny.axes} change={farmShiny.setAxes} locked={locked}/>
+        <span>{batch && !loop.rounds ? t('farm.infinite') : t('task.roundCount', { n: batch ? loop.rounds : draft.rounds })}
+          {batch && loop.multi && ' · ' + t('farm.cooling', { n: loop.cooldownMin })}</span>
       </div>
       <div className="job-buttons h-stack">
         {running ? <button className="button stop fill" onClick={emergencyStop}><Square size={13} fill="currentColor"/>{t('task.stop')}</button>
@@ -159,7 +161,8 @@ export function FarmPanel({ atlas, route: loaded, records, locate, hover }: { ho
         <button className="button" disabled={locked} onClick={() => open('general')}><Settings2 size={14}/>{t('farm.general')}</button>
       </div>
     </div>
-    {(popup === 'axis' || popup === 'general') && <FarmSettings axis={popup === 'axis'} close={close} locked={locked}
+    {popup === 'axis' && <FarmAxisSettings close={close} locked={locked}/>}
+    {popup === 'general' && <FarmSettings close={close} locked={locked}
       ground={ground} saveGround={value => {
         save(value)
         try { localStorage.setItem(groundKey, JSON.stringify(value)) } catch { notify(t('farm.saveFailed')) }

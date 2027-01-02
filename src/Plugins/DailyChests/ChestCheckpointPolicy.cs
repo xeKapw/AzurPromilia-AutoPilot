@@ -34,11 +34,11 @@ public sealed record ChestCheckpointPolicyConfig(
     string[]? CancelReceiptKeywords = null,
     double CombatTargetLostTimeoutSeconds = 8.0,
     double AwaitRewardScanDelaySeconds = 3.0,
-    double CombatRealignIntervalSeconds = 4.0,
+    double CombatRealignIntervalSeconds = 8.0,
     double CombatMimicMinConfidence = 0.50,
     double CombatRealignXMin = 0.25,
     double CombatRealignXMax = 0.75,
-    double CombatLostBlindAttackSeconds = 3.5)
+    double CombatLostBlindAttackSeconds = 5.0)
 {
     private static readonly string[] DefaultNudgeSequence = ["W", "D", "S", "A"];
     private static readonly string[] DefaultCancelKeywords = ["cancel", "hotkey", "focus", "abort", "interrupted"];
@@ -480,7 +480,7 @@ public sealed class ChestCheckpointPolicy : IChestCheckpointPolicy
             {
                 _combatBlindAttackSinceSeconds = null;
                 _combatLostSinceSeconds = null;
-                _combatRealignPending = false;
+                _combatRealignPending = true;
                 _combatRealignTurned = false;
                 _combatSearchTurnsSinceStep = 0;
                 _lastCombatRealignSeconds = context.ElapsedSeconds;
@@ -501,7 +501,7 @@ public sealed class ChestCheckpointPolicy : IChestCheckpointPolicy
             _combatRealignPending = true;
         }
 
-        // Periodic 4s check and post-search re-acquisition require a >=50% real mimic box: tolerate wide front zone and cap turns to 1 so close-up mimics never deadlock out of attacks.
+        // Periodic 8s check and post-search/blind re-acquisition require a >=50% real mimic box: tolerate wide front zone and cap turns to 1 so close-up mimics never deadlock out of attacks.
         if (_combatRealignPending)
         {
             if (activeMimic is { } realMimic)
@@ -552,7 +552,7 @@ public sealed class ChestCheckpointPolicy : IChestCheckpointPolicy
         }
 
         // Auto-aim combat: align to front + tap W once before opening LMB when mimic is detected, then weave E and LMB;
-        // tolerate HP-bar-only occlusion during each 4s window and verify a real mimic every 4s.
+        // tolerate HP-bar-only occlusion during each 8s window and verify a real mimic every 8s.
         ChestDetectionBox? target = activeMimic
             ?? (snapshot.EnemyHpBars.Length > 0 ? snapshot.EnemyHpBars[0] : null);
         if (target is { } mimic)

@@ -1,5 +1,5 @@
 import type { Job, Summary } from './model'
-import { readFarmSettings, readParty, validFarmOptions, worldLevels } from './workflowPlan.ts'
+import { readFarmSettings, readParty, validDuel, validFarmOptions, worldLevels } from './workflowPlan.ts'
 
 // The desktop host gives each local data directory its own persistent WebView2 profile.
 const key = 'task.queue.v1'
@@ -52,6 +52,12 @@ function parseJob(value: unknown): Job | undefined {
     return { plugin, routeId: routeId.trim(), rounds, resume, category: category.trim() }
   }
   if (routeId || resume) return
+  if (plugin === 'duel' && rounds === 1 && routeId === '' && typeof category === 'string' && typeof quantity === 'number') {
+    if (loop !== undefined && loop !== false || intervalSec !== undefined && intervalSec !== 0) return
+    const { duel } = value as Job
+    if (!validDuel(category, quantity, duel)) return
+    return { plugin, routeId, rounds, resume, category, quantity, ...(duel && { duel }) }
+  }
   if (plugin === 'worldLevel' && !loop && rounds === 1 && routeId === '' && typeof category === 'string' &&
       typeof quantity === 'number' && worldLevels(category).includes(quantity))
     return { plugin, routeId, rounds, resume, category, quantity }

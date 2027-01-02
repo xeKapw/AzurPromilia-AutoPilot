@@ -85,12 +85,14 @@ print('route categories OK')
 if call(g, root).get('community'):
     from pathlib import Path
     from community_pack import build, docs
-    assert not call(g, root)['canSubmitPlugin'] and not call(u, root)['canSubmitPlugin']
+    assert not call(g, root)['canSubmitPlugin'] and call(u, root)['canSubmitPlugin']
+    other = client()
+    call(other, 'auth/register', 'POST', json=dict(username='other', password=secrets.token_hex(14)))
     assert call(a, root)['canSubmitPlugin']
     prefix = 'next/plugins/'
     assert call(g, prefix + 'catalog') == {'packages': [], 'blocked': []}
     call(g, prefix + 'submissions', code=401)
-    assert not call(u, prefix + 'submissions')['canSubmit']
+    assert call(u, prefix + 'submissions')['canSubmit']
     # Use an isolated package identifier with an actual minimum host, not the local-only template.
     import tempfile, shutil
     with tempfile.TemporaryDirectory() as temp:
@@ -102,8 +104,22 @@ if call(g, root).get('community'):
         manifest.write_text(json.dumps(body), encoding='utf8')
         package = build(folder)
     files = {'file': ('rewards.zip', package)}
-    call(u, prefix + 'submit', 'POST', 403, files=files)
-    submitted = call(a, prefix + 'submit', 'POST', files=files)
+    call(g, prefix + 'submit', 'POST', 401, files=files)
+    submitted = call(u, prefix + 'submit', 'POST', files=files)
+    call(other, prefix + 'submit', 'POST', 403, files=files)
+    assert call(other, prefix + 'submissions')['items'] == []
+    assert not call(a, prefix + 'submissions?mine=true')['items']
+    assert not call(other, prefix + 'submissions?mine=false&q=writer')['items']
+    assert call(a, prefix + 'submissions?state=pending&q=writer')['items'][0]['digest'] == submitted['digest']
+    assert not call(a, prefix + 'submissions?state=approved')['items']
+    assert not call(g, prefix + 'browse')['items']
+    save = prefix + 'favorite/smoke.rewards?active=true'
+    call(g, save, 'PUT', 401, json={})
+    call(other, save, 'PUT', 404, json={})
+    mine, = call(u, prefix + 'submissions')['items']
+    assert mine['state'] == 'pending' and mine['ownerName']
+    assert not call(g, prefix + 'catalog')['packages']
+    call(u, prefix + 'inspect/' + submitted['digest'], code=403)
     sha = submitted['digest']
     assert sha == hashlib.sha256(package).hexdigest() and submitted['state'] == 'pending'
     assert call(a, prefix + 'inspect/' + sha)['current']['manifest']['id'] == 'smoke.rewards'
@@ -111,10 +127,62 @@ if call(g, root).get('community'):
     call(u, prefix + 'review/' + sha, 'POST', 403, json={'state': 'approved'})
     call(a, prefix + 'review/' + sha, 'POST', json={'state': 'approved'})
     assert call(g, prefix + 'catalog')['packages'][0]['digest'] == sha
+    assert call(u, prefix + 'browse')['items'][0]['mine']
+    assert call(other, save, 'PUT', json={})['saved']
+    assert call(other, save, 'PUT', json={})['saved']
+    assert call(other, prefix + 'browse')['items'][0]['saved']
+    assert not call(u, prefix + 'browse')['items'][0]['saved']
+    assert not call(g, prefix + 'browse')['items'][0]['saved']
     assert g.get(base + '/api/' + prefix + 'download/' + sha, timeout=15).content == package
     call(a, prefix + 'review/' + sha, 'POST', json={'state': 'withdrawn', 'reason': 'smoke'})
+    assert not call(other, prefix + 'browse')['items']
+    assert not call(other, save.replace('true', 'false'), 'PUT', json={})['saved']
     assert not call(g, prefix + 'catalog')['packages']
     call(a, prefix + 'review/' + sha, 'POST', json={'state': 'blocked', 'reason': 'smoke'})
     assert call(g, prefix + 'catalog')['blocked'][0]['digest'] == sha
     call(g, prefix + 'download/' + sha, code=404)
-    print('plugin admin, submission, approval, download, withdrawal and block OK')
+    with tempfile.TemporaryDirectory() as temp:
+        folder = Path(temp) / 'route'
+        shutil.copytree(docs() / 'chest-direct', folder)
+        manifest = folder / 'manifest.json'
+        body = json.loads(manifest.read_bytes())
+        catalog = prefix + 'catalog?schema=2&workspace=chestRoute'
+        key = catalog + '&host=0.2.13'
+        call(g, catalog + '&host=bad', code=422)
+        for version, minimum in [('1.0.9', '0.1.0'), ('1.0.10', '0.2.13')]:
+            body.update(id='smoke.route', minHost=minimum, version=version)
+            manifest.write_text(json.dumps(body), encoding='utf8')
+            package = build(folder)
+            sha = call(u, prefix + 'submit', 'POST', files={'file': ('route.zip', package)})['digest']
+            old = call(g, key)['packages']
+            assert [p['version'] for p in old] == ([] if version == '1.0.9' else ['1.0.9'])
+            assert [p['version'] for p in call(other, prefix + 'browse')['items']] == [p['version'] for p in old]
+            call(g, prefix + 'download/' + sha, code=404)
+            call(u, prefix + 'review/' + sha, 'POST', 403, json={'state': 'approved'})
+            call(a, prefix + 'review/' + sha, 'POST', json={'state': 'approved'})
+            for query in ('', '?schema=2', '?workspace=chestRoute'):
+                assert not call(g, prefix + 'catalog' + query)['packages']
+            current, = call(g, key)['packages']
+            assert current['minHost'] == minimum
+            for query in ('', '&host=0.2.9', '&host=0.2.11'):
+                assert not call(g, catalog + query)['packages']
+            assert call(g, catalog + '&host=0.2.12')['packages'][0]['version'] == '1.0.9'
+            compatible, = call(g, prefix + 'browse?host=0.2.12')['items']
+            assert compatible['version'] == '1.0.9' and compatible['minHost'] == '0.2.12' and not compatible['requiresUpdate']
+            assert call(g, prefix + 'browse?host=0.2.11')['items'][0]['requiresUpdate']
+            assert 'saved' not in current and 'ownerName' not in current and 'submitted' not in current
+            if version == '1.0.9':
+                call(other, prefix + 'favorite/smoke.route?active=true', 'PUT', json={})
+            card, = call(other, prefix + 'browse')['items']
+            assert card['saved'] and card['version'] == version and not card['mine']
+            assert current['workspace'] == 'chestRoute' and current['version'] == version and current['digest'] == sha
+            assert g.get(base + '/api/' + prefix + 'download/' + sha, timeout=15).content == package
+        call(a, prefix + 'review/' + sha, 'POST', json={'state': 'blocked', 'reason': 'smoke'})
+        assert call(g, key)['packages'][0]['version'] == '1.0.9'
+        card, = call(other, prefix + 'browse')['items']
+        assert card['saved'] and card['version'] == '1.0.9'
+        call(other, prefix + 'favorite/smoke.route?active=false', 'PUT', json={})
+        assert not call(other, prefix + 'browse')['items'][0]['saved']
+        assert len(call(g, prefix + 'catalog')['blocked']) == 2
+        assert call(g, catalog + '&host=0.2.9')['blocked'] == call(g, key)['blocked']
+    print('plugin public authors, admin-only review, previous version while pending, submission, approval, download, withdrawal and block OK')

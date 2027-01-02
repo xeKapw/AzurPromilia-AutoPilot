@@ -77,7 +77,8 @@ internal sealed partial class Workbench
             {
                 if (_interactive) throw new DataError("session.hideFirst");
                 _engine.Resume();
-                shouldFocus = _engine.View().Plugin != Exploration.Spec.Id;
+                var state = _engine.View(false, false);
+                shouldFocus = !state.ReadOnly && state.Plugin != Exploration.Spec.Id;
             }
             else if (command == "codexScanStop" && _pendingCodex == ("codexScanStart", _intent) ||
                      command == "codexFarmStop" && _pendingCodex == ("codexFarmStart", _intent))

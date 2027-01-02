@@ -1,9 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
   <ItemGroup>
+    <Compile Include="../src/Games/AzurPromilia/RouteRoutine.cs" Link="RouteRoutine.cs"/>
     <Compile Include="../src/Games/AzurPromilia/CommunityProgram.cs" Link="CommunityProgram.cs"/>
     <Compile Include="../src/Games/AzurPromilia/CommunityDashboard.cs" Link="CommunityDashboard.cs"/>
     <Compile Include="../src/Games/AzurPromilia/CommunityLayerUpdate.cs" Link="CommunityLayerUpdate.cs"/>
+    <Compile Include="../src/Games/AzurPromilia/ApproachWindow.cs" Link="ApproachWindow.cs"/>
+    <Compile Include="../src/Games/AzurPromilia/ChestRequest.cs" Link="ChestRequest.cs"/>
     <EmbeddedResource Include="../docs/workshop-plugin/material-plan/plugin.json" LogicalName="community.material-plan"/>
     <EmbeddedResource Include="../docs/workshop-plugin/calculations.json" LogicalName="community.calculations"/>
     <EmbeddedResource Include="../docs/workshop-plugin/action-cases.json" LogicalName="community.action-cases"/>
@@ -18,6 +21,7 @@
     <EmbeddedResource Include="../docs/workshop-plugin/map-check/plugin.json" LogicalName="community.map-check"/>
     <EmbeddedResource Include="../docs/workshop-plugin/nav-cases.json" LogicalName="community.nav-cases"/>
     <EmbeddedResource Include="../docs/workshop-plugin/patrol-request/plugin.json" LogicalName="community.patrol-request"/>
+    <EmbeddedResource Include="../docs/workshop-plugin/chest-direct/plugin.json" LogicalName="community.chest-direct"/>
     <EmbeddedResource Include="../docs/workshop-plugin/patrol-cases.json" LogicalName="community.patrol-cases"/>
     <EmbeddedResource Include="../docs/workshop-plugin/goto-check/plugin.json" LogicalName="community.goto-check"/>
     <EmbeddedResource Include="../docs/workshop-plugin/patrol-followup/plugin.json" LogicalName="community.patrol-followup"/>
@@ -53,10 +57,12 @@
     <Compile Include="../src/Games/AzurPromilia/Base/Confirm.cs" Link="Base/Confirm.cs"/>
     <Compile Include="../src/Games/AzurPromilia/Base/TakeoffTiming.Durations.cs" Link="Base/TakeoffTiming.Durations.cs"/>
     <Compile Include="../src/Games/AzurPromilia/Vision/BossOutcome.cs" Link="BossOutcome.cs" />
+    <Compile Include="../src/Games/AzurPromilia/Vision/BossChallenges.cs" Link="BossChallenges.cs" />
     <Compile Include="../src/Plugins/EggThief/EggTargets.cs" Link="Eggs/EggTargets.cs"/>
     <Compile Include="../src/Games/AzurPromilia/Vision/CodexCards.cs" Link="CodexCards.cs"/>
     <Compile Include="../src/Games/AzurPromilia/Vision/CodexHouses.cs" Link="CodexHouses.cs"/>
     <Compile Include="../src/Games/AzurPromilia/Vision/EggWords.cs" Link="Eggs/EggWords.cs"/>
+    <Compile Include="../src/Games/AzurPromilia/Vision/DuelField.cs" Link="DuelField.cs"/>
     <Compile Include="../src/Plugins/EggThief/EggOrder.cs" Link="Eggs/EggOrder.cs"/>
     <Compile Include="../src/Plugins/EggThief/FineApproach.cs" Link="Eggs/FineApproach.cs"/>
     <Compile Include="../src/Plugins/Farm/BossCamp.cs" Link="BossCamp.cs" />
@@ -96,6 +102,7 @@
     <Compile Include="../src/Games/AzurPromilia/BossDepartures.cs" Link="BossDepartures.cs"/>
     <Compile Include="../src/Games/AzurPromilia/Vision/HatchCard.cs" Link="HatchCard.cs"/>
     <Compile Include="../src/Games/AzurPromilia/Vision/InteractionRows.cs" Link="InteractionRows.cs"/>
+    <Compile Include="../src/Games/AzurPromilia/Vision/LootFeed.cs" Link="LootFeed.cs"/>
     <Compile Include="../src/Games/AzurPromilia/Vision/Scene.cs" Link="Scene.cs"/>
     <Compile Include="../src/Games/AzurPromilia/Vision/EggPage.cs" Link="EggPage.cs"/>
     <Compile Include="../src/Games/AzurPromilia/Vision/OverlayRegion.cs" Link="OverlayRegion.cs"/>

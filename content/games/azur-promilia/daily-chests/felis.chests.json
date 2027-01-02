@@ -5,7 +5,7 @@
   "planner_defaults": {
     "viewpoint_lead_meters": 7.5,
     "viewpoint_waypoint_radius_meters": 2.0,
-    "default_viewpoint_altitude_above_chest_meters": 1.6,
+    "default_viewpoint_altitude_above_chest_meters": 1.4,
     "safe_obstacle_clearance_meters": 3.0,
     "takeoff_initial_lift_meters": 8.0,
     "horizontal_cruise_meters_per_second": 12.5,
@@ -126,7 +126,7 @@
         -1622.3,
         1463.8
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     },
     {
@@ -135,7 +135,7 @@
         -1008.8,
         811.0
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "SegmentEndTeleport",
       "preferred_teleport": "tp-03",
       "solo_segment": true,
@@ -147,7 +147,7 @@
         -2415.8,
         -58.4
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     },
     {
@@ -165,7 +165,7 @@
         -685.6,
         -610.3
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     },
     {
@@ -174,7 +174,7 @@
         -730.2,
         -172.7
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     },
     {
@@ -183,7 +183,7 @@
         -931.0,
         206.2
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff",
       "avoid_teleports": [
         "tp-04"
@@ -195,7 +195,7 @@
         -280,
         -279.1
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     },
     {
@@ -204,7 +204,7 @@
         -1755.3,
         645.3
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     },
     {
@@ -213,7 +213,7 @@
         -418.8,
         242.6
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     },
     {
@@ -222,7 +222,7 @@
         -2599.9,
         194.4
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     },
     {
@@ -231,7 +231,7 @@
         -1139.4,
         2747.2
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     },
     {
@@ -240,7 +240,7 @@
         -48.4,
         1835.6
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff",
       "allow_walk_dismount": false
     },
@@ -250,7 +250,7 @@
         -1213.6,
         2089.4
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     },
     {
@@ -259,8 +259,9 @@
         181.8,
         2102.7
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
-      "exit_policy": "InPlaceTakeoff"
+      "viewpoint_altitude_above_chest_meters": 1.4,
+      "exit_policy": "InPlaceTakeoff",
+      "allow_walk_dismount": false
     },
     {
       "chest_id": "chest-101-102105",
@@ -268,7 +269,7 @@
         572.5,
         1135.1
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     },
     {
@@ -277,7 +278,7 @@
         -173.7,
         1807.7
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     },
     {
@@ -286,7 +287,7 @@
         -101.1,
         2424.3
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     },
     {
@@ -295,7 +296,7 @@
         1092.2,
         1854.4
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff",
       "allow_walk_dismount": true
     },
@@ -305,17 +306,18 @@
         -1437.7,
         2442.1
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     },
     {
       "chest_id": "chest-101-102113",
       "viewpoint_override_map_xy": [
-        -1877.5,
-        2102.0
+        -1912.3,
+        2097.5
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
-      "exit_policy": "InPlaceTakeoff"
+      "viewpoint_altitude_above_chest_meters": 1.4,
+      "exit_policy": "InPlaceTakeoff",
+      "cap_cruise_to_viewpoint": true
     },
     {
       "chest_id": "chest-101-102201",
@@ -323,7 +325,7 @@
         -322.8,
         -1628.5
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     },
     {
@@ -332,7 +334,7 @@
         -1173.9,
         -1478.7
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "SegmentEndTeleport"
     },
     {
@@ -341,7 +343,7 @@
         -1757.7,
         -1165.1
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     },
     {
@@ -350,7 +352,7 @@
         -208.0,
         -1063.3
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     },
     {
@@ -359,7 +361,7 @@
         -1339.1,
         -732.1
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     },
     {
@@ -368,7 +370,7 @@
         -132.1,
         -2169.7
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     },
     {
@@ -377,7 +379,7 @@
         555.0,
         -1852.6
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     },
     {
@@ -386,7 +388,7 @@
         711.9,
         -1468
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     },
     {
@@ -395,7 +397,7 @@
         620.6,
         -615.1
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     },
     {
@@ -404,7 +406,7 @@
         215.6,
         -1696.8
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     },
     {
@@ -413,7 +415,7 @@
         1837.5,
         1934.4
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     },
     {
@@ -422,7 +424,7 @@
         331.4,
         1186.3
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     },
     {
@@ -431,8 +433,9 @@
         2346.9,
         2417.9
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
-      "exit_policy": "InPlaceTakeoff"
+      "viewpoint_altitude_above_chest_meters": 1.4,
+      "exit_policy": "InPlaceTakeoff",
+      "allow_walk_dismount": true
     },
     {
       "chest_id": "chest-101-102309",
@@ -440,7 +443,7 @@
         974.4,
         1481.7
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     },
     {
@@ -449,7 +452,7 @@
         394.8,
         545.5
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     },
     {
@@ -458,7 +461,7 @@
         -477.5,
         1518.7
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     },
     {
@@ -467,7 +470,7 @@
         -2945.2,
         -1400.6
       ],
-      "viewpoint_altitude_above_chest_meters": 1.6,
+      "viewpoint_altitude_above_chest_meters": 1.4,
       "exit_policy": "InPlaceTakeoff"
     }
   ],

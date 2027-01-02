@@ -150,6 +150,14 @@
         "resolved": "2.1.0",
         "contentHash": "KK+SjNSuKdP+zbavekubi+vaeb1Jo4k87ZF6CMkVWjr6RjJwc8peVtmgzXXDIMy4ZC3ZISyk3llY3q65ISOkBQ=="
       },
+      "Apap.Community.ChestHost": {
+        "type": "Project",
+        "dependencies": {
+          "Apap.Core": "[0.1.0, )",
+          "Apap.Games.AzurPromilia": "[0.1.0, )",
+          "Apap.Plugins.DailyChests": "[0.1.0, )"
+        }
+      },
       "Apap.Core": {
         "type": "Project",
         "dependencies": {
@@ -194,6 +202,13 @@
         }
       },
       "Apap.Plugins.JapaneseClient": {
+        "type": "Project",
+        "dependencies": {
+          "Apap.Core": "[0.1.0, )",
+          "Apap.Games.AzurPromilia": "[0.1.0, )"
+        }
+      },
+      "Apap.Plugins.KiboDuel": {
         "type": "Project",
         "dependencies": {
           "Apap.Core": "[0.1.0, )",

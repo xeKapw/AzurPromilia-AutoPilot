@@ -49,7 +49,7 @@ public sealed class BattleSequence
     // The casting slot determines the window once. A target or badge change
     // must not shorten it, including when an S opener hands off to the rotation.
     private long _skillsAfter;
-    internal bool Recovering(long now) => now < _skillsAfter;
+    public bool Recovering(long now) => now < _skillsAfter;
     // An S opener and its first confirmed action share the same action interval.
     internal string? OpeningHit(BattlePlan? plan, bool? e, long now)
     {

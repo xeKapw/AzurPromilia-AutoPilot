@@ -59,3 +59,15 @@
 .community-scenes strong { color:var(--green-text) }
 .community-trace { margin:0; padding-inline-start:22px; line-height:1.7 }
 .community-output[data-status=partial] strong { color:var(--ink) }
+.community-versions { padding-top:10px; border-top:1px solid var(--line); overflow-wrap:anywhere }
+.community-versions summary { color:var(--green-text); cursor:pointer; font-size:13px }
+.community-versions > div { padding-top:12px; gap:6px }
+.community-versions .caption { gap:8px; flex-wrap:wrap }
+.community-versions small { color:var(--sub) }
+.installed-library { display:flex; flex-direction:column; min-height:0; height:100% }
+.plugins > .plugin-tabs { align-self:flex-start; flex:none }
+.installed-library > .segments { align-self:flex-start; margin:var(--space) var(--space) 0 }
+.installed-library > .page { flex:1; min-height:0 }
+.community .catalog-tools { display:flex; align-items:center; flex-wrap:wrap; gap:10px }
+.community .catalog-tools input { flex:1; min-width:140px; max-width:340px }
+.community .plugin-grid > .stack { min-width:0; overflow-wrap:anywhere }

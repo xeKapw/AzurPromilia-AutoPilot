@@ -16,20 +16,33 @@ public sealed partial class FarmEngine
     private BossReading? _bossBar;
     private readonly BossEncounter _bossEvidence = new();
     private WorldPoint _bossHit;
+    private WorldPoint? _bossContact;
+    private BossMapCheck? _challenges;
+    private bool _probedMap;
     private WorldPoint? _bossSite;
     private int _returnTurns, _returnSteps;
     private long _returnAfter, _lostStarAt, _relockBossAt;
     public (WorldPoint Hit, WorldPoint End)? BossFinish { get; private set; }
 
+    public void SelectShinyRoster(bool boss)
+    {
+        if ((boss ? _bossOutput : _normalOutput) is { } plan) _game.RecoveryRoster(plan);
+    }
+
     // The line has already reached this point with the patrol controller. No origin,
     // mount, travel or auto-advance state belongs to a borrowed station.
-    public void BeginStation(RunContext run, int index, bool fight, PatrolRotation flight, WorldPoint? bossSite = null)
+    public void BeginStation(RunContext run, int index, bool fight, PatrolRotation flight, WorldPoint? bossSite = null,
+        BossMapCheck? challenges = null)
     {
         if (!Mixed || fight && _route.Points[index].Station?.Combat != "s")
             throw new DataError("route.purpose");
         _index = index;
         _bossPoint = fight && _route.Points[index].Station?.Mode == "boss";
+        SelectShinyRoster(_bossPoint);
         _bossSite = _bossPoint ? bossSite : null;
+        _challenges = _bossSite != null ? challenges : null;
+        _probedMap = false;
+        _bossContact = null;
         _returnTurns = _returnSteps = 0;
         _returnAfter = 0;
         _bossEngaged = false;
@@ -111,6 +124,7 @@ public sealed partial class FarmEngine
             _checkingBoss = false;
             _lockedBoss = _game.ConfirmFarmLock(frame);
             _bossEngaged |= _inCombat || _lockedBoss;
+            if (_inCombat || _lockedBoss) _bossContact = _here;
             bool opening = _fight != Stage.Loop || at - _fightStartedAt <= BossOpening.WindowMs;
             if (_bossEvidence.Read(at, reading, _inCombat, _lockedBoss, _combo, opening))
                 run.Log.Add("farm.bossShift");
@@ -139,6 +153,10 @@ public sealed partial class FarmEngine
     // limit and must never cancel a review just because that limit has passed.
     private FarmStep? ReviewBoss(Frame frame, RunContext run, long now)
     {
+        if (!_probedMap && _bossBar == null && _bar == null && _bossEvidence is
+            { Reviewing: true, Fought: true, Hit: true, Multi: false } &&
+            frame.CapturedMs - _bossEvidence.LastSeen >= BossOutcome.TargetGraceMs &&
+            now - _lastRAt > 4500 && StartChallenges(run)) return FarmStep.Running;
         if (!_bossEvidence.Pending)
         {
             _checkingBoss = false;
@@ -169,9 +187,51 @@ public sealed partial class FarmEngine
             !_bossEvidence.Ready(frame.CapturedMs) || !_game.ClearView(frame)) return FarmStep.Running;
         BossFinish = (_bossHit, _here);
         run.Log.Add(_bossEvidence.Burst ? "farm.bossBurst" : "farm.bossVerified", $"S {_bossEvidence.Describe()}");
-        _clearedRounds++;
         _game.Defense.Report(run);
         return SpotDone(run, now);
+    }
+
+    private bool StartChallenges(RunContext run)
+    {
+        if (_challenges is not { HasBaseline: true } check || !_bossContact.HasValue ||
+            !_located || !_game.CanCheckChallenges || _picture is not { } live || !_game.IsCurrent(live)) return false;
+        run.Release();
+        _keys.Forget();
+        _script.Clear();
+        check.Review();
+        return true;
+    }
+
+    private async ValueTask<FarmStep> CheckChallenges(BossMapCheck check, Frame? frame, RunContext run, CancellationToken token)
+    {
+        int revivals = _game.Revivals;
+        var result = await check.StepAsync(_game, frame, run, token).ConfigureAwait(false);
+        if (PartyResult(run, revivals) is { } recovery) return recovery;
+        if (result == ChallengeResult.Waiting) return FarmStep.Running;
+        if (result == ChallengeResult.Interrupted || !_game.CanCheckChallenges) return FarmStep.Review;
+        if (result == ChallengeResult.Kill && _bossContact.HasValue)
+            BossFinish ??= (_bossContact.Value, _here);
+        else if (result != ChallengeResult.Unreadable) BossFinish = null;
+        if (BossFinish == null && !_probedMap)
+        {
+            _probedMap = true;
+            _checkingBoss = _lockedBoss = false;
+            _bossEvidence.Reset(keepPhase: true);
+            _reviewStartedAt += check.DurationMs;
+            _spotStartedAt += check.DurationMs;
+            _fightStartedAt += check.DurationMs;
+            _search.Start();
+            _fight = Stage.Search;
+            run.Status("farm.searchBoss");
+            return FarmStep.Running;
+        }
+        BossUnconfirmed = !BossFinish.HasValue;
+        if (BossUnconfirmed)
+        {
+            run.Log.Add("farm.bossUnconfirmed", $"S map={result}");
+            return EndStation(run);
+        }
+        return SpotDone(run, run.NowMs, reviewed: true);
     }
 
     private FarmStep _afterUnlock;
@@ -263,7 +323,8 @@ public sealed partial class FarmEngine
     {
         // Keep the callback installed so ordinary stations still use the shared combat watch.
         if (_route.FindAction == "off") return false;
-        if (_mode is not (Mode.Origin or Mode.Exit) && !_game.CheckingPartial) return false;
+        if (_mode is not (Mode.Origin or Mode.Exit) && !_game.CheckingPartial && _challenges?.Reviewing != true)
+            return false;
         if (frame.Sequence == _watchFrame) return false;
         _watchFrame = frame.Sequence;
         if (_position.InMap || scene is not { Page: "ap.world", Overlay: null } || !_vision.Prepare(frame))

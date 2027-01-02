@@ -13,7 +13,7 @@ import { latLng, mapPanes } from './Drawing'
 import { plannedColor } from '../routeSketch'
 import { replaceSlots } from './routeOrder'
 import { TerrainMap } from './TerrainMap'
-import { TaskMapControls, useTaskMap } from './TaskMap'
+import { TaskMapControls, useTaskAtlas, useTaskMap } from './TaskMap'
 import './canvas.css'
 import './workspace.css'
 import './patrol.css'
@@ -128,9 +128,8 @@ export default function DailyChestsWorkspace() {
   const running = useRunningPlugin() === 'daily-chests'
   const runId = useRunId()
   const { busy, run } = useAction()
-  const [mapId, selectMap] = useState(home?.atlas.id)
+  const { atlas, changeMap: switchAtlas, switchingMap } = useTaskAtlas()
   const atlases = home?.atlases ?? []
-  const atlas = atlases.find(a => a.id === mapId) ?? home?.atlas
   const [plans, setPlans] = useState<DailyChestsPlan[]>([])
   const [revision, refresh] = useState(0)
   const [loading, setLoading] = useState(true)
@@ -143,12 +142,13 @@ export default function DailyChestsWorkspace() {
   const [focused, focus] = useState('')
   const [jump, setJump] = useState<Point[]>()
   function changeMap(id: string) {
-    setJump(undefined)
-    setRecordId('')
-    selectMap(id)
-    filter(false)
-    hover('')
-    focus('')
+    switchAtlas(id, () => {
+      setJump(undefined)
+      setRecordId('')
+      filter(false)
+      hover('')
+      focus('')
+    })
   }
   useEffect(() => {
     try { localStorage.setItem(storage, JSON.stringify(draft)) } catch { /* Session only. */ }
@@ -189,7 +189,7 @@ export default function DailyChestsWorkspace() {
   const preview = record?.segment ?? visible.find(s => keyOf(s) === hovered) ?? chosen
   const lines = useMemo(() => rows.filter(s => (s === preview || s === chosen || draft.checked.includes(keyOf(s)))
     && !draft.hidden.includes(keyOf(s))), [rows, draft.checked, draft.hidden, preview, chosen])
-  const locked = active || busy || starting || loading
+  const locked = active || busy || starting || loading || switchingMap
   const disabled = locked || !selected.length || selected.length > 256
   function toggle(ids: string[], add: boolean) {
     setDraft({ ...draft, checked: add ? [...new Set([...checked, ...ids])] : checked.filter(id => !ids.includes(id)) })
@@ -223,7 +223,7 @@ export default function DailyChestsWorkspace() {
             }} />
         </div>
         <div className="segments patrol-maps" aria-label={t('atlas.title')}>
-          {atlases.map(a => <button key={a.id} aria-pressed={a.id === atlas?.id}
+          {atlases.map(a => <button key={a.id} aria-pressed={a.id === atlas?.id} disabled={switchingMap || starting}
             onClick={() => changeMap(a.id)}>
             {mapName(a.id)}{!history && <b>{selected.filter(s => s.mapId === a.id).length}</b>}
           </button>)}

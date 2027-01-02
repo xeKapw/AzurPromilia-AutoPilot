@@ -13,6 +13,41 @@ internal static partial class Program
             return flight.Observe(p, p.DistanceTo(new(0, 0)), 10);
         }
 
+        var steady = new LiftWatch();
+        for (long now = 300; now <= 15000; now += 300)
+            steady.Observe(now, now - 300, true, false);
+        Check(!steady.Pending && !steady.CheckSite(16000), "continuous long descent needs no flag");
+
+        for (long now = 15300; now <= 18000; now += 300)
+            steady.Observe(now, 15000, true, false);
+        Check(!steady.Pending, "a stale pulse is not evidence of capture loss");
+        Check(steady.Observe(20500, 18000, true, false), "a real capture interruption still requests verification");
+        var obstacle = new FlightObstacle();
+        Check(!obstacle.Attempt(new(131.6, 0), true), "first side near a distant obstacle");
+        obstacle.Track(new(23.1, 0), 1);
+        Check(!obstacle.Attempt(new(23.1, 0), true), "new obstacle starts with side movement");
+        obstacle.Track(new(21, 0), 1);
+        Check(!obstacle.Attempt(new(21, 0), true) && obstacle.BeforeFallback(FlightAction.Reanchor, true), "2.1m gain cannot erase two local stalls");
+        Check(!obstacle.BeforeFallback(FlightAction.Replan, true) &&
+            !obstacle.BeforeFallback(FlightAction.Timeout, false) && !obstacle.Attempt(new(21, 0), false) &&
+            obstacle.BeforeFallback(FlightAction.Timeout, true), "only escalate before fallback when enabled");
+        Check(obstacle.Attempt(new(21.9, 0), true), "third stall or impending reanchor escalates");
+        Check(!obstacle.Attempt(new(23, 0), true) && !obstacle.BeforeFallback(FlightAction.Reanchor, true), "no repeated climb after local rejoin");
+        obstacle.Track(new(60, 0), 2);
+        Check(!obstacle.BeforeFallback(FlightAction.Reanchor, true) && !obstacle.Attempt(new(60, 0), true), "leaving scaled obstacle radius resets ladder");
+        obstacle.Clear();
+        Check(!obstacle.Attempt(new(60, 0), true) && !obstacle.BeforeFallback(FlightAction.Reanchor, true), "new waypoint resets ladder");
+
+        var watch = new LiftWatch();
+        Check(!watch.Observe(5000, null, true, false), "idle gap without lift is harmless");
+        Check(!watch.Observe(5300, 5000, true, false), "ordinary lift pulse");
+        Check(!watch.Observe(5500, 5300, false, false) && watch.Observe(7400, null, true, false),
+            "capture loss during lift survives release until next observation");
+        Check(watch.CheckSite(7400) && !watch.CheckSite(8000) && watch.CheckSite(8900),
+            "retry unavailable altitude sites at bounded frequency");
+        watch.Clear();
+        Check(!watch.CheckSite(10000) && !watch.Observe(13000, 9000, true, true) &&
+            watch.Observe(20000, 13000, true, true), "cloud sampling uses a wider gap threshold");
         var holding = new FlightProgress();
         holding.Measure(0);
         holding.Measure(-100);
@@ -75,6 +110,11 @@ internal static partial class Program
         stuck.Measure(24000);
         Check(stuck.Observe(new(12, 0), 12, 10, cloudFlight: true) == FlightAction.Timeout,
             "no extra approach time without recent gains");
+        Check(stuck.Observe(new(12, 0), 12, 10, seekingPad: true) == FlightAction.Continue,
+            "post-climb movement can seek a pin site even after timeout");
+        stuck.Measure(30000);
+        Check(stuck.Observe(new(11, 0), 11, 10, seekingPad: true) == FlightAction.Timeout,
+            "pad search cannot renew its own deadline");
         var creeping = new FlightProgress();
         for (int i = 0; i <= 8; ++i)
             Check(Sample(creeping, i * 3000, new(40 - i * 2, 0)) == (i == 8 ? FlightAction.Timeout : FlightAction.Continue),

@@ -208,3 +208,5 @@ python community_pack.py inspect my-rewards
 - 画面权限为 `scene.read`。`scene.wait` 和 `scene.select` 支持大世界 `ap.world`、菜单 `ap.menu`、世界地图 `ap.map`、区域地图 `ap.region`。`plugin.json` 的 `schemaVersion` 为 2 时还支持邮件 `ap.mail`、日常 `ap.daily` 和开始旅程页 `ap.title`，最多可同时选择 7 页。单次等待 1000 至 10000 毫秒，连续确认帧数和尝试次数均为 1 至 3，最长路径含重试最多 30 秒。真实检查须由玩家在桌面端启动。离线 `call` 到达观察、查询或任务节点时返回 `community.hostRequired`，不会伪造识别结果。没有开放游戏输入、任意 OCR、网络或外部脚本接口。
 - `presets: true` 需要 `state.write`，每个入口可保存八套参数。面板和动作可以并存，数据各自独立。保存面板不会启动动作。
 - 安装包只交付两个 JSON。工具按实际字节重算成员摘要。标识与版本一经分发，内容变更需提升版本。示例前缀 `example.` 和最低版本 `0.0.0` 仅供本地。公开投稿前填写实际最低兼容版本并运行 `check 文件.zip --public --json`。
+
+界面布局与绑定见 workshop-plugin/screen.md。普通插件使用 view.tabs[].screen，宝箱路线使用 routine.screen。接近状态、纠偏与补降见 workshop-plugin/route-routine.md。用 `python community_pack.py api route.routine` 查询接口，用 `decide` 离线试算。

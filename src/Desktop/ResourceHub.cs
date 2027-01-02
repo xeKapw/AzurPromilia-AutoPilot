@@ -11,6 +11,7 @@ internal sealed partial class Shell
     private const string HubAddress = "https://ap.88480721.xyz/next/";
     private WebView2? _hub;
     private bool _hubReady;
+    private int _hubNavigation;
     private string? _hubTheme;
     private int _hubRadiusPx;
     private (int Width, int Height, int Radius) _hubClip;
@@ -90,7 +91,9 @@ internal sealed partial class Shell
             Pixels("rightPx") / dpi.DpiScaleX, Pixels("bottomPx") / dpi.DpiScaleY);
         view.Visibility = Visibility.Visible;
         ClipHub(view);
-        var theme = body.GetProperty("theme").GetRawText();
+        var settings = System.Text.Json.Nodes.JsonObject.Create(body.GetProperty("theme"))!;
+        settings["pluginHost"] = Workbench.CommunityHost.ToString(3);
+        var theme = settings.ToJsonString();
         if (!first && theme == _hubTheme) return;
         _hubTheme = theme;
         if (!first)
@@ -118,7 +121,7 @@ internal sealed partial class Shell
             {
                 e.Cancel = _hub != view || !Uri.TryCreate(e.Uri,UriKind.Absolute,out var uri) ||
                     uri.GetLeftPart(UriPartial.Path) != HubAddress;
-                if (!e.Cancel) _hubReady = false;
+                if (!e.Cancel) { _hubReady = false; _hubNavigation++; }
             };
             core.NavigationCompleted += (_, e) =>
             {
@@ -151,7 +154,22 @@ internal sealed partial class Shell
                         _hubReady = true;
                         core.PostWebMessageAsJson(_hubTheme!);
                     }
-                    else if (!_hubReady || !view.IsVisible || type.GetString() is not ("choose" or "import")) return;
+                    else if (!_hubReady || !view.IsVisible) return;
+                    else if (type.GetString() == "choosePlugin")
+                    {
+                        if (msg.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String &&
+                            id.TryGetGuid(out var request)) _ = ChoosePluginAsync(core, request, _hubNavigation);
+                        return;
+                    }
+                    else if (type.GetString() == "plugins")
+                    {
+                        // A remote card can focus a catalog entry, never start a download or approve it.
+                        var digest = msg.TryGetProperty("digest", out var value) && value.ValueKind == JsonValueKind.String
+                            ? value.GetString() : null;
+                        HubEvent(new { type = "plugins", focus = PackFiles.IsHash(digest) ? digest : null });
+                        return;
+                    }
+                    else if (type.GetString() is not ("choose" or "import")) return;
                     HubEvent(msg);
                 }
                 catch (JsonException) { }

@@ -41,6 +41,7 @@ internal sealed class ScreenRules : IDisposable
         public Dictionary<string, Area> Areas { get; init; } = [];
         public Dictionary<string, Shape> Shapes { get; init; } = [];
         public Dictionary<string, TextRule> Words { get; init; } = [];
+        public Dictionary<string, TextRule> Duel { get; init; } = [];
         public OcrFiles? Ocr { get; init; }
     }
 
@@ -51,6 +52,7 @@ internal sealed class ScreenRules : IDisposable
     public required ScreenSignature[] Overlays { get; init; }
     public required Dictionary<string, Area> Areas { get; init; }
     public required Dictionary<string, TextRule> Words { get; init; }
+    public Dictionary<string, TextRule> Duel { get; private set; } = [];
     public OcrFiles? Ocr { get; private set; }
     public Dictionary<string, (Shape Rule, Mat Pattern)> Templates { get; } = [];
 
@@ -92,6 +94,7 @@ internal sealed class ScreenRules : IDisposable
         };
         if (pack != null)
         {
+            rules.Duel = pack.Duel;
             foreach (var (key, area) in pack.Areas) rules.Areas[key] = area;
             foreach (var (key, words) in pack.Words) rules.Words[key] = words;
         }
@@ -101,6 +104,7 @@ internal sealed class ScreenRules : IDisposable
             if (pack == null || !pack.Words.Keys.All(japanese.Words.ContainsKey))
                 throw new InvalidDataException("vision.locale");
             foreach (var (key, words) in japanese.Words) rules.Words[key] = words;
+            rules.Duel = japanese.Duel;
         }
         rules.Validate();
         if (!loadPatterns) return rules;
@@ -143,7 +147,7 @@ internal sealed class ScreenRules : IDisposable
                 || Blanks(item.All) || Blanks(item.Any) || Blanks(item.Exclude))
                 throw new InvalidDataException("vision.signature");
 
-        foreach (var (key, rule) in Words)
+        foreach (var (key, rule) in Words.Concat(Duel))
             if (string.IsNullOrWhiteSpace(key) || rule is null || string.IsNullOrWhiteSpace(rule.Area) || !Areas.ContainsKey(rule.Area)
                 || rule.Positive is not { Length: > 0 } || Blanks(rule.Positive) || Blanks(rule.Negative))
                 throw new InvalidDataException("vision.words");

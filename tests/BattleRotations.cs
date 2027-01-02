@@ -84,6 +84,7 @@ internal static partial class Program
             plan.RecoveryMs(2,"E") == 2000 && plan.AfterE == 0 && plan.ComboSlot == 2 &&
             plan.Combo.SequenceEqual(["attack","wait:1","hold"]), "explicit editor changes override only the selected v92 fields");
         var original = RouteConversion.Read(source, "felis", Map).Single().Route!;
+        FarmAxisSelection(original, mixed, overrides);
         var groundSettings = overrides with { Rotation = Profile("""{"skill_cooldowns":{"1":{"e":0}}}""") };
         var localRoute = BattlePlan.Apply(original, groundSettings);
         var localPlan = new BattlePlan(new Job("farm", Smart: true, Cooldown: 10, FarmSettings: groundSettings),

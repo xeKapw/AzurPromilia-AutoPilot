@@ -103,6 +103,51 @@ test('farm rotation preserves long attacks, slot changes and bounded waits', () 
     assert.equal(check({ ...task, axis }), false)
 })
 
+test('duel modes and explicit roster permissions survive queues, workflows and route-free playlists', () => {
+  const start = row('duel')
+  const duel = { fill: false, replace: true, claim: false, lossLimit: 2 }
+  const one = { plugin: 'duel', category: 'matches', quantity: 1, routeId: '', rounds: 1, resume: false, duel }
+  assert.deepEqual(compile(plan(start), [], '').jobs, [one])
+  const jobs = [one, { ...one, category: 'win', quantity: 4, duel: { ...duel, replace: false } },
+    { ...one, category: 'map', quantity: 99, duel: { ...duel, fill: true, claim: true, lossLimit: 9 } },
+    { ...one, category: 'daily' }, { ...one, category: 'weekly', quantity: 7 }]
+  assert.deepEqual(parseQueue(JSON.stringify(jobs)), { jobs, issue: '' })
+  const saved = readWorkflow(JSON.stringify(workflowFile(plan(...jobs.map(fromJob)), '')), []).plan
+  assert.deepEqual(playlistForExport(saved, [], [], [], {}), { jobs, routes: [] })
+  assert.notEqual(copy(start).duel, start.duel)
+})
+
+test('duel import rejects invalid targets, conflicting options and non-map claims', () => {
+  const item = row('duel')
+  const [one] = compile(plan(item), [], '').jobs
+  assert.deepEqual(parseQueue(JSON.stringify([{ ...one, loop: false, intervalSec: 0 }])), { jobs: [one], issue: '' })
+  for (const change of [{ category: 'other' }, { category: 'observe' }, { rounds: 2 }, { resume: true }, { routeId: 'path' }, { intervalSec: 60 },
+    { quantity: 0 }, { quantity: 100 }, { quantity: 2.5 }, { duel: { ...item.duel, claim: true } },
+    { duel: { ...item.duel, fill: 'false' } }, { category: 'map', duel: { ...item.duel, lossLimit: 10 } }]) {
+    const job = { ...one, ...change }
+    assert.equal(parseQueue(JSON.stringify([job])).issue, 'queue.damaged')
+    assert.equal(check(fromJob(job)), false)
+  }
+  for (const change of [{ loop: true }, { loop: 0 }, { intervalSec: '0' }, { intervalSec: null }])
+    assert.equal(parseQueue(JSON.stringify([{ ...one, ...change }])).issue, 'queue.damaged')
+  assert.equal(check({ ...item, kind: 'daily' }), false)
+})
+
+test('duel workflow rounds and quantity stay fixed while outputs can feed later steps', () => {
+  const first = row('daily')
+  const match = row('duel')
+  const binding = { source: first.id, field: 'count', op: 'bind', value: '' }
+  for (const change of [{ binding, target: 'rounds' }, { bindings: { rounds: binding } }, { bindings: { quantity: binding } },
+    { rounds: 0 }, { intervalSec: 60 }]) {
+    const edited = { ...match, ...change }
+    assert.equal(check(first, edited), false)
+    assert.throws(() => compile(plan(first, edited), [], ''), /error.job/)
+  }
+  const next = { ...row('daily'), bindings: { rounds: { ...binding, source: match.id, field: 'actions' } } }
+  assert.equal(check(match, next), true)
+  assert.deepEqual(compile(plan(match, next), [], '').workflow.groups[1].steps[0].bindings, next.bindings)
+})
+
 test('world level tool restores the target for each map after switching and reloading', () => {
   const valley = { ...row('worldLevel'), map: 'sprout-valley', quantity: 5 }
   const city = switchWorldMap(valley, 'felis')

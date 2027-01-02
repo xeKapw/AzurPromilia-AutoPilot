@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { Home, Job } from './model'
-import { farmJobs, farmPreferences, farmShinyLoopKey, readFarmLoop, type FarmLoop, type LoopSource } from './workflowPlan'
+import { farmJobs, farmShinyLoopKey, type FarmLoop, type LoopSource } from './workflowPlan'
+import { readFarmSetup, withAxisPlans, type AxisPlans } from './farmAxisPlans'
+import { t } from './text'
 import { useRouteList } from './map/useRouteList'
 import { report } from './ui'
 import { markForm, readFormChecks, scanStart } from './map/patrolTime'
@@ -49,17 +51,20 @@ export function useFarmShiny(home?: Home) {
   const list = useRouteList(home, 'farm_shiny')
   const { checked } = list
   const forms = useFormChecks()
-  const [loop, setLoop] = useState<FarmLoop>(() => farmPreferences(readFarmLoop(localStorage.getItem(farmShinyLoopKey))))
+  const [{ loop, axes }, setSetup] = useState(() =>
+    readFarmSetup(localStorage.getItem(farmShinyLoopKey), t('farm.defaultPlan')))
   useEffect(() => {
-    try { localStorage.setItem(farmShinyLoopKey, JSON.stringify(loop)) } catch { report(new Error('farm.saveFailed')) }
-  }, [loop])
+    try { localStorage.setItem(farmShinyLoopKey, JSON.stringify({ ...loop, axes })) } catch { report(new Error('farm.saveFailed')) }
+  }, [loop, axes])
   const order = useMemo(() => farmJobs(checked, loop).flatMap(job => job.lines ?? []), [checked, loop])
   return {
     ...list,
     forms,
     order,
     loop,
-    setLoop,
+    axes,
+    setLoop(next: FarmLoop) { setSetup(prev => withAxisPlans(next, prev.axes)) },
+    setAxes(next: AxisPlans) { setSetup(prev => withAxisPlans(prev.loop, next)) },
     jobs(mapId?: string, source: LoopSource = 'task'): Job[] { return farmJobs(checked, loop, mapId, source) },
   }
 }

@@ -1,0 +1,15 @@
+{
+  "id": "example.route",
+  "version": "0.1.0",
+  "title": "路线工作区示例",
+  "author": "APAP SDK",
+  "description": "演示工作区布局、手动确认和路线规则。",
+  "type": "plugin",
+  "game": "azur-promilia",
+  "minHost": "0.0.0",
+  "mapId": "",
+  "locale": "zh-CN",
+  "files": {
+    "plugin.json": "6659356b5237c28f433ff82bdd9045a85525b7cb0e919cc61ba496ac571100ef"
+  }
+}

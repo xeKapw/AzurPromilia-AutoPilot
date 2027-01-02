@@ -7,8 +7,10 @@ namespace Apap.Games.AzurPromilia;
 
 // A manual program can request one built-in job. Only the host can start it after confirmation.
 public sealed record CommunityProgram(string[] Capabilities, Dictionary<string, JsonElement> Actions,
-    JsonElement? View, bool Presets = false, int SchemaVersion = 1, JsonElement[]? Plans = null)
+    JsonElement? View, bool Presets = false, int SchemaVersion = 1, JsonElement[]? Plans = null, string? Workspace = null)
 {
+    public RouteRoutine? Routine { get; init; }
+
     internal static void Require(bool valid, string reason = "community.schema")
     {
         if (!valid) throw new DataError(reason);
@@ -145,10 +147,29 @@ public sealed record CommunityProgram(string[] Capabilities, Dictionary<string, 
                 keys.AddRange(["entry", "nodes", "parameters", "outputs"]);
                 actions.Add("main", p);
             }
+            string? workspace = null;
+            if (p.TryGetProperty("workspace", out var layout))
+            {
+                workspace = layout.GetString();
+                Require(workspace == "chestRoute" && all.ValueKind == JsonValueKind.Object && !presets &&
+                    view.ValueKind == JsonValueKind.Undefined);
+                keys.Add("workspace");
+            }
+            RouteRoutine? routine = null;
+            if (p.TryGetProperty("routine", out var rules))
+            {
+                Require(schemaVersion == 2 && workspace != null);
+                keys.Add("routine");
+                routine = new RouteRoutine(rules);
+            }
             Exact(p, [.. keys]);
             foreach (var action in actions.Values) ValidateAction(action, required, actions, schemaVersion);
             Require(required.SetEquals(caps), "community.permission");
-            return new(caps, actions, view.ValueKind == JsonValueKind.Undefined ? null : view, presets, schemaVersion, plans);
+            if (workspace != null)
+                Require(plans == null && actions.Values.All(a => a.GetProperty("parameters").GetPropertyCount() == 0 &&
+                    a.GetProperty("nodes").GetPropertyCount() == 1 &&
+                    a.GetProperty("nodes").GetProperty(a.GetProperty("entry").GetString()!).GetProperty("op").GetString() == "task.chests"));
+            return new(caps, actions, view.ValueKind == JsonValueKind.Undefined ? null : view, presets, schemaVersion, plans, workspace) { Routine = routine };
         }
         catch (Exception e) when (e is InvalidOperationException or FormatException or KeyNotFoundException or ArgumentException)
         { throw new DataError("community.schema", e); }
@@ -474,6 +495,17 @@ public sealed record CommunityProgram(string[] Capabilities, Dictionary<string, 
                 graph[key] = (0, []);
                 continue;
             }
+            if (op == "task.chests")
+            {
+                Exact(node, "op", "mapId", "limit", "distanceCm", "fanDeg");
+                Require(outputs.GetPropertyCount() == 0 && MapId(node) is "sprout-valley" or "felis");
+                Require(node.GetProperty("limit").GetInt32() is >= 1 and <= 50 &&
+                    node.GetProperty("distanceCm").GetInt32() is >= 100 and <= 180 &&
+                    node.GetProperty("fanDeg").GetInt32() is >= 20 and <= 65);
+                required.Add(op);
+                graph[key] = (0, []);
+                continue;
+            }
             if (op == "task.patrol")
             {
                 Exact(node, "op", "mapId", "routeId");
@@ -609,7 +641,7 @@ public sealed record CommunityProgram(string[] Capabilities, Dictionary<string, 
                 key = node.GetProperty("routes").GetProperty(task?.Status ?? "missing").GetString()!;
                 continue;
             }
-            if (op is "task.patrol" or "nav.goto" or "task.daily" or "task.mail")
+            if (op is "task.chests" or "task.patrol" or "nav.goto" or "task.daily" or "task.mail")
             {
                 Require(Capabilities.Contains(op), "community.permission");
                 return JsonSerializer.SerializeToElement(new { op, status = "confirmation", node = key, values = new { }, observations },

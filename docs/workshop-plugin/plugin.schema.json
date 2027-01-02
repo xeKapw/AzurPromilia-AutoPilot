@@ -13,8 +13,8 @@
         "capabilities": {
           "type": "array",
           "uniqueItems": true,
-          "maxItems": 7,
-          "items": {"enum": ["scene.read", "nav.read", "task.patrol", "nav.goto", "task.read", "task.daily", "task.mail"]}
+          "maxItems": 8,
+          "items": {"enum": ["scene.read", "nav.read", "task.patrol", "task.chests", "nav.goto", "task.read", "task.daily", "task.mail"]}
         },
         "entry": {"$ref": "#/$defs/key"},
         "parameters": {"$ref": "#/$defs/parameters"},
@@ -31,9 +31,11 @@
         "capabilities": {
           "type": "array",
           "uniqueItems": true,
-          "maxItems": 13,
-          "items": {"enum": ["scene.read", "nav.read", "task.patrol", "task.daily", "task.mail", "nav.goto", "task.read", "codex.read", "state.write", "map.layer", "workflow.add", "task.home", "home.revisit"]}
+          "maxItems": 14,
+          "items": {"enum": ["scene.read", "nav.read", "task.patrol", "task.chests", "task.daily", "task.mail", "nav.goto", "task.read", "codex.read", "state.write", "map.layer", "workflow.add", "task.home", "home.revisit"]}
         },
+        "routine": { "$ref": "#/$defs/routeRoutine" },
+        "workspace": { "const": "chestRoute", "description": "独立宝箱线路页。每个手动入口仅含一个 task.chests 节点，参数为空，不与 view 或 presets 同用。" },
         "actions": {
           "type": "object",
           "propertyNames": {"$ref": "#/$defs/key"},
@@ -103,6 +105,7 @@
     }
   ],
   "$defs": {
+    "routeRoutine": {"description":"Local route rules, author-defined approach states and panel layout","type":"object","additionalProperties":false,"required":["version","events","limits","controls","retry","priority"],"properties":{"version":{"const":1},"events":{"type":"object","additionalProperties":false,"required":["order","travel","blocked","hover","ground","enemy","attack","lost","after","journal"],"properties":{"order":{"type":"array","minItems":1,"maxItems":12,"uniqueItems":true,"items":{"type":"string","maxLength":80,"pattern":"^(?:nearest|catalog)$"}},"travel":{"type":"array","minItems":1,"maxItems":12,"uniqueItems":true,"items":{"type":"string","maxLength":80,"pattern":"^(?:!?(?:near|sameArea)(?:\\+!?(?:near|sameArea))*:)?(?:link|teleport)$"}},"blocked":{"type":"array","minItems":1,"maxItems":12,"uniqueItems":true,"items":{"type":"string","maxLength":80,"pattern":"^(?:!?(?:connected|retried|launch)(?:\\+!?(?:connected|retried|launch))*:)?(?:reposition|rescue|review|stop)$"}},"hover":{"type":"array","minItems":1,"maxItems":12,"uniqueItems":true,"items":{"type":"string","maxLength":80,"pattern":"^(?:!?(?:front|last|probed|mountedOnly|other|shifted|persistent|misaligned|box)(?:\\+!?(?:front|last|probed|mountedOnly|other|shifted|persistent|misaligned|box))*:)?(?:orient|probe|scan|land|review|descend|finish)$"}},"ground":{"type":"array","minItems":1,"maxItems":12,"uniqueItems":true,"items":{"type":"string","maxLength":80,"pattern":"^(?:!?(?:front|last|probed|stepped|other)(?:\\+!?(?:front|last|probed|stepped|other))*:)?(?:probe|scan|step|finish)$"}},"enemy":{"type":"array","minItems":1,"maxItems":12,"uniqueItems":true,"items":{"type":"string","maxLength":80,"pattern":"^(?:!?(?:mimic|newBar|blind)(?:\\+!?(?:mimic|newBar|blind))*:)?(?:fight|review|ignore)$"}},"attack":{"type":"array","minItems":1,"maxItems":12,"uniqueItems":true,"items":{"type":"string","maxLength":80,"pattern":"^(?:!?(?:offCenter|skillReady|ultimateReady)(?:\\+!?(?:offCenter|skillReady|ultimateReady))*:)?(?:turn|ultimate|skill|attack)$"}},"lost":{"type":"array","minItems":1,"maxItems":12,"uniqueItems":true,"items":{"type":"string","maxLength":80,"pattern":"^(?:!?(?:quiet|prompt|combat|attacked|expired)(?:\\+!?(?:quiet|prompt|combat|attacked|expired))*:)?(?:pickup|search|wait|review)$"}},"after":{"type":"array","minItems":1,"maxItems":12,"uniqueItems":true,"items":{"type":"string","maxLength":80,"pattern":"^(?:!?(?:confirmed|battle|empty|review)(?:\\+!?(?:confirmed|battle|empty|review))*:)?(?:continue|clearLaunch|teleport)$"}},"journal":{"type":"array","minItems":1,"maxItems":12,"uniqueItems":true,"items":{"type":"string","maxLength":80,"pattern":"^(?:!?(?:detected|battle|empty)(?:\\+!?(?:detected|battle|empty))*:)?(?:empty|review|unconfirmed)$"}}}},"limits":{"type":"object","additionalProperties":false,"required":["linkExtraM","hoverCm","probeMs","rewardMs","lostMs","battleMs","skillMs","maxPress","maxMoves","heightWeight"],"properties":{"linkExtraM":{"type":"integer","minimum":0,"maximum":600},"hoverCm":{"type":"integer","minimum":10,"maximum":150},"probeMs":{"type":"integer","minimum":750,"maximum":2200},"rewardMs":{"type":"integer","minimum":3000,"maximum":12000},"lostMs":{"type":"integer","minimum":1500,"maximum":10000},"battleMs":{"type":"integer","minimum":10000,"maximum":45000},"skillMs":{"type":"integer","minimum":4000,"maximum":15000},"maxPress":{"type":"integer","minimum":1,"maximum":5},"maxMoves":{"type":"integer","minimum":1,"maximum":9},"heightWeight":{"type":"integer","minimum":0,"maximum":200}}},"ui":{"type":"object","additionalProperties":false,"required":["mapOrder","header","details","arrows"],"properties":{"mapOrder":{"type":"array","uniqueItems":true,"minItems":1,"maxItems":2,"items":{"enum":["sprout-valley","felis"]}},"header":{"type":"array","uniqueItems":true,"minItems":3,"maxItems":3,"items":{"enum":["maps","tabs","controls"]}},"details":{"type":"array","uniqueItems":true,"minItems":1,"maxItems":3,"items":{"enum":["identity","coordinates","segment"]}},"arrows":{"enum":["current","off"]}}},"controls":{"type":"array","minItems":1,"maxItems":4,"uniqueItems":true,"items":{"enum":["continue","retry","all","clear"]}},"retry":{"type":"array","minItems":1,"maxItems":3,"uniqueItems":true,"items":{"enum":["unopened","review","empty"]}},"approaches":{"type":"object","minProperties":1,"maxProperties":64,"required":[],"propertyNames":{"type":"string","pattern":"^(?:chest-[0-9]{1,4}-[0-9]{1,9}|tp-[a-z0-9-]{1,20})>chest-[0-9]{1,4}-[0-9]{1,9}$"},"additionalProperties":{"type":"object","additionalProperties":false,"required":["via","extraM","entryM"],"properties":{"via":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":false,"items":{"type":"object","additionalProperties":false,"required":["east","north"],"properties":{"east":{"type":"integer","minimum":-200,"maximum":200},"north":{"type":"integer","minimum":-200,"maximum":200}}}},"extraM":{"type":"integer","minimum":0,"maximum":30},"entryM":{"type":"integer","minimum":0,"maximum":8}}}},"priority":{"type":"array","minItems":0,"maxItems":100,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-zA-Z0-9-]{1,32}$"}},"flow":{"type":"object","minProperties":1,"maxProperties":16,"required":["start"],"propertyNames":{"pattern":"^(?!(?:constructor|prototype)$)[a-z][a-zA-Z0-9_]{0,23}$"},"additionalProperties":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","maxLength":80,"pattern":"^(?:!?(?:flying|ground|near|reachable|tooClose|far|stalled|probed|other|mountedOnly|deepened|stepped|front|last|drift|corrected|rescued|offPad|heightGap)(?:\\+!?(?:flying|ground|near|reachable|tooClose|far|stalled|probed|other|mountedOnly|deepened|stepped|front|last|drift|corrected|rescued|offPad|heightGap))*:)?(?:lower|face|move|nudge|sidestep|restart|reacquire|deepen|search|review|align|measure|descend|lift|orient)(?:@[a-z][a-zA-Z0-9_]{0,23})?$"}}},"tuning":{"type":"object","additionalProperties":false,"required":[],"properties":{"reachCm":{"type":"integer","minimum":140,"maximum":240},"probeDepthCm":{"type":"integer","minimum":50,"maximum":500},"maxCorrections":{"type":"integer","minimum":0,"maximum":2},"reacquireCm":{"type":"integer","minimum":350,"maximum":1200},"landingMoves":{"type":"integer","minimum":1,"maximum":5},"landingExtraMoves":{"type":"integer","minimum":0,"maximum":3},"landingMarginCm":{"type":"integer","minimum":50,"maximum":75},"canopyGapCm":{"type":"integer","minimum":0,"maximum":60},"brakeLeadCm":{"type":"integer","minimum":0,"maximum":100},"fixSpreadCm":{"type":"integer","minimum":20,"maximum":45},"approachMs":{"type":"integer","minimum":8000,"maximum":35000},"movePercent":{"type":"integer","minimum":40,"maximum":90},"settleMs":{"type":"integer","minimum":180,"maximum":600},"ultimateMs":{"type":"integer","minimum":8000,"maximum":30000},"faceRetryMs":{"type":"integer","minimum":60,"maximum":120},"turnBudgetMs":{"type":"integer","minimum":250,"maximum":1200},"chestScorePct":{"type":"integer","minimum":45,"maximum":95}}},"screen":{"type":"array","minItems":1,"maxItems":24,"uniqueItems":false,"items":{"type":"object","additionalProperties":false,"required":["layout","when","items"],"properties":{"layout":{"enum":["row","split","stack","card","grid","tabs","list"]},"when":{"enum":["always","plan","selecting","history","preview","running","focus"]},"items":{"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{"type":"string","maxLength":80,"pattern":"^(?:maps|tabs|points|history|identity|coordinates|segment|summary|controls|selectAll|(?:title|strong|text|muted|badge|button:(?:all|clear|retry|continue|plan|history|locate)):(?:[^{}\\x00-\\x1f]|\\{(?:title|map|taken|total|selected|remaining|segments|number|id|x|y|z|kind|segment|status|attempts|progress|retry)\\})+)$"}}}}}}},
     "plans": {
       "description": "仅 V2。各项 id 唯一，用户预览并逐项确认后加入当前方案。任务只读，不立即运行。",
       "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true,
@@ -344,6 +347,7 @@
             "additionalProperties": false,
             "properties": {
               "label": {"$ref": "#/$defs/dashboardLabel"},
+              "screen": {"type":"array","minItems":1,"maxItems":24,"items":{"type":"object","additionalProperties":false,"required":["layout","when","items"],"properties":{"layout":{"enum":["row","split","card","stack","grid"]},"when":{"const":"always"},"items":{"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{"type":"string","maxLength":80,"pattern":"^(?:field:[a-z][a-z0-9_]{0,31}|(?:title|strong|text|muted|badge):(?:[^{}\\x00-\\x1f]|\\{[a-z][a-z0-9_]{0,31}\\})+)$"}}}}},
               "blocks": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"$ref": "#/$defs/dashboardBlock"}, "uniqueItems": true}
             },
             "required": ["label", "blocks"]
@@ -581,6 +585,18 @@
           "properties": { "op": { "const": "task.mail" } },
           "description": "请求内置邮件附件领取一次，需玩家确认。终点节点，入口 outputs 必须为空。用 task.result 查询实际结果。",
           "required": ["op"]
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "op": { "const": "task.chests" },
+            "mapId": { "$ref": "#/$defs/navMap" },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 50 },
+            "distanceCm": { "type": "integer", "minimum": 100, "maximum": 180 },
+            "fanDeg": { "type": "integer", "minimum": 20, "maximum": 65 }
+          },
+          "description": "本地实验接口。确认后按路线尝试至多 limit 个宝箱点。distanceCm 为水平停距，fanDeg 为单侧转角。终点节点，outputs 为空，暂不支持 task.result。",
+          "required": ["op", "mapId", "limit", "distanceCm", "fanDeg"]
         },
         {
           "type": "object", "additionalProperties": false,

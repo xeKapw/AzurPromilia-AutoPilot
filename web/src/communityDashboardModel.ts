@@ -12,7 +12,7 @@ export type Block = { key: string; label: string } & (
   | { kind: 'note'; text: string }
   | { kind: 'codex' | 'map' }
 )
-export type DashboardView = { source: 'dashboard'; tabs: { label: string; blocks: Block[] }[]; layers: Layer[] }
+export type DashboardView = { source: 'dashboard'; tabs: { label: string; blocks: Block[]; screen?: import('./communityModel').ScreenRow[] }[]; layers: Layer[] }
 export type DashboardState = Record<string, boolean | number | string | number[] | string[]>
 
 export function initialDashboard(view: DashboardView) {

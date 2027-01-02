@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react'
-import type { FarmOverrides, Route } from './model'
+import type { FarmAxis } from './model'
+import { EditorHelp } from './map/EditorHelp'
 import { t } from './text'
 import { Segments } from './ui'
 import { battleKeys, skillRecovery } from './workflowPlan'
@@ -16,8 +17,8 @@ function title(key: string) {
   return key.startsWith('wait:') ? t('farm.pauseTime', { n: key.slice(5) }) : key
 }
 
-export function BattleAxis({ axis = ['attack'], onChange, combo = false }: {
-  axis?: string[]; onChange: (keys: string[]) => void; combo?: boolean
+export function BattleAxis({ axis = ['attack'], onChange, combo = false, compact = false }: {
+  axis?: string[]; onChange: (keys: string[]) => void; combo?: boolean; compact?: boolean
 }) {
   const [seconds, change] = useState('0.5')
   const full = axis.length >= (combo ? 24 : 48)
@@ -35,11 +36,10 @@ export function BattleAxis({ axis = ['attack'], onChange, combo = false }: {
         onClick={() => onChange([...axis, 'wait:' + Math.round(wait * 1000) / 1000])}>+ {t('farm.waitStep')}</button>
       <button type="button" onClick={() => onChange(['attack'])}>{t('farm.reset')}</button>
     </div>
-    {!combo && <small>{t('farm.axisHelp')}</small>}
+    {!combo && !compact && <small>{t('farm.axisHelp')}</small>}
   </>
 }
 
-type Preset = NonNullable<Route['farmOptions']>
 export function DeathRetry({ count, change }: { count: number; change: (count: number) => void }) {
   return <label>{t('farm.deathRetryCount')}
     <select value={count} onChange={e => change(Number(e.target.value))}>
@@ -57,9 +57,9 @@ function readCombo(raw: unknown) {
   return keys.length ? keys.slice(0, 24) : undefined
 }
 
-export function BattleFields({ preset, options, patch, option, children }: {
-  preset: Preset; options: Record<string, unknown>; patch: (change: FarmOverrides) => void
-  option: (key: string, value: unknown) => void; children: ReactNode
+export function BattleFields({ preset, options, patch, option, target, children }: {
+  preset: FarmAxis; options: Record<string, unknown>; patch: (change: Partial<FarmAxis>) => void
+  option: (key: string, value: unknown) => void; target?: ReactNode; children: ReactNode
 }) {
   const chosen = options.smart_mash_chars
   const selected = Array.isArray(chosen) ? [...new Set(chosen.map(Number).filter(n => slots.includes(n)))] : [1]
@@ -97,12 +97,13 @@ export function BattleFields({ preset, options, patch, option, children }: {
   }
   return <div className="farm-options">
       <div className="axis-mode">
+        {target}
         <Segments label={t('farm.axis')} value={preset.smart ? 'smart' : 'manual'}
           items={(['smart','manual'] as const).map(key => ({ key, title: t('farm.' + key) }))}
           onChange={key => patch({ smart: key === 'smart' })}/>
+        <EditorHelp label={t('farm.axis')}>{t(preset.smart ? 'farm.simple' : 'farm.axisHelp')}</EditorHelp>
       </div>
-      {preset.smart ? <small>{t('farm.simple')}</small> :
-        <BattleAxis axis={preset.axis} onChange={axis => patch({axis})}/>}
+      {!preset.smart && <BattleAxis compact axis={preset.axis} onChange={axis => patch({axis})}/>}
       {preset.smart && <section className="axis-section">
         <h3>{t('farm.rotation')}</h3>
         <div className="farm-options">
@@ -130,8 +131,7 @@ export function BattleFields({ preset, options, patch, option, children }: {
         </div>
       </section>}
       <section className="axis-section axis-recovery">
-        <h3>{t('farm.slotTimes')}</h3>
-        <small>{t('farm.slotTimesHint')}</small>
+        <h3>{t('farm.slotTimes')} <EditorHelp label={t('farm.slotTimes')}>{t('farm.slotTimesHint')}</EditorHelp></h3>
         <div className="slot-grid">{slots.map(i =>
           <div key={i} className="farm-strip slot-times">
             <span>{t('farm.slotNumber', { n: i })}</span>

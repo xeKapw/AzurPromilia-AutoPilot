@@ -54,6 +54,7 @@
 
 .farm-panel .route-check input { width: 16px; height: 16px; accent-color: var(--accent); }
 .farm-panel .farm-held { font-size: 11px; flex: none; color: var(--green-text); }
+.farm-panel .farm-axis-tag { flex: none; font-size: 11px; border-radius: 6px; padding: 2px 5px; color: var(--green-text); background: var(--active); }
 .farm-panel .job-buttons .button { min-width: 0; font-size: 12px; gap: 5px; padding-inline: 9px; }
 .farm-panel .patrol-selection b { color: var(--green-text); font-variant-numeric: tabular-nums; }
 .farm-panel .route-card.with-stations {
@@ -86,7 +87,27 @@
 .farm-station-grid button:is(:hover, [aria-current=true]) svg { color: var(--green-text); }
 .farm-preview { display: grid; gap: 3px; font-size: 12px; grid-template-columns: minmax(0,1fr); }
 .farm-preview .link { justify-self: start; font-size: inherit; }
-.farm-summary { font-size: 12px; color: var(--sub); }
+.farm-summary, .axis-toolbar, .axis-selector { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.farm-summary { font-size: 12px; color: var(--sub); flex-wrap: wrap; gap: 5px 10px; }
+.axis-selector { flex: 1; font-weight: 600; white-space: nowrap; }
+.farm-summary .axis-selector { flex-basis: 156px; }
+.axis-selector :is(input,select) { min-width: 0; width: 0; flex: 1; color: var(--ink); text-overflow: ellipsis; }
+.farm-summary .axis-selector select { height: 30px; padding-block: 0; }
+.axis-toolbar { flex-wrap: wrap; gap: 6px; }
+.axis-toolbar strong { overflow-wrap: anywhere; }
+.axis-toolbar .axis-selector { flex-basis: 210px; }
+.axis-toolbar [role=alert] { flex-basis: 100%; }
+.axis-toolbar :is(.button,input) { height: 30px; padding-block: 0; font-size: 13px; }
+.axis-content { min-width: 0; padding: 0; margin: 0; border: 0; display: grid; grid-template-columns: minmax(0,1fr); gap: 10px; }
+.axis-content .axis-scope { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 10px; }
+.axis-content .axis-mode, .axis-content .axis-recovery h3, .axis-content .farm-trio > span { display: flex; align-items: center; gap: 6px; }
+.axis-content .axis-target { flex: 0 0 32%; margin-right: 12px; }
+.axis-content .axis-mode > .segments { flex: 1; }
+.farm-settings .route-battle .axis-target .segments button[aria-pressed=true] { background: var(--accent); color: white; }
+@media (max-width: 500px) {
+  .axis-content .axis-mode { flex-wrap: wrap; }
+  .axis-content .axis-target { flex-basis: 100%; margin: 0; }
+}
 .farm-panel .shade { position: fixed; }
 .farm-panel .dialog { display: flex; flex-direction: column; width: min(560px,100%); max-height: min(88vh,780px); }
 .farm-panel .dialog-body { min-height: 0; overflow: auto; }

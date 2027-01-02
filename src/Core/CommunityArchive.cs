@@ -23,6 +23,18 @@ public sealed record CommunityArchive(PackManifest Manifest, JsonElement Program
 
     public static CommunityArchive Parse(byte[] bytes, string game, Version host, string locale, bool published)
     {
+        var archive = ParsePackage(bytes, published);
+        var spec = archive.Manifest;
+        if (game != spec.Game || spec.Locale != locale || new Version(spec.MinHost) > host)
+            throw new DataError("pack.compatibility");
+        return archive;
+    }
+
+    // Authors can submit for another client version or locale without installing the package.
+    public static CommunityArchive ParseSubmission(byte[] bytes) => ParsePackage(bytes, true);
+
+    private static CommunityArchive ParsePackage(byte[] bytes, bool published)
+    {
         try
         {
             if (bytes.Length > Limit) throw new DataError("community.archive");
@@ -51,8 +63,6 @@ public sealed record CommunityArchive(PackManifest Manifest, JsonElement Program
                 !Label(spec.Description, 500)) throw new DataError("community.schema");
             if (published && (spec.MinHost == "0.0.0" || spec.Id.StartsWith("example.", StringComparison.Ordinal)))
                 throw new DataError("community.localOnly");
-            if (game != spec.Game || spec.Locale != locale || new Version(spec.MinHost) > host)
-                throw new DataError("pack.compatibility");
             return new(spec, JsonElement.Parse(body, Strict), Hash(bytes), Hash(manifest));
         }
         catch (JsonException e) { throw new DataError("community.schema", e); }

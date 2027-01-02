@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Apap.Plugins.KiboDuel</RootNamespace>
+    <AssemblyName>Apap.Plugins.KiboDuel</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../Core/Core.csproj" />
+    <ProjectReference Include="../../Games/AzurPromilia/AzurPromilia.csproj" />
+  </ItemGroup>
+</Project>

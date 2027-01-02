@@ -22,7 +22,7 @@ INVITED = set(os.getenv("APAP_PLUGIN_AUTHORS", "").split(","))
 
 
 def plugin_author(user):
-    return bool(user and (user["is_admin"] or str(user["id"]) in INVITED))
+    return bool(user and (user["is_admin"] or "*" in INVITED or str(user["id"]) in INVITED))
 
 
 @contextmanager

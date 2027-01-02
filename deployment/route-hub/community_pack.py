@@ -10,7 +10,15 @@ import sys
 import zipfile
 import zlib
 
+if __package__:
+    from . import community_api
+else:
+    import community_api
+
 LIMIT = 512 * 1024
+TEMPLATES = ("material-plan", "codex-list", "home-drafts", "world-ready", "scene-guide", "world-signals",
+             "map-check", "patrol-request", "goto-check", "patrol-followup", "reward-check", "dashboard-map",
+             "material-run", "home-assistant", "chest-direct")
 FILES = ("manifest.json", "plugin.json")
 VERSION = r"(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}"
 IDENT = r"[a-zA-Z][a-zA-Z0-9_]{0,31}"
@@ -197,6 +205,13 @@ def action(a, actions, named=False, version=1):
             check(not outputs, path)
             required.add(op)
             edges[key] = (0, location(node, params, path, []))
+        elif op == "task.chests":
+            obj(node, path, "op", "mapId", "limit", "distanceCm", "fanDeg")
+            check(not outputs and node["mapId"] in MAPS, path)
+            for field, low, high in (("limit", 1, 50), ("distanceCm", 100, 180), ("fanDeg", 20, 65)):
+                check(type(node[field]) is int and low <= node[field] <= high, path + "." + field)
+            required.add(op)
+            edges[key] = (0, [])
         elif op == "task.patrol":
             obj(node, path, "op", "mapId", "routeId")
             check(not outputs and node["mapId"] in MAPS and isinstance(node["routeId"], str)
@@ -361,7 +376,7 @@ def dashboard(view):
     keys, required, maps = set(), {"state.write"}, 0
     for i, tab in enumerate(tabs):
         path = f"view.tabs[{i}]"
-        obj(tab, path, "label", "blocks")
+        obj(tab, path, "label", "blocks", *(["screen"] if isinstance(tab, dict) and "screen" in tab else []))
         label(tab["label"], path + ".label")
         blocks = tab["blocks"]
         check(isinstance(blocks, list) and 1 <= len(blocks) <= 16, path + ".blocks")
@@ -371,6 +386,8 @@ def dashboard(view):
                 maps += 1
             elif kind == "codex":
                 required.add("codex.read")
+        if "screen" in tab:
+            community_api.validate_dashboard_screen(tab, path, obj, check, unique, label)
     check(maps == int(bool(layers)), "view.layers")
     if layers:
         dashboard_layers(layers)
@@ -409,7 +426,7 @@ def plan_permissions(plans):
     return required
 
 
-def validate(m, p, public=False):
+def validate(m, p, public=False, *, hub=False):
     obj(m, FILES[0], "id", "version", "title", "author", "description", "type", "game", "minHost", "mapId", "locale", "files")
     for key in ("id", "version", "minHost", "author", "title", "description"):
         label(m[key], key, 500 if key == "description" else 80)
@@ -420,7 +437,7 @@ def validate(m, p, public=False):
     check(not public or (m["minHost"] != "0.0.0" and not m["id"].startswith("example.")), "minHost/id", "localOnly")
     version = obj(p, FILES[1]).get("schemaVersion")
     check(integer(version) and version in (1, 2), "schemaVersion")
-    caps = set() if p.get("capabilities") == [] else unique(p.get("capabilities"), "capabilities", 13 if version == 2 else 9)
+    caps = set() if p.get("capabilities") == [] else unique(p.get("capabilities"), "capabilities", 14 if version == 2 else 10)
     keys = ["schemaVersion", "capabilities"]
     required = set()
     if "view" in p:
@@ -443,6 +460,17 @@ def validate(m, p, public=False):
         check(version == 2, "plans")
         keys.append("plans")
         required.update(plan_permissions(p["plans"]))
+    if "routine" in p:
+        check(version == 2 and p.get("workspace") == "chestRoute", "routine")
+        keys.append("routine")
+        if hub:
+            community_api.check_payload(p["routine"], check)
+        else:
+            spec = parse((docs() / "plugin.schema.json").read_bytes())["$defs"]["routeRoutine"]
+            community_api.validate_routine(p["routine"], spec, check)
+    if "workspace" in p:
+        keys.append("workspace")
+        check(p["workspace"] == "chestRoute" and "actions" in p and "presets" not in p and "plans" not in p and "view" not in p, "workspace")
     if "actions" in p:
         keys.append("actions")
         if "presets" in p:
@@ -453,6 +481,10 @@ def validate(m, p, public=False):
         for key, a in fields(p["actions"], "actions", 8):
             check(obj(a, key).get("sources") == ["manual"], key)
             label(a.get("label"), key)
+            if "workspace" in p:
+                nodes = obj(a.get("nodes"), key)
+                check(a.get("parameters") == {} and len(nodes) == 1 and
+                      obj(next(iter(nodes.values())), key).get("op") == "task.chests", "workspace")
             try:
                 body = {k: val for k, val in a.items() if k not in ("sources", "label")}
                 required.update(action(body, p["actions"], named=True, version=version))
@@ -463,6 +495,8 @@ def validate(m, p, public=False):
         required.update(action({k: val for k, val in p.items() if k not in keys}, {"main": p}, version=version))
         keys.extend(["entry", "nodes", "parameters", "outputs"])
     obj(p, FILES[1], *keys)
+    check(not public or "task.chests" not in caps or ("routine" in p and caps == {"task.chests"}),
+          "task.chests", "localOnly")
     check(caps == required, "capabilities (expected " + json.dumps(sorted(required)) + ")", "permission")
 
 
@@ -484,7 +518,7 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def read_plugin(data, public=True):
+def read_plugin(data, public=True, *, hub=False):
     check(len(data) <= LIMIT, "ZIP", "archive")
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as z:
@@ -497,7 +531,7 @@ def read_plugin(data, public=True):
         raise ValueError("community.archive · ZIP") from exc
     m, p = parse(manifest), parse(body)
     check(obj(m, FILES[0]).get("files") == {FILES[1]: digest(body)}, FILES[1], "digest")
-    validate(m, p, public)
+    validate(m, p, public, hub=hub)
     return m, p, digest(manifest)
 
 
@@ -515,16 +549,9 @@ def build(folder):
             z.writestr(zipfile.ZipInfo(name), data, compress_type=zipfile.ZIP_DEFLATED)
     return buf.getvalue()
 
-
-TEMPLATES = ("material-plan", "codex-list", "home-drafts", "world-ready", "scene-guide", "world-signals",
-             "map-check", "patrol-request", "goto-check", "patrol-followup", "reward-check", "dashboard-map",
-             "material-run", "home-assistant")
-
-
 def docs():
     local = Path(__file__).resolve().with_name("workshop-plugin")
     return local if local.is_dir() else Path(__file__).resolve().parents[2] / "docs" / "workshop-plugin"
-
 
 def initialize(folder, template, package_id, title, author):
     check(template in TEMPLATES, "template")
@@ -538,7 +565,6 @@ def initialize(folder, template, package_id, title, author):
         with (folder / name).open("xb") as file:
             file.write(content)
 
-
 def load(source, public=False):
     source = Path(source)
     if source.is_dir():
@@ -549,10 +575,8 @@ def load(source, public=False):
     meta, program, _ = read_plugin(data, public)
     return meta, program, data
 
-
 def entries(program):
     return program.get("actions", {"main": program} if "entry" in program else {})
-
 
 def describe(program):
     result = {}
@@ -569,10 +593,10 @@ def describe(program):
                         "results": [{"node": k, "action": n["action"], "sourceNode": n["node"],
                                      "maxAgeSec": n.get("maxAgeSec", 3600)}
                                     for k, n in item["nodes"].items() if n["op"] == "task.result"],
+                        "chests": [{"node": k, **n} for k, n in item["nodes"].items() if n["op"] == "task.chests"],
                         "patrols": [{"node": k, "mapId": n["mapId"], "routeId": n["routeId"]}
                                     for k, n in item["nodes"].items() if n["op"] == "task.patrol"]}
     return result
-
 
 def call(program, name, args):
     """Only call an action from a package validated by load(). Never opens a device."""
@@ -606,7 +630,6 @@ def call(program, name, args):
         key = node["onTrue"] if evaluate(node["condition"]) else node["onFalse"]
     raise ValueError("community.graph · entry")
 
-
 def host_query(host, arg, feature):
     host = Path(host).resolve()
     exe = host / "APAP-NEXT.exe"
@@ -623,7 +646,6 @@ def host_query(host, arg, feature):
     check(proc.returncode == 0, result.get("kind", "host"), "probe")
     return result
 
-
 def routes(host):
     """Discover bundled patrol targets without starting a workbench or opening a player profile."""
     result = obj(host_query(host, "--routes", "navMap"), "routes", "routes")
@@ -633,7 +655,6 @@ def routes(host):
         check(route["mapId"] in MAPS and isinstance(route["routeId"], str)
               and re.fullmatch(r"builtin-[0-9a-f]{12}", route["routeId"]), "route", "probe")
     return result
-
 
 def probe(image, host):
     """Inspect an author's still image with an explicitly selected local APAP NEXT build."""
@@ -647,10 +668,8 @@ def probe(image, host):
            and all(type(v) is bool for v in signals.values())), "signals", "probe")
     return result
 
-
 def api(name=None):
     """Return the interface list or one self-contained schema and a working example."""
-    import community_api
 
     schema = parse((docs() / "plugin.schema.json").read_bytes())
     catalog = community_api.interfaces(schema, REWARDS)
@@ -666,13 +685,15 @@ def api(name=None):
                 "referenceFields": REF_FIELDS, "requiresFallback": FALLBACK_FIELDS}
     check(name in catalog, name, "unknownApi")
     spec, permissions = catalog[name]
-    template = {"plans": "material-run", "view.dashboard": "dashboard-map", "view.codex": "codex-list", "view.draft": "home-drafts",
+    template = {"route.routine": "chest-direct", "plans": "material-run", "view.dashboard": "dashboard-map", "view.codex": "codex-list", "view.draft": "home-drafts",
                 "scene.wait": "world-ready", "scene.select": "scene-guide", "scene.match": "world-signals",
-                "nav.locate": "map-check", "task.patrol": "patrol-request",
+                "nav.locate": "map-check", "task.patrol": "patrol-request", "task.chests": "chest-direct",
                 "nav.goto": "goto-check", "task.result": "goto-check",
                 **{op: "reward-check" for op in REWARDS}}.get(name, "material-plan")
     _, program, _ = load(docs() / template)
-    if name == "plans":
+    if name == "route.routine":
+        example = program["routine"]
+    elif name == "plans":
         example = program["plans"]
     elif name.startswith("view."):
         example = program["view"]
@@ -683,27 +704,15 @@ def api(name=None):
     return {"name": name, **details(name, permissions), "template": template, "example": example,
             "schema": community_api.standalone(schema, spec)}
 
-
 def sdk(out):
-    guide = docs() / "AGENT.md"
-    files = {"community_pack.py": Path(__file__), "AGENTS.md": guide if guide.is_file() else docs().parent / "AGENTS.md"}
-    files["community_api.py"] = Path(__file__).with_name("community_api.py")
-    for name in ("plugin.schema.json", "manifest.schema.json", "dashboard.md", "plans.md"):
-        files["workshop-plugin/" + name] = docs() / name
-    for template in TEMPLATES:
-        load(docs() / template)
-        for name in FILES:
-            files[f"workshop-plugin/{template}/{name}"] = docs() / template / name
-    content = {name: path.read_bytes() for name, path in files.items()}
-    content["api.json"] = json.dumps(api(), indent=2).encode()
-    with zipfile.ZipFile(out, "x") as archive:
-        for name, raw in content.items():
-            archive.writestr(zipfile.ZipInfo(name), raw, compress_type=zipfile.ZIP_DEFLATED)
+    community_api.bundle(out, Path(__file__), docs(), load, TEMPLATES, FILES, api())
 
 
 if __name__ == "__main__":
+    if sys.flags.isolated:
+        sys.path.append(str(Path(__file__).resolve().parent))
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("command", choices=["api", "init", "inspect", "call", "probe", "routes", "check", "preview", "pack", "sdk"])
+    cli.add_argument("command", choices=["decide", "api", "init", "inspect", "call", "probe", "routes", "check", "preview", "pack", "sdk"])
     cli.add_argument("source", nargs="?", help="source folder, ZIP, interface name for api or screenshot for probe")
     cli.add_argument("--host", type=Path, help="trusted APAP NEXT directory for probe or routes")
     cli.add_argument("entry", nargs="?", help="action name for call")
@@ -716,7 +725,7 @@ if __name__ == "__main__":
     cli.add_argument("--title")
     cli.add_argument("--author")
     args = cli.parse_args()
-    structured = args.json or args.command in ("api", "inspect", "call", "probe", "routes")
+    structured = args.json or args.command in ("decide", "api", "inspect", "call", "probe", "routes")
     if structured:
         sys.stdout.reconfigure(encoding="utf-8")
 
@@ -740,7 +749,7 @@ if __name__ == "__main__":
             sdk(args.out)
             emit({"file": str(args.out), "sha256": digest(args.out.read_bytes())})
             sys.exit(0)
-        if (args.entry is not None) != (args.command == "call"):
+        if (args.entry is not None) != (args.command in ("call", "decide")):
             cli.error("call requires one action name after the source")
         if args.command == "api":
             emit(api(args.source))
@@ -753,13 +762,16 @@ if __name__ == "__main__":
                 cli.error("init requires a new directory, --id, --title and --author. Local only.")
             initialize(args.source, args.template, args.id, args.title, args.author)
         m, p, data = load(args.source, args.public)
+        if args.command == "decide":
+            emit(community_api.decide(p, args.entry, parse(args.args.encode("utf-8")), check))
+            sys.exit(0)
         if args.command == "call":
             emit(call(p, args.entry, parse(args.args.encode("utf-8"))))
             sys.exit(0)
         summary = {"schemaVersion": p["schemaVersion"], "id": m["id"], "version": m["version"], "title": m["title"],
                    "capabilities": p["capabilities"], "sha256": digest(data)}
         if args.command == "inspect":
-            summary.update(plans=p.get("plans", []), actions=describe(p), view=p.get("view"),
+            summary.update(routine=p.get("routine"), plans=p.get("plans", []), actions=describe(p), view=p.get("view"),
                            presets=p.get("presets", False))
         if args.command == "preview":
             if args.out:

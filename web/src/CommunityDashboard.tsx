@@ -1,3 +1,4 @@
+import { PluginScreen } from './PluginScreen'
 import { useState } from 'react'
 import { ArrowDown, ArrowUp, ArrowUpDown, Star } from 'lucide-react'
 import { mapName, t } from './text'
@@ -124,7 +125,7 @@ function Content({ block, view, state, edit, entries, preview }: Props & { block
     case 'checklist': {
       const checked = value as number[]
       return <>
-        <small>{t('community.checked', { count: checked.length, total: block.choices.length })}</small>
+        <small>{t('community.checklistProgress', { count: checked.length, total: block.choices.length })}</small>
         <progress aria-label={label} value={checked.length} max={block.choices.length}/>
         <div className="cd-scroll">{block.choices.map((choice, i) => <label key={i} className="cd-row">
           <input type="checkbox" checked={checked.includes(i)} onChange={() => change(toggleItem(checked, i))}/>
@@ -150,14 +151,24 @@ function Content({ block, view, state, edit, entries, preview }: Props & { block
 export function Dashboard(props: Props) {
   const [tab, select] = useState(0)
   const { tabs } = props.view
+  const { blocks, screen } = tabs[tab]
+  const fields = blocks.map(block => <section key={block.key} className={'cd-block cd-' + block.kind}>
+    <h3>{block.label}</h3><Content {...props} block={block}/>
+  </section>)
+  const values = Object.fromEntries(blocks.map(block => {
+    const value = props.state[block.key]
+    return [block.key, Array.isArray(value) ? value.length :
+      block.kind === 'select' ? block.choices[Number(value)] :
+      block.kind === 'note' ? block.text : block.kind === 'table' ? block.rows.length :
+      typeof value === 'boolean' ? (value ? '✓' : '–') : Number.isNaN(value) ? '' : value]
+  }))
   return <div className="community-dashboard stack">
     <style>{styles}</style>
     <div className="community-options">{tabs.map(({ label, blocks }, i) =>
       <button key={i} aria-pressed={i === tab} onClick={() => select(i)}>{label}
         {blocks.some(b => invalidField(b, props.state[b.key])) && <b className="danger">!</b>}</button>)}</div>
-    {tabs[tab].blocks.map(block => <section key={block.key} className={'cd-block cd-' + block.kind}>
-      <h3>{block.label}</h3><Content {...props} block={block}/>
-    </section>)}
+    {screen ? <PluginScreen key={tab} rows={screen} visible={new Set()} data={values}
+      widgets={Object.fromEntries(blocks.map((block, i) => ['field:' + block.key, fields[i]]))}/> : fields}
   </div>
 }
 

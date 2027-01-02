@@ -1,6 +1,7 @@
 using Apap.Core;
 using Apap.Games.AzurPromilia;
 using Apap.Games.AzurPromilia.Base;
+using Apap.Games.AzurPromilia.Vision;
 
 namespace Apap.Plugins.Farm;
 
@@ -123,11 +124,26 @@ public sealed class Farm : IActivity
         if (!_logged)
         {
             if (!_borrowed) _game.Farming.Start(run, _authored, _version);
-            run.Stage("farm.begin", $"{_route.Name} · smart={_job.FarmSettings?.Smart ?? _job.Smart} · soft={_job.Soft} · dwell={_job.Dwell} · collect={_job.Collect}");
+            run.Stage("farm.begin", $"{_route.Name} · smart={(_job.FarmSettings?.Smart != null ? _route.FarmOptions?.Smart : _job.Smart)} · soft={_job.Soft} · dwell={_job.Dwell} · collect={_job.Collect}");
             if (_job.DeathRetryCount > 0 && _route.HealingPin(null) == null) run.Stage("farm.noHealingPin");
             _logged = true;
         }
         if (_healing != null) return await HealAsync(frame, run, cancel).ConfigureAwait(false);
+        if (_game.StationCheck is { Pending: true } map && _camp is { } bound)
+        {
+            var check = await _game.CheckStationAsync(frame, run, cancel).ConfigureAwait(false);
+            if (check != ChallengeResult.Waiting && _until != 0 && !bound.Waiting) _until += map.DurationMs;
+            if (_game.SpecialSeen) return StepResult.Review;
+            if (_game.Revivals != _revivals || _game.FallenParty != 0 || _game.BattleError != null)
+                return BattleResult(run) ?? StepResult.Continue;
+            if (check == ChallengeResult.Interrupted) return StepResult.Review;
+            if (check == ChallengeResult.Exhausted)
+            {
+                run.Stage("farm.dailyFull", bound.Subject);
+                return FinishCamp(run);
+            }
+            return check == ChallengeResult.Waiting ? StepResult.Continue : BattleResult(run) ?? StepResult.Continue;
+        }
         int index = _next % _route.Points.Length;
         var point = _route.Points[index];
         var anchor = _circuits.GetValueOrDefault(index) ?? point;
@@ -248,7 +264,7 @@ public sealed class Farm : IActivity
                 _until = resume;
                 _target = resume != 0;
                 if (anchor.Station != null) _game.WatchStation(anchor, _camp?.Site, _camp?.ObserveAfter ?? 0,
-                    BorrowedStation ?? (_route, _next));
+                    BorrowedStation ?? (_route, _next), _camp == null ? null : Entry(_camp.Site));
                 run.Status(resume == 0 ? "farm.travel" : "farm.waiting");
                 return StepResult.Continue;
             }
@@ -321,7 +337,7 @@ public sealed class Farm : IActivity
                 {
                     visit.Reached = true;
                     if (visit.Done(Today(run, visit))) return FinishCamp(run);
-                    _game.WatchStation(anchor, visit.Site, visit.ObserveAfter);
+                    _game.WatchStation(anchor, visit.Site, visit.ObserveAfter, challenge: Entry(visit.Site));
                     if (visit.Waiting) return WaitForBoss(run, visit);
                 }
                 else _game.WatchStation(anchor, null, departure: BorrowedStation ?? (_route, _next));
@@ -406,6 +422,7 @@ public sealed class Farm : IActivity
                 _game.StartHealing(_healing, pin, _game.FallenParty, run);
                 return StepResult.Continue;
             }
+            if (_game.StationCheck is { Pending: true }) return StepResult.Continue;
             if (_game.BossUnconfirmed && _camp != null)
             {
                 run.Release();
@@ -458,13 +475,15 @@ public sealed class Farm : IActivity
     private static int Today(RunContext run, BossCamp camp) =>
         run.Journal.Completions(camp.Subject, GameDay.Today).Count;
 
+    private KiboSite Entry(WorldPoint site) => _sites[Array.IndexOf(_bosses, site)];
+
     private void BindStation(RunContext run, Waypoint anchor, int index)
     {
         if (!ReferenceEquals(_camp?.Anchor, anchor) && anchor.Station is { } area)
         {
             if (area.ResolveBoss(anchor.Position, _bosses) is { } site)
             {
-                var entry = _sites[Array.IndexOf(_bosses, site)];
+                var entry = Entry(site);
                 int end = index;
                 while (_next < _route.Points.Length && _circuits.TryGetValue(end + 1, out var next) &&
                        ReferenceEquals(anchor, next)) end++;
@@ -486,6 +505,11 @@ public sealed class Farm : IActivity
         _game.Farming.Boss(camp.Anchor, camp.Subject, now, "normal", camp.Interval);
         camp.Kills++;
         run.Stage("farm.bossKill", $"{camp.Subject} · {camp.Kills}/{camp.Area.BossCampKills} · {today}");
+        if (_game.StationCheck is { Exhausted: true })
+        {
+            run.Stage("farm.dailyFull", camp.Subject);
+            return FinishCamp(run);
+        }
         camp.ResumeWait(run.NowMs, 0);
         _game.WatchStation(camp.Anchor, camp.Done(today) ? null : camp.Site, camp.ObserveAfter);
         if (!camp.Reached) return StepResult.Continue;

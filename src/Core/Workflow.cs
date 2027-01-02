@@ -117,9 +117,13 @@ public sealed record Workflow(string Plan, string Name, string Clock, FlowGroup[
         int index = 0;
         foreach (var step in Groups.SelectMany(g => g.Steps))
         {
+            var batch = jobs.Skip(index).Take(step.Count);
             var spec = step.Count == 0 ? null : specs.Single(s => s.Id == jobs[index].Plugin);
-            if (jobs.Skip(index).Take(step.Count).Any(j => j.Community != null) &&
+            if (batch.Any(j => j.Community != null) &&
                 (step.Count != 1 || step.Repeats != 1 || step.Inputs().Any())) throw new DataError("community.permission");
+            // Resolve applies the same binding to every job in the step, including multi-map batches.
+            if (step.Inputs().Any() && batch.Any(job => !specs.Single(s => s.Id == job.Plugin).AllowsBindings))
+                throw new DataError("wf.invalidVariable");
             step.When?.Validate(prior);
             if (step.When != null && step.Rules != null || step.Binding != null && step.Bindings != null ||
                 step.Path?.Length > 8) throw new DataError("wf.invalidVariable");
@@ -141,7 +145,7 @@ public sealed record Workflow(string Plan, string Name, string Clock, FlowGroup[
                 string type = target switch
                 {
                     "seconds" when spec == null => "seconds",
-                    "rounds" when spec != null && !jobs.Skip(index).Take(step.Count).Any(j => j.MillUntilEmpty) => "int",
+                    "rounds" when spec != null && !batch.Any(j => j.MillUntilEmpty) => "int",
                     "quantity" when spec?.Fields.Contains("quantity") == true => "int",
                     "rescan" when spec?.Fields.Contains("rescan") == true => "bool",
                     "high" when spec?.Fields.Contains("preferHighQuality") == true => "bool",

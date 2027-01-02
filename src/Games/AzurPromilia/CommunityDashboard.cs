@@ -18,6 +18,56 @@ public static class CommunityDashboard
         Require(Label(obj.GetProperty("label").GetString()));
     }
 
+    internal static void ValidateScreen(JsonElement screen, string[]? blocks = null)
+    {
+        Require(screen.GetArrayLength() is >= 1 and <= 24);
+        string[] layouts = ["row","split","stack","card","grid","tabs","list"];
+        string[] conditions = ["always","plan","selecting","history","preview","running","focus"];
+        string[] widgets = ["maps","tabs","points","history","identity","coordinates","segment","summary","controls","selectAll"];
+        string[] commands = ["all","clear","retry","continue","plan","history","locate"];
+        string[] fields = ["title","map","taken","total","selected","remaining","segments","number","id","x","y","z","kind","segment","status","attempts","progress","retry"];
+        HashSet<string> lists = [];
+        HashSet<string> placed = [];
+        if (blocks != null)
+        {
+            layouts = ["row","split","stack","card","grid"];
+            conditions = ["always"];
+            commands = widgets = [];
+            fields = blocks;
+        }
+        foreach (var group in screen.EnumerateArray())
+        {
+            CommunityArchive.Exact(group, "layout", "when", "items");
+            string layout = group.GetProperty("layout").GetString()!;
+            string when = group.GetProperty("when").GetString()!;
+            Require(layouts.Contains(layout) && conditions.Contains(when));
+            var items = List(group.GetProperty("items"), 8);
+            foreach (string item in items)
+            {
+                if (blocks != null && item.StartsWith("field:", StringComparison.Ordinal))
+                {
+                    Require(blocks.Contains(item[6..]) && placed.Add(item[6..]));
+                    continue;
+                }
+                if (layout == "list")
+                {
+                    Require(items.Length == 1 && lists.Add(item) &&
+                        (item == "points" && when == "plan" || item == "history" && when == "history"));
+                    continue;
+                }
+                if (widgets.Contains(item) && item is not ("points" or "history")) continue;
+                var parts = item.Split(':', 3);
+                bool button = parts[0] == "button";
+                Require(button ? parts.Length == 3 && commands.Contains(parts[1]) :
+                    parts.Length >= 2 && parts[0] is "title" or "strong" or "text" or "muted" or "badge");
+                string text = button ? parts[2] : item[(item.IndexOf(':') + 1)..];
+                Require(CommunityArchive.Label(text) && !Regex.Replace(text, @"\{([a-z0-9_]+)\}",
+                    m => fields.Contains(m.Groups[1].Value) ? "" : m.Value).Any(c => c is '{' or '}'));
+            }
+        }
+        Require(blocks == null || placed.Count == blocks.Length);
+    }
+
     internal static void Validate(JsonElement view, HashSet<string> required)
     {
         Exact(view, "source", "tabs", "layers");
@@ -27,7 +77,8 @@ public static class CommunityDashboard
         int maps = 0;
         foreach (var tab in tabs.EnumerateArray())
         {
-            Exact(tab, "label", "blocks");
+            bool custom = tab.TryGetProperty("screen", out var screen);
+            Exact(tab, custom ? ["label", "blocks", "screen"] : ["label", "blocks"]);
             Require(Label(tab.GetProperty("label").GetString()));
             var blocks = tab.GetProperty("blocks");
             Require(blocks.GetArrayLength() is >= 1 and <= 16);
@@ -80,6 +131,7 @@ public static class CommunityDashboard
                     default: throw new DataError("community.schema");
                 }
             }
+            if (custom) ValidateScreen(screen, blocks.EnumerateArray().Select(b => b.GetProperty("key").GetString()!).ToArray());
         }
 
         var layers = view.GetProperty("layers");

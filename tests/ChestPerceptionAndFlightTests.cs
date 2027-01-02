@@ -71,6 +71,7 @@ internal static partial class Program
     private static void ChestPerceptionAndFlightChecks()
     {
         BakedNavigationChecks();
+        LootChecks();
         var rewards = new ChestRewardTracker();
         Check(rewards.Observe(1, 100, true, 200, false).ConfirmedAtMs == 100, "initial payout");
         Check(rewards.Observe(2, 200, true, null, false).Kind == RewardKind.None, "icon alone is insufficient");

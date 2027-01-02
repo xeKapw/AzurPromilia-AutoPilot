@@ -38,7 +38,7 @@ public sealed partial class GroundTravel : IRouteTravel
     private double? _movingLimit;
     private FlightDisplacement _movingAction;
     private double _ridge, _movingDelta;
-    private long _movingStart, _movingEnd, _movingUntil, _switchAfter;
+    private long _movingPulseAt, _movingStart, _movingEnd, _movingUntil, _switchAfter;
     private bool _checkedLeg;
     private WorldPoint _legStart;
     private bool Spatial => _route.SpatialVersion != null;
@@ -123,6 +123,7 @@ public sealed partial class GroundTravel : IRouteTravel
     {
         CancelPin();
         _pinTried = false;
+        _return?.NewLeg();
         _index = index;
         GroundGap = false;
         _localStop = localStop != null;
@@ -232,6 +233,7 @@ public sealed partial class GroundTravel : IRouteTravel
             .ConfigureAwait(false);
         if (guardWalk && scene != null && frame != null && _game.ReviewMixedLock(frame, scene, run, token, leaving: false))
             scene = null;
+        _return?.ObserveLift(frame, scene, _vertical.PulseAt ?? (_movingUntil == 0 ? null : _movingPulseAt), run);
         if (_game.Discontinuity != _continuity)
         {
             _launchGround = null;
@@ -413,6 +415,12 @@ public sealed partial class GroundTravel : IRouteTravel
             }
         }
         if (_vertical.Settling(run.NowMs)) return Arrival.Approaching;
+        if (!_vertical.Pending && _movingUntil == 0 && _movingLimit == null && !OwesMovingHold &&
+            !_rotation.Settling(run.NowMs) && _return?.VerifyLift(here, scene, ReferenceZ(run.NowMs), run) == true)
+        {
+            _pinNeeded = false;
+            return Arrival.Approaching;
+        }
         if (_finishAfterVertical) return Arrival.Confirmed;
         if (_arrived) return FinishFlight(target, run);
 
@@ -645,6 +653,7 @@ public sealed partial class GroundTravel : IRouteTravel
         }
         int ms = (int)Math.Min(lease, _movingEnd - now);
         bool up = _movingDelta > 0;
+        _movingPulseAt = now;
         _movingUntil = now + ms;
         _switchAfter = _movingUntil + 400;
         run.Send(new(InputKind.Hold, _game.Settings.Bindings[up ? "jump" : "descend"], ms));

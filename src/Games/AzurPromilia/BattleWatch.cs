@@ -41,10 +41,12 @@ public sealed partial class GameSession
     private (Route Line, int Index)? _stationDeparture;
 
     public void WatchStation(Waypoint anchor, WorldPoint? boss, long observeAfter = 0,
-        (Route Line, int Index)? departure = null)
+        (Route Line, int Index)? departure = null, KiboSite? challenge = null)
     {
         if (anchor.Station == null) throw new DataError("farm.badZone");
+        SelectBattlePlan(boss.HasValue);
         ReturningFromMob = false;
+        BindChallenges(anchor, boss, challenge);
         if (!ReferenceEquals(_station, anchor) || _watchedBoss != boss || observeAfter != _observeBossAfter)
         {
             ResetStationSweep();
@@ -129,6 +131,8 @@ public sealed partial class GameSession
             }
             else if (!_boss.Multi && previous is > .50 and < .65 && _boss.Health is > .35 and <= .50)
                 _phaseUntil = now + 8000;
+            _sawBossContact |= _boss.Fought || _boss.Locked || _battleStart != 0 && bar.Ratio > 0;
+            _lastReview = null;
             return;
         }
         if (!_boss.Watching) return;
@@ -147,7 +151,7 @@ public sealed partial class GameSession
         if (marks is { Locked: true } && !_boss.SawLock)
             run.Log.Add("farm.waitUnlock", $"hp={_boss.Health:P1} dots={_boss.Dots}");
         if (now >= _boss.Deadline && _boss.Reviewing)
-            run.Log.Add("farm.bossPending", _boss.Describe());
+            SaveBossReview(run);
         if (_boss.Missing(now, scene.InCombat, marks?.Locked == true, marks?.Combo == true, marks.HasValue))
         {
             // Leave time to turn and look for a living boss after a long review.
@@ -155,6 +159,7 @@ public sealed partial class GameSession
             _reviewUntil = 0;
             return;
         }
+        if (TryBossMapProbe(frame, scene, run, cancel)) return;
         if (!_boss.Pending)
         {
             _reviewUntil = 0;
@@ -182,7 +187,6 @@ public sealed partial class GameSession
     private DiscoveryVision? _watch;
     private long _battleStart, _lastWatch = -1;
     private readonly BattleSequence _sequence = new();
-    private BattlePlan? _plan;
     private long _lastTarget, _nextBarAt, _lastDecision = -1, _probeAfter, _lookAt;
     private int _lookStep;
     private int _delay;
@@ -192,22 +196,6 @@ public sealed partial class GameSession
     public bool Patrolling { private get; set; }
     public bool SpecialSeen { get; private set; }
     public string? BattleError { get; private set; }
-
-    public void EnableBattleWatch(Job job, WorldPoint[] sites, Route route)
-    {
-        _sites = sites;
-        _battleFences = route.Fences;
-        // A mixed station borrows a one-point route without the departure pin.
-        // Its line has already configured both combat styles from the real route.
-        if (route.Purpose != RoutePurpose.Mixed) _retryAfter = route.HealingPin(null) == null ? -1 : job.DeathRetryCount;
-        _plan = new BattlePlan(job, route.V92Profile, route.Purpose == RoutePurpose.Mixed, route.FarmOptions?.Rotation);
-        RecoveryRoster(_plan);
-        _delay = _plan.Delay;
-        _ = FarmView;
-        if (FarmScan != null) return;
-        _watch = DiscoveryVision.Open(_modelRoot);
-        if (_watch == null) BattleError = "discovery.disabled";
-    }
 
     public void EndStation(bool returning = false)
     {
@@ -225,8 +213,10 @@ public sealed partial class GameSession
         ResetStationSweep();
         _sequence.Restart();
         _station = null;
+        StationCheck = null;
         _stationDeparture = null;
         _watchedBoss = null;
+        SelectBattlePlan(false);
         ClearBossEvidence();
     }
 
@@ -356,9 +346,8 @@ public sealed partial class GameSession
         return pos.DistanceTo(center);
     }
 
-    private bool WatchBattle(Frame frame, Scene scene, RunContext run, CancellationToken cancel)
+    private bool WatchFind(Frame frame, Scene scene, RunContext run, CancellationToken cancel)
     {
-        if (_watch == null && FarmScan == null) return false;
         bool world = scene is { Page: "ap.world", Overlay: null };
         if (_watch != null && (!world || !scene.MiniMap.HasValue)) FarmView.ResetVotes();
         if (_watch != null && world && scene.MiniMap is { } mini && _lastWatch != frame.Sequence && FarmView.Prepare(frame))
@@ -374,6 +363,14 @@ public sealed partial class GameSession
                 return true;
             }
         }
+        return false;
+    }
+
+    private bool WatchBattle(Frame frame, Scene scene, RunContext run, CancellationToken cancel)
+    {
+        if (_watch == null && FarmScan == null) return false;
+        if (WatchFind(frame, scene, run, cancel)) return true;
+        bool world = scene is { Page: "ap.world", Overlay: null };
         var hp = world && _watchedBoss.HasValue && frame.CapturedMs >= _observeBossAfter ? BossBar.Read(frame, bossSite: true) : null;
         bool visible = world && scene.MiniMap != null && !scene.Mounted && BossBar.SkillHudVisible(frame);
         SkillReadiness? observed = null;
@@ -436,9 +433,11 @@ public sealed partial class GameSession
             return false;
         }
         if (_wipeUntil == 0) ReviewBoss(hp, frame, scene, run, visible, cancel);
+        if (StationCheck is { Reviewing: true }) return true;
         BossInView = hp.HasValue && visible && !scene.Transition;
         if (_defeated.HasValue)
         {
+            CheckBattleCandidate(run);
             Defense.Report(run);
             _battleStart = 0;
             ResetApproach();
@@ -459,7 +458,7 @@ public sealed partial class GameSession
         if (!scene.InCombat && !hp.HasValue) _previousBar = null;
         // A cracked bar or a short last segment can drop the generic enemy contour mid-fight.
         bool continuing = visible && !scene.Transition && hp.HasValue &&
-            (_boss.Fought || _battleStart != 0 && _boss.Locked);
+            (_boss.Fought || _battleStart != 0 && (_boss.Locked || hp.Value.Ratio > 0));
         // The fast scene check misses short bars. Reuse S's trough/gradient test inside
         // ordinary camps only. A boss camp retains its own death and re-lock rules.
         long now = run.NowMs;
@@ -619,8 +618,7 @@ public sealed partial class GameSession
                             return true;
                     }
                     BossUnconfirmed = safe && _positionFrame == frame.Sequence && IsCurrent(frame);
-                    run.Log.Add(BossUnconfirmed ? "farm.bossUnconfirmed" : "farm.bossLost",
-                        $"gap={now - _lastTarget}ms visible={visible} {_boss.Describe()}");
+                    FinishMissingBoss(run, visible, now - _lastTarget);
                     if (!BossUnconfirmed) BattleError = timedOut ? "farm.timeout" : "farm.bossLost";
                 }
                 else run.Log.Add("farm.leave");
@@ -653,7 +651,7 @@ public sealed partial class GameSession
                 _farmView?.ResetRing();
                 Defense.Begin(_watchedBoss.HasValue ? _plan.Defense : RingAction.Off, run.NowMs);
             }
-            run.Log.Add("farm.enter", $"limit={fightLimit / 1000}s defense={_plan.Defense} output={_plan.OutputSummary}");
+            run.Log.Add("farm.enter", $"boss={_watchedBoss.HasValue} limit={fightLimit / 1000}s defense={_plan.Defense} output={_plan.OutputSummary}");
             _lookStep = 0;
             if (!opening) _sequence.Restart();
             if (_battleStart == 0) _battleStart = run.NowMs;
@@ -715,6 +713,17 @@ public sealed partial class GameSession
             }
         }
         return true;
+    }
+
+    // Restricted rotation for callers without a party or skill HUD. Use the
+    // same bindings, pulse durations and cast protection as the farm rotation.
+    public InputAction BasicCombatAction(BattleSequence sequence, string key, long now)
+    {
+        if (key is not ("R" or "E" or "attack")) throw new ArgumentOutOfRangeException(nameof(key));
+        if (sequence.Recovering(now)) key = "attack";
+        var action = OutputAction(new BattleStep(key, key == "attack" ? 45 : 55));
+        if (key != "attack") sequence.ProtectCast(null, 0, key, now);
+        return action;
     }
 
     internal InputAction OutputAction(BattleStep step) => step.Key is "attack" or "hold"

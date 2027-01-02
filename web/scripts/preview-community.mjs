@@ -30,7 +30,7 @@ const js = buildSync({
     "createRoot(document.getElementById('root')).render(<Panel {...props} calculate={calculate} close={() => location.reload()} preview/>)",
   ].join('\n') },
 }).outputFiles[0].text
-const css = ['theme','shell','finish','skins','plugins'].map(name => readFileSync(resolve(root, 'src', name + '.css'), 'utf8'))
+const css = ['theme','shell','finish','skins','plugins','pluginScreen'].map(name => readFileSync(resolve(root, 'src', name + '.css'), 'utf8'))
   .join('\n').replace(/url\('\.\/\w+\.svg'\)/g, 'none')
 writeFileSync(process.argv[2], [
   '<!doctype html><html lang="zh-CN" data-palette="star"><meta charset="utf-8"><title>APAP NEXT</title>',

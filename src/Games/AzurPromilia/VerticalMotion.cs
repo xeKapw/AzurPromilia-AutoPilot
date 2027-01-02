@@ -4,6 +4,7 @@ namespace Apap.Games.AzurPromilia;
 public sealed class VerticalMotion
 {
     private long? _sent;
+    internal long? PulseAt => _sent;
 
     private long _partyAfter;
     // Let a stationary climb or descent settle before starting forward motion.

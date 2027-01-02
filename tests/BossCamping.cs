@@ -11,6 +11,7 @@ internal static partial class Program
     private static void BossCamping()
     {
         BossRecognition();
+        BossChallengeRules();
         var strip = new BossReading(0, .1);
         Check(!BossOutcome.SearchAgain(1599, 50000) && BossOutcome.SearchAgain(1672, 50000) &&
             BossOutcome.SearchAgain(9999, 1) && !BossOutcome.SearchAgain(10000, 50000) &&
