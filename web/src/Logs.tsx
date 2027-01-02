@@ -15,6 +15,7 @@ const moduleNames = new Map(Object.entries({
   nav: 'logs.navigation', home: 'logs.home', task: 'nav.jobs', workflow: 'nav.workflow', patrol: 'task.patrol',
   farm: 'task.farm', farmShiny: 'task.farm_shiny', mill: 'task.mill', hatch: 'task.hatch', egg: 'task.egg', dailyChests: 'nav.dailyChests',
   worldLevel: 'task.worldLevel',
+  kiboRelease: 'task.kiboRelease',
 }))
 
 function moduleOf(line: LogLine) {

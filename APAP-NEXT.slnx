@@ -13,6 +13,7 @@
     <Project Path="src/Plugins/EggThief/EggThief.csproj" />
     <Project Path="src/Plugins/ShinyFarm/ShinyFarm.csproj" />
     <Project Path="src/Desktop/Desktop.csproj" />
+    <Project Path="src/Plugins/KiboRelease/KiboRelease.csproj" />
   </Folder>
   <Folder Name="/tools/">
     <Project Path="tools/VisionInspector/VisionInspector.csproj" />

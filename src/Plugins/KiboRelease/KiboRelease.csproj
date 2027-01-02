@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Apap.Plugins.KiboRelease</AssemblyName>
+    <RootNamespace>Apap.Plugins.KiboRelease</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\Core\Core.csproj" />
+    <ProjectReference Include="..\..\Games\AzurPromilia\AzurPromilia.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="kiboReleaseRules.json" LogicalName="Apap.Plugins.KiboRelease.kiboReleaseRules.json" />
+  </ItemGroup>
+</Project>

@@ -11,9 +11,9 @@ import { mapName, t } from './text'
 import { useWorkspace } from './workspace'
 import { Dialog } from './ui'
 import { farmLoopSummary, WorkflowLoop, WorkflowRoutes } from './WorkflowRoutes'
-import { copy, flatten, fixedRoutes, insert, levelNames, packLabel, revisitModules, routeIssue, utilityKinds, workflowSelection, worldLevels, worldMaps, type Row } from './workflowPlan'
+import { copy, defaultKiboWhitelist, flatten, fixedRoutes, insert, levelNames, packLabel, revisitModules, routeIssue, utilityKinds, workflowSelection, worldLevels, worldMaps, type Row } from './workflowPlan'
 
-export const icons = { condition: GitBranch, farm: Swords, farm_shiny: Sparkles, patrol: Compass, loop: Repeat2, wait: Hourglass, daily: Gift, mail: Mail, home: Factory, harvest: Sprout, smelt: Factory, mill: Factory, hatch: Egg, egg: Egg, dailyChests: Package, worldLevel: MapPinned, shutdown: Power }
+export const icons = { condition: GitBranch, farm: Swords, farm_shiny: Sparkles, patrol: Compass, loop: Repeat2, wait: Hourglass, daily: Gift, mail: Mail, home: Factory, harvest: Sprout, smelt: Factory, mill: Factory, hatch: Egg, egg: Egg, dailyChests: Package, worldLevel: MapPinned, kiboRelease: Sparkles, shutdown: Power }
 type Props = {
   list: Row[]; set: (list: Row[]) => void; open: string[]; toggle: (id: string) => void
   editTask: (item: Row) => void
@@ -171,6 +171,65 @@ export function Settings({ r, patch, direct, compact, startOne, configuring, edi
       </select></label>
     </>}
     {r.kind !== 'egg' && r.kind !== 'worldLevel' && !r.millUntilEmpty && utilityKinds.some(kind => kind === r.kind) && number('rounds', 1, 999, 'task.rounds')}
+    {r.kind === 'kiboRelease' && (
+      <div className="field-wide" style={{ display: 'flex', flexDirection: 'column', gap: 6, width: '100%' }}>
+        <label style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span>{t('kiboRelease.whitelist')}</span>
+          <input
+            type="text"
+            placeholder={t('kiboRelease.whitelistPlaceholder')}
+            style={{ flex: 1, minWidth: 180 }}
+            onKeyDown={e => {
+              if (e.key !== 'Enter') return
+              e.preventDefault()
+              const raw = e.currentTarget.value
+              const added = raw.split(/[,，]/).map(s => s.trim()).filter(Boolean)
+              if (!added.length) return
+              const next = [...new Set([...(r.targets ?? []), ...added])].slice(0, 128)
+              patch({ targets: next.length ? next : undefined })
+              e.currentTarget.value = ''
+            }}
+          />
+          <button
+            type="button"
+            onClick={e => {
+              const input = e.currentTarget.previousElementSibling as HTMLInputElement | null
+              if (!input) return
+              const added = input.value.split(/[,，]/).map(s => s.trim()).filter(Boolean)
+              if (!added.length) return
+              const next = [...new Set([...(r.targets ?? []), ...added])].slice(0, 128)
+              patch({ targets: next.length ? next : undefined })
+              input.value = ''
+            }}
+          >{t('kiboRelease.add')}</button>
+          <button
+            type="button"
+            onClick={() => {
+              const next = [...new Set([...defaultKiboWhitelist, ...(r.targets ?? [])])].slice(0, 128)
+              patch({ targets: next })
+            }}
+          >{t('kiboRelease.restoreDefault')}</button>
+        </label>
+        {!!r.targets?.length && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            {r.targets.map(name => (
+              <span key={name} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '2px 8px', borderRadius: 999, border: '1px solid currentColor', fontSize: 12 }}>
+                {name}
+                <button
+                  type="button"
+                  aria-label={t('kiboRelease.remove') + ' ' + name}
+                  style={{ padding: '0 2px', border: 0, background: 'transparent', cursor: 'pointer' }}
+                  onClick={() => {
+                    const next = (r.targets ?? []).filter(x => x !== name)
+                    patch({ targets: next.length ? next : undefined })
+                  }}
+                >×</button>
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+    )}
     {r.kind === 'wait' && number('seconds', 1, 86400)}
     {direct ? null : compact || configuring && r.kind !== 'wait' && r.loopSource !== 'workflow' ? <details className="wf-schedule">
       <summary>{r.repeats === 1 && !r.gap && !r.skip ? t(configuring ? 'wf.repeatStep' : 'tools.advanced') :
@@ -210,6 +269,7 @@ export function WorkflowRows(props: Props) {
       : r.kind === 'patrol' || r.kind === 'farm_shiny' ? routeSummary()
       : r.kind === 'egg' ? mapName(r.map || 'sprout-valley') + ' · ' + (r.targets ? t('egg.fixed', { n: r.targets.length }) : t('egg.auto'))
       : r.kind === 'worldLevel' ? mapName(r.map) + ' · ' + levelNames[r.quantity - 1]
+      : r.kind === 'kiboRelease' ? (r.targets?.length ? t('kiboRelease.whitelistSummary', { n: r.targets.length }) : '')
       : r.kind === 'dailyChests' ? [r.map ? mapName(chestMap) : t('wf.activeMap'),
         chests[chestMap ?? '']?.segments.find(s => s.id === r.route)?.title || r.route || t('dailyChests.all')].join(' · ')
       : r.kind === 'home' ? [r.rescan && t('hub.scan'), r.home?.harvest && t('hub.harvest'),
