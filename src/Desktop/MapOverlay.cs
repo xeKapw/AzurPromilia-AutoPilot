@@ -97,7 +97,7 @@ internal sealed partial class MapOverlay(Workbench workspace) : FrameworkElement
         bool? pickerAutomating = _picker != null && options.Enabled ? workspace.Automating : null;
         if (_picker != null && (!options.Enabled || pickerAutomating == true)) _picker.Close();
         if (!options.Enabled || next == null || next.Capture != workspace.Capture ||
-            (next.View.Large && workspace.Patrolling) ||
+            next.Options.IsSusuProfile != options.IsSusuProfile || (next.View.Large && workspace.Patrolling) ||
             OverlayWindow.Bounds(next.Window) is not { } client || client.Width != next.Width || client.Height != next.Height ||
             Math.Min(client.Width, client.Height) < 120 || (!next.View.Large && !options.Mini))
         {
@@ -483,6 +483,7 @@ internal sealed partial class MapOverlay(Workbench workspace) : FrameworkElement
     private void DrawLines(DrawingContext dc, OverlaySample s, WorldPoint center, double width)
     {
         double scale = width / s.Options.Range;
+        if (s.Susu is { } layer) DrawSusuLines(dc, layer, center, width, scale);
         if (s.RejoinAreas is { Length: > 0 } areas)
         {
             Point Local(WorldPoint p) => new(width / 2 + (p.X - center.X) * scale, width / 2 + (p.Y - center.Y) * scale);
@@ -574,6 +575,7 @@ internal sealed partial class MapOverlay(Workbench workspace) : FrameworkElement
         else foreach (var group in _hits) DrawCluster(dc, group, size, mini);
         if (_edgeBins.Count > 0) DrawTracked(dc, size);
         if (mini) DrawNearest(dc, s, w, size);
+        if (mini && s.Susu != null && view.Player != null) DrawSusuMarkers(dc, size);
         DrawDetails(dc, s, w, h, right);
         if (view.Detail) dc.Pop();
         if (!mini && !_through) DrawSettings(dc, w, h, s);

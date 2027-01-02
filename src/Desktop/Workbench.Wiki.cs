@@ -132,7 +132,7 @@ internal sealed partial class Workbench
             {
                 "all" => null,
                 "layers" => layers,
-                "custom" => _overlayOptions.CustomTargets ?? [],
+                "custom" => DisplayOptions.CustomTargets ?? [],
                 _ => throw new DataError("hud.restoreChanged")
             };
             var scope = wiki.Marked(active, mapId, null);
@@ -153,7 +153,7 @@ internal sealed partial class Workbench
             if (plan == null || plan.Token != token) throw new DataError("hud.restoreChanged");
             _wikiPlan = null;
             if (plan.Active != Collected || plan.MapId != "" && plan.MapId != _library.Atlas.Id ||
-                plan.Custom != null && !plan.Custom.SequenceEqual(_overlayOptions.CustomTargets ?? []))
+                plan.Custom != null && !plan.Custom.SequenceEqual(DisplayOptions.CustomTargets ?? []))
                 throw new DataError("hud.restoreChanged");
             if (plan.Ids.Length > 0) SaveWikiMarks(plan.Active, plan.Ids);
             if (_customUndo?.Pin.Wiki is { } point && plan.Ids.Contains(point.Id)) _customUndo = null;

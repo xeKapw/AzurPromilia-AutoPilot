@@ -95,6 +95,7 @@
     <Compile Include="../src/Games/AzurPromilia/ExplorationScans.cs" Link="ExplorationScans.cs"/>
     <Compile Include="../src/Games/AzurPromilia/MeasuredTravel.cs" Link="MeasuredTravel.cs"/>
     <Compile Include="../src/Games/AzurPromilia/WikiMap.cs" Link="WikiMap.cs"/>
+    <Compile Include="../src/Games/AzurPromilia/SusuRoutes.cs" Link="Overlay/SusuRoutes.cs"/>
     <Compile Include="../src/Games/AzurPromilia/PatrolSurvey.cs" Link="PatrolSurvey.cs"/>
     <Compile Include="../src/Games/AzurPromilia/PatrolSpecialReview.cs" Link="PatrolSpecialReview.cs"/>
     <Compile Include="../src/Games/AzurPromilia/PatrolTrail.cs" Link="PatrolTrail.cs"/>

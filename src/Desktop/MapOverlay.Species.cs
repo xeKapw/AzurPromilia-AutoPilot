@@ -65,7 +65,8 @@ internal sealed partial class MapOverlay
         {
             if (!workspace.Automating)
             {
-                try { workspace.SaveOverlay(workspace.DisplayOptions with { SpeciesSlots = slots, ShowAllSpecies = all.IsChecked == true }); }
+                try { workspace.EditOverlay(options.IsSusuProfile, current => current with
+                    { SpeciesSlots = slots, ShowAllSpecies = all.IsChecked == true }); }
                 catch (Exception e) { workspace.NoteFault(e); hint.Text = Program.Text("app.error"); return; }
             }
             dialog.Close();

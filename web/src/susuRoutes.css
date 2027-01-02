@@ -1,0 +1,49 @@
+.susu-page, .susu-modal .dialog-body { container-type: inline-size; overflow: auto; }
+.susu-modal .shade { position: fixed; }
+.susu-modal .susu-dialog { width: min(1100px, 96vw); max-height: 94vh; display: flex; flex-direction: column; overflow: hidden; }
+.susu-dialog .dialog-body { min-height: 0; outline: none; }
+.susu-content { display: flex; flex-direction: column; flex: 1 0 auto; gap: 12px; min-width: 0; }
+.susu-content small, .susu-credit, .susu-start p { color: var(--sub); line-height: 1.55; font-size: 12px; }
+.susu-content h2 { font-size: 17px; }
+.susu-bar { flex-wrap: wrap; }
+.susu-layout { display: grid; gap: 14px; grid-template-columns: minmax(300px, 36%) minmax(0, 1fr); flex: 1; min-height: 395px; }
+.susu-choices, .susu-preview {
+  display: flex; flex-direction: column; gap: 10px; padding: 13px; border-radius: 14px; min-width: 0;
+  background: var(--panel); border: 1px solid var(--stroke);
+}
+.susu-count { font-size: 13px; padding-inline: 5px; }
+.susu-list { min-height: 180px; max-height: clamp(230px, 55vh, 560px); flex: 1; overflow: auto; }
+.susu-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 12px 9px; text-align: left;
+  font-size: 13px; font-weight: 600; border-radius: 9px; }
+.susu-row:hover { background: var(--hover); }
+.susu-color { flex: none; width: 12px; height: 12px; border-radius: 50%; border: 1px solid #142a38a6; }
+.susu-row small { white-space: nowrap; margin-left: auto; font-variant-numeric: tabular-nums; font-weight: 400; }
+.susu-row svg { flex: none; color: var(--sub); }
+.susu-detail { gap: 6px; padding-block: 2px; font-size: 14px; }
+.susu-parts { display: flex; flex-direction: column; gap: 8px; padding-inline: 2px 4px; }
+.susu-part { padding: 8px 9px; border: 1px solid var(--stroke); border-radius: 10px; background: var(--hover); }
+.susu-part[data-current=true] { border-color: var(--edge); background: var(--active); }
+.susu-part-head { gap: 7px; }
+.susu-part-head button { text-align: left; font-weight: 600; padding-block: 4px; }
+.susu-part-head small { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.susu-part-head input { flex: none; cursor: pointer; }
+.susu-targets { display: flex; flex-wrap: wrap; gap: 4px; list-style: none; margin: 6px 0 0; padding: 0; }
+.susu-targets li { border: 1px solid var(--stroke); background: var(--panel); border-radius: 12px; padding: 1px 6px;
+  font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+.susu-map { flex: 1; min-height: 300px; border-radius: 10px; }
+.susu-segments { font-size: 13px; gap: 5px; flex-wrap: wrap; }
+.susu-segments select { max-width: 180px; font-size: 12px; }
+.susu-segments strong { min-width: 110px; }
+.susu-map .leaflet-tooltip.susu-number { width: max-content; white-space: nowrap; overflow-wrap: normal; font: 600 11px/1.4 'Microsoft YaHei UI', sans-serif; color: #fff; background: #142a38; border: 0; padding: 1px 5px; }
+.susu-map .susu-number::before { border-top-color: #142a38; }
+.susu-retry { position: absolute; top: 12px; left: 12px; z-index: 3; }
+.susu-credit { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
+.susu-start { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; flex: 1; min-height: 230px; padding: 24px; gap: 14px; }
+.susu-start > svg { color: var(--green-text); }
+.susu-start p { font-size: 14px; max-width: 390px; }
+@container (max-width: 630px) {
+  .susu-layout { grid-template-columns: 1fr; }
+  .susu-list { max-height: 320px; }
+  .susu-bar .segments { flex-wrap: wrap; }
+  .susu-bar .segments button { padding-inline: 7px; }
+}

@@ -61,7 +61,7 @@ export function ExploreControls({ menu, change, atlas, reveal }: {
     if (!overlay) return null
     return <Switch label={t(key === 'hideCollected' ? 'hud.hide' : 'hud.' + key)} checked={overlay[key] ?? true}
       disabled={!desktop || action.busy} onChange={value => void action.run(async () => {
-        receive(await request('mapOverlay', { ...overlay, [key]: value }))
+        receive(await request('mapOverlay', { isSusuProfile: overlay.isSusuProfile, [key]: value }))
       })} />
   }
   return <>

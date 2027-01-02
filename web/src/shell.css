@@ -38,8 +38,9 @@
 .rail-group button small { margin-left: auto; color: var(--green-text); background: var(--active); padding: 1px 6px; border-radius: 7px; }
 .rail-group button i, .rail-tools button i { margin-left: auto; width: 6px; height: 6px; border-radius: 50%; background: var(--bright); }
 .topbar-spacer { flex: 1; }
-.topbar .hub-tabs { flex: none; }
-.screen-resources, .screen-workshop { container-type: inline-size; }
+.topbar .hub-tabs { flex: none; flex-wrap: nowrap; border: 0; }
+.topbar .hub-tabs > button { flex: 1 0 auto; padding: 0 12px; border: 0; }
+.screen-resources, .screen-workshop, .screen-susu { container-type: inline-size; }
 @container (max-width: 920px) {
   .topbar:has(.hub-tabs) :is(kbd, .device-link span, small) { display: none; }
   .topbar .hub-tabs > button { padding-inline: 8px; }
@@ -132,6 +133,14 @@ main { min-width: 0; min-height: 0; overflow: hidden; position: relative; displa
   border: 1px solid var(--stroke); border-radius: 18px; box-shadow: var(--shadow); }
 .page-body { min-height: 0; min-width: 0; flex: 1; overflow: hidden; }
 .page-body > .page { background: color-mix(in srgb, var(--base) 46%, var(--panel)); }
+.hub-community { display: flex; flex-direction: column; height: 100%; }
+.hub-community-view { flex: 1; min-height: 0; display: flex; background: color-mix(in srgb, var(--base) 58%, var(--panel)); }
+.hub-community[hidden], .hub-community-view[hidden] { display: none; }
+.hub-community .susu-page { flex: 1; background: color-mix(in srgb, var(--base) 46%, var(--panel)); }
+.hub-community-tabs { display: flex; gap: 4px; align-items: stretch; padding-inline: var(--section); border-bottom: 1px solid var(--stroke); overflow-x: auto; }
+.hub-community-tabs > div { display: flex; align-items: stretch; }
+.hub-community-tabs button { padding: 13px 12px; border-bottom: 3px solid transparent; color: var(--sub); white-space: nowrap; }
+.hub-community-tabs button[aria-current] { border-bottom-color: var(--accent); color: var(--green-text); font-weight: 650; }
 .map-screen { height: 100%; }
 .page { padding: var(--section); height: 100%; min-height: 0; display: flex; flex-direction: column; gap: var(--space); }
 .page-scroll { overflow-y: auto; min-height: 0; }

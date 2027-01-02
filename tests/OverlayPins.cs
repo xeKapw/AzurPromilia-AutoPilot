@@ -9,6 +9,7 @@ internal static partial class Program
 {
     private static void OverlayPins()
     {
+        SusuRoutes();
         Check(OverlayRegion.ReceiptBlank(new(0, 0, 1280, 720)) == new Pixel(640, 597) &&
             OverlayRegion.ReceiptBlank(new(0, 0, 1920, 1080)) == new Pixel(960, 896) &&
             OverlayRegion.ReceiptBlank(new(0, 0, 2560, 1440)) == new Pixel(1280, 1195),

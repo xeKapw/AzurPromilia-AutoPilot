@@ -26,6 +26,9 @@ public static class AtlasDownload
 
     public static IEnumerable<string> TileFolders => Catalog.Select(map => $"cache/tiles/{map.Key}");
 
+    internal static bool IsStandardPng(string id, string digest) =>
+        Catalog.Any(map => map.Id == id && map.Png == digest);
+
     public static FileInfo[] CompletedTiles(string root, DirectoryInfo folder, DateTime cutoffUtc, CancellationToken cancel) =>
         CompletedTiles(root, folder, cutoffUtc, cancel, null);
 

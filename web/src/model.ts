@@ -106,6 +106,7 @@ export type Atlas = {
   height: number
   metersPerPixel: number
   hasImage: boolean
+  standardBounds: boolean
 }
 export type Plan = {
   heightIssue?: number | null
@@ -254,7 +255,15 @@ export type LineEvent = {
 export type Plugin = { outputs?: { key: string; type: string }[]; id: string; nameKey: string; version: string }
 export type ExploreOptions = { locate: boolean; scan: boolean; rotate: boolean; radius?: number }
 export type CombatDisplay = { enabled: boolean; regions: boolean; names: boolean; unpaired: boolean }
+export type SusuRoute = {
+  id: string; mapId: string; kind: 'all' | 'chest' | 'egg' | 'eggThief'; area: string
+  legs: (Point & { number: number; exit?: Point; branches?: Point[]; name?: string })[][]; colors: string[]; segmentStarts?: number[]
+}
+export type SusuCatalog = { updated: string; routes: SusuRoute[]; version?: number }
+export type SusuSegmentSelection = { routeId: string; segment: number }
 export type OverlayOptions = {
+  susuSegments?: SusuSegmentSelection[]
+  isSusuProfile?: boolean
   toggleKey: string; captureKey: string; cycleTargetKey: string; targetMode: 'special' | 'egg' | 'both' | 'custom' | 'none'
   customTargets?: string[]
   customMini?: boolean
@@ -279,6 +288,8 @@ export type Snapshot = {
   chestRevision?: number
   retentionRevision?: number
   overlayOptions?: OverlayOptions
+  susuOverlayEnabled?: boolean | null
+  susuCount?: number
   wiki?: { version: string; updated: string; count: number; done: number }
   overlayStatus?: string
   uidOverlayFailed?: boolean
@@ -640,10 +651,11 @@ export interface Commands {
   applyUpdate: [void, boolean]
   confirmUpdate: [void, boolean]
   hubView: [{ action: 'hide' | 'close' } | { action: 'send'; message: unknown } |
+    { action: 'tab'; tab: 'routes' | 'plugins' | 'favorites' | 'published' } |
     { action: 'show'; leftPx: number; topPx: number; rightPx: number; bottomPx: number; radiusPx: number; theme: object }, boolean]
   desktopShortcut: [void, boolean]
   openReleases: [void, boolean]
-  openAboutLink: [{ target: 'project' | 'issues' | 'group' | 'license' | 'bwiki' | 'promilia' }, boolean]
+  openAboutLink: [{ target: 'project' | 'issues' | 'group' | 'license' | 'bwiki' | 'promilia' | 'susu' | 'susuLicense' }, boolean]
   eggPlan: [{ mapId: string; targets?: string[]; nestId?: string; takenAt?: string }, EggPreview]
   eggSkip: [{ runId: number; id: string }, boolean]
   eggPhotos: [{ names: string[] }, Record<string, EggPhoto>]
@@ -697,7 +709,10 @@ export interface Commands {
   exportPlaylist: [{ jobs: Job[] }, string | null]
   start: [{ jobs: Job[]; workflow?: import('./workflowPlan').Schedule } | { communityTask: string }, Snapshot]
   explore: [{ mapId: string; mode: ExploreOptions }, Snapshot]
-  mapOverlay: [OverlayOptions & { reset?: boolean }, Snapshot]
+  susuRoutes: [void, SusuCatalog | null]
+  updateSusuRoutes: [void, SusuCatalog]
+  selectSusuRoutes: [{ mapId: string; segments: SusuSegmentSelection[]; show: boolean }, Snapshot]
+  mapOverlay: [Partial<OverlayOptions> & { reset?: boolean }, Snapshot]
   combatOverlay: [CombatDisplay, Snapshot]
   updateWiki: [void, Snapshot]
   wikiSpecies: [void, string[]]

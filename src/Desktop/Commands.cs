@@ -114,6 +114,7 @@ internal sealed partial class Workbench
                 local.Token.ThrowIfCancellationRequested();
                 if (Automating) throw new DataError("settings.running");
                 _library.InstallDownload(id, png);
+                Interlocked.Increment(ref _overlayAtlasRevision);
                 return true;
             }
             finally { _changes.Release(); }
@@ -163,7 +164,8 @@ internal sealed partial class Workbench
             "start" when body.ValueKind == JsonValueKind.Object && body.TryGetProperty("communityTask", out _) => "community",
             "importRoute" or "importShared" or "exportRoute" or "shareRoute" => "route",
             "exportWorkflow" or "exportPlaylist" => "workflow",
-            "mapOverlay" or "combatOverlay" or "updateWiki" or "wikiRestore" => "overlay",
+            "updateSusuRoutes" => "workshop",
+            "selectSusuRoutes" or "mapOverlay" or "combatOverlay" or "updateWiki" or "wikiRestore" => "overlay",
             _ => null
         };
         var operation = tool == null ? null : new ToolOperation(tool, command == "workshop" ? "refresh" : command);
@@ -262,12 +264,16 @@ internal sealed partial class Workbench
                     "license" => AppUpdate.Repository + "/blob/NEXT-main/LICENSE",
                     "bwiki" => "https://wiki.biligame.com/ap/",
                     "promilia" => "https://promilia.wiki/",
+                    "susu" => "https://lsxy.ffsusu.com/",
+                    "susuLicense" => "https://creativecommons.org/licenses/by-nc/4.0/deed.zh-hans",
                     _ => throw new DataError("error.command")
                 };
                 using (System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url)
                     { UseShellExecute = true })) return true;
             case "farmNotifications" or "notifySettings" or "setNotify" or "testNotify": return await NotifyCommand(command, body, cancel).ConfigureAwait(false);
             case "wikiSpecies": return SpeciesNames();
+            case "susuRoutes": return _susu;
+            case "updateSusuRoutes": return await UpdateSusu(cancel).ConfigureAwait(false);
             case "updateWiki":
                 await UpdateWiki(cancel).ConfigureAwait(false);
                 return Snapshot(false);
@@ -662,8 +668,12 @@ internal sealed partial class Workbench
                         Body<string[]>(body.GetProperty("layers")));
                 case "wikiRestore":
                     return RestoreWiki(ReadString(body, "token"));
+                case "selectSusuRoutes":
+                    SelectSusu(ReadString(body, "mapId"), Body<SusuSegmentSelection[]>(body.GetProperty("segments")), body.GetProperty("show").GetBoolean());
+                    return Snapshot(false);
                 case "mapOverlay":
-                    SaveOverlay(Body<OverlayOptions>(body), body.TryGetProperty("reset", out var reset) && reset.GetBoolean());
+                    EditOverlay(body.TryGetProperty("isSusuProfile", out var susuProfile) && susuProfile.GetBoolean(),
+                        options => options.ApplyPatch(body), body.TryGetProperty("reset", out var reset) && reset.GetBoolean());
                     return Snapshot(false);
                 case "farmRecordStart": return StartFarmRecording(body, intent);
                 case "farmRecordFinish": return await EndFarmRecording(body.GetProperty("discard").GetBoolean(), cancel).ConfigureAwait(false);

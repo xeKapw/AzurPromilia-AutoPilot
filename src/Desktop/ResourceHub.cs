@@ -9,6 +9,7 @@ namespace Apap.Desktop;
 internal sealed partial class Shell
 {
     private const string HubAddress = "https://ap.88480721.xyz/next/";
+    private static readonly string[] HubTabs = ["routes", "plugins", "favorites", "published"];
     private WebView2? _hub;
     private bool _hubReady;
     private int _hubNavigation;
@@ -54,11 +55,51 @@ internal sealed partial class Shell
             _web?.CoreWebView2?.PostWebMessageAsJson(JsonSerializer.Serialize(new { @event = "hub", value }));
     }
 
+    // The community WebView only sends the request to open the local route page.
+    private static string SusuHubTab() => $$"""
+        (() => {
+            if (location.href !== {{JsonSerializer.Serialize(HubAddress)}}) return;
+            const host = window.chrome.webview;
+            const labels = {{JsonSerializer.Serialize(HubTabs.ToDictionary(tab => tab, tab => Program.Text("hub." + tab)))}};
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = {{JsonSerializer.Serialize(Program.Text("susu.tab"))}};
+            button.addEventListener('click', () => host.postMessage({ type: 'susu' }));
+            function find(tab) {
+                return Array.from(document.querySelectorAll('header.topbar .tabs > button'))
+                    .find(item => item !== button && item.textContent.trim() === labels[tab]);
+            }
+            let attached = false;
+            function place() {
+                const routes = find('routes');
+                if (routes && routes.nextElementSibling !== button) routes.after(button);
+                if (!routes) button.remove();
+                const present = button.isConnected;
+                if (attached !== present) {
+                    attached = present;
+                    host.postMessage({ type: 'susuTab', attached });
+                }
+            }
+            host.addEventListener('message', ({ data }) => {
+                if (data.type === 'tab') find(data.tab)?.click();
+            });
+            new MutationObserver(place).observe(document, { childList: true, subtree: true, characterData: true });
+            place();
+        })();
+        """;
+
     // No desktop command dispatcher or host objects on the network WebView.
     private async Task HubView(JsonElement body)
     {
         string? action = body.GetProperty("action").GetString();
         if (action == "close") { CloseHub(); return; }
+        if (action == "tab")
+        {
+            string? tab = body.GetProperty("tab").GetString();
+            if (HubTabs.Contains(tab) && _hubReady && _hub?.CoreWebView2 is { Source: HubAddress } community)
+                community.PostWebMessageAsJson(JsonSerializer.Serialize(new { type = "tab", tab }));
+            return;
+        }
         if (action == "send")
         {
             if (!_hubReady || _hub?.CoreWebView2 is not { Source: HubAddress } target)
@@ -121,7 +162,12 @@ internal sealed partial class Shell
             {
                 e.Cancel = _hub != view || !Uri.TryCreate(e.Uri,UriKind.Absolute,out var uri) ||
                     uri.GetLeftPart(UriPartial.Path) != HubAddress;
-                if (!e.Cancel) { _hubReady = false; _hubNavigation++; }
+                if (!e.Cancel)
+                {
+                    _hubReady = false;
+                    _hubNavigation++;
+                    HubEvent(new { type = "loading" });
+                }
             };
             core.NavigationCompleted += (_, e) =>
             {
@@ -149,19 +195,22 @@ internal sealed partial class Shell
                     var msg = doc.RootElement;
                     if (msg.ValueKind != JsonValueKind.Object || !msg.TryGetProperty("type", out var type) ||
                         type.ValueKind != JsonValueKind.String) return;
-                    if (type.GetString() == "ready")
+                    var kind = type.GetString();
+                    // The tab can attach before the community page signals readiness.
+                    if (kind == "susuTab") { HubEvent(msg); return; }
+                    if (kind == "ready")
                     {
                         _hubReady = true;
                         core.PostWebMessageAsJson(_hubTheme!);
                     }
                     else if (!_hubReady || !view.IsVisible) return;
-                    else if (type.GetString() == "choosePlugin")
+                    else if (kind == "choosePlugin")
                     {
                         if (msg.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String &&
                             id.TryGetGuid(out var request)) _ = ChoosePluginAsync(core, request, _hubNavigation);
                         return;
                     }
-                    else if (type.GetString() == "plugins")
+                    else if (kind == "plugins")
                     {
                         // A remote card can focus a catalog entry, never start a download or approve it.
                         var digest = msg.TryGetProperty("digest", out var value) && value.ValueKind == JsonValueKind.String
@@ -169,12 +218,14 @@ internal sealed partial class Shell
                         HubEvent(new { type = "plugins", focus = PackFiles.IsHash(digest) ? digest : null });
                         return;
                     }
-                    else if (type.GetString() is not ("choose" or "import")) return;
+                    else if (kind is not ("choose" or "import" or "susu")) return;
                     HubEvent(msg);
                 }
                 catch (JsonException) { }
             };
-            core.Navigate(HubAddress);
+            try { await core.AddScriptToExecuteOnDocumentCreatedAsync(SusuHubTab()); }
+            catch (System.Runtime.InteropServices.COMException) { /* Keep the local workshop tab available. */ }
+            if (_hub == view) core.Navigate(HubAddress);
         }
         catch when (_hub != view) { }
         catch { CloseHub(); throw new DataError("hub.unavailable"); }

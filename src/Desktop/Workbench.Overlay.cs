@@ -2,6 +2,7 @@ using Apap.Games.AzurPromilia;
 using Apap.Games.AzurPromilia.Vision;
 using Apap.Plugins.EggThief;
 using Apap.Windows;
+using System.Text.Json.Nodes;
 
 namespace Apap.Desktop;
 
@@ -14,14 +15,74 @@ internal sealed record OverlayOptions(bool Enabled = false, bool Mini = true, bo
     string[]? SpeciesSlots = null, bool ShowAllSpecies = true, string[]? TrackedLayers = null,
     string CaptureKey = "Alt+V", string CycleTargetKey = "Alt+O", string TargetMode = "special",
     CombatDisplay? Combat = null, string[]? CustomTargets = null, bool CustomMini = false, bool CustomLarge = false,
-    string ToggleKey = "Alt+M")
+    string ToggleKey = "Alt+M", string[]? SusuRoutes = null, bool SusuDefaultsApplied = false,
+    SusuSegmentSelection[]? SusuSegments = null, OverlayOptions? SusuProfile = null, bool IsSusuProfile = false)
 {
+    internal OverlayOptions WithSusuDefaults() => this with
+    {
+        Enabled = true, Mini = true, Large = true, Special = true, Egg = true, LargeSpecial = true, LargeEgg = true,
+        TargetMode = "none", Size = 360, Range = 200, Opacity = 85, Icon = 32,
+        Planned = true, Trail = true, Locked = true,
+        MiniLayers = ["astraxiom", "wumi", "challenge", "kibo_puzzle", "repair", "altar_part", "other_play"],
+        LargeLayers = [], IsSusuProfile = true
+    };
+
+    internal OverlayOptions WithSharedSettings(OverlayOptions source) => this with
+    {
+        ToggleKey = source.ToggleKey, CaptureKey = source.CaptureKey, CycleTargetKey = source.CycleTargetKey,
+        Combat = source.Combat
+    };
+
+    internal OverlayOptions WithEditedView(OverlayOptions edited, SusuSegmentSelection[]? segments) =>
+        (edited.IsSusuProfile ? WithSharedSettings(edited) : edited) with
+        {
+            SusuSegments = segments ?? SusuSegments,
+            SusuProfile = edited.IsSusuProfile ? edited : SusuProfile?.WithSharedSettings(edited)
+        };
+
+    internal OverlayOptions LoadProfiles()
+    {
+        var normal = Normalize() with { SusuDefaultsApplied = false, IsSusuProfile = false };
+        if (SusuProfile is { } saved)
+            return normal with { SusuProfile = saved.Normalize().WithSharedSettings(normal) with
+                { IsSusuProfile = true, SusuSegments = null, SusuProfile = null, SusuDefaultsApplied = false } };
+        if (!SusuDefaultsApplied) return normal;
+
+        // The previous preset overwrote these normal fields. Keep the saved view as the Susu profile.
+        var defaults = new OverlayOptions();
+        return normal with
+        {
+            SusuProfile = normal with { IsSusuProfile = true, SusuSegments = null },
+            Enabled = defaults.Enabled, Mini = defaults.Mini, Large = defaults.Large,
+            TargetMode = defaults.TargetMode, Size = defaults.Size, Range = defaults.Range, Opacity = defaults.Opacity, Icon = defaults.Icon,
+            Locked = defaults.Locked, Planned = defaults.Planned, Trail = defaults.Trail,
+            Special = defaults.Special, Egg = defaults.Egg, LargeSpecial = defaults.LargeSpecial, LargeEgg = defaults.LargeEgg,
+            MiniLayers = defaults.MiniLayers, LargeLayers = defaults.LargeLayers
+        };
+    }
+
+    internal OverlayOptions View(AtlasInfo atlas, SusuCatalog? catalog) =>
+        SusuProfile is { } profile && atlas.StandardBounds && SusuSegments is { Length: > 0 } segments &&
+        catalog?.Routes.Any(r => r.MapId == atlas.Id &&
+            segments.Any(s => s.RouteId == r.Id && s.Segment >= 0 && s.Segment < r.SegmentCount)) == true ? profile : this;
+
+    internal OverlayOptions ApplyPatch(JsonElement patch)
+    {
+        var merged = JsonSerializer.SerializeToNode(this with { SusuProfile = null, SusuSegments = null }, JsonFile.Options)!.AsObject();
+        foreach (var field in patch.EnumerateObject()) merged[field.Name] = JsonNode.Parse(field.Value.GetRawText());
+        return merged.Deserialize<OverlayOptions>(JsonFile.Options)! with { IsSusuProfile = IsSusuProfile };
+    }
+
+    internal bool ViewEnabled => Enabled || SusuSegments is { Length: > 0 } && SusuProfile?.Enabled == true;
     internal string[] Shortcuts => [ToggleKey, CaptureKey, CycleTargetKey];
-    internal string[] ActiveShortcuts => Enabled ? Shortcuts : [ToggleKey];
+    internal string[] ActiveShortcuts => ViewEnabled ? Shortcuts : [ToggleKey];
 
     public OverlayOptions Normalize() => this with { Size = Math.Clamp(Size, 160, 640), Range = Math.Clamp(Range, 100, 1200),
         Icon = Math.Clamp(Icon, 16, 48), Opacity = Math.Clamp(Opacity, 30, 100), Species = "", SpeciesSlots = WikiMap.Slots(SpeciesSlots),
         CustomTargets = OverlayPin.NormalizeTargets(CustomTargets),
+        SusuRoutes = null,
+        SusuSegments = (SusuSegments ?? SusuRoutes?.Select(id => new SusuSegmentSelection(id, 0)) ?? [])
+            .Where(s => s.RouteId is { Length: > 0 and <= 64 } && s.Segment is >= 0 and < 20000).Distinct().Take(20000).ToArray(),
         TargetMode = TargetMode is "special" or "egg" or "both" or "custom" or "none" ? TargetMode : "special" };
 }
 
@@ -59,7 +120,8 @@ internal sealed record OverlaySample(long Window, long Capture, int Width, int H
     IReadOnlyDictionary<string, System.Windows.Media.Imaging.BitmapSource>? Icons = null, WorldPoint? TerrainCenter = null,
     WorldPoint[]? CombatStops = null, OverlayPin[]? CapturePins = null, OverlayPin? Nearest = null, bool PreferTeleport = false,
     string MapId = "", long Gesture = 0, WorldPoint[]? RejoinAreas = null, HashSet<string>? WikiMarks = null,
-    bool Japanese = false, (KiboMap Map, AtlasInfo Atlas, string? File)? Eggs = null, AtlasInfo? Atlas = null);
+    bool Japanese = false, (KiboMap Map, AtlasInfo Atlas, string? File)? Eggs = null,
+    AtlasInfo? Atlas = null, SusuLayer? Susu = null);
 
 internal sealed partial class Workbench
 {
@@ -82,6 +144,9 @@ internal sealed partial class Workbench
     private readonly CancellationTokenSource _overlayStop = new();
     private Task _overlayTask = Task.CompletedTask;
     private volatile OverlayOptions _overlayOptions = new();
+    private sealed record OverlayMapObservation(GameLibrary Library, long Capture, AtlasInfo Atlas);
+    private volatile OverlayMapObservation? _overlayRegion;
+    private int _overlayAtlasRevision;
     private volatile OverlaySample? _sample;
     private readonly SemaphoreSlim _overlayWake = new(0, 1);
     private readonly object _mapGate = new();
@@ -103,7 +168,19 @@ internal sealed partial class Workbench
     }
     private volatile string _overlayStatus = "";
     private string OverlayFile => Path.Combine(_root, "map-overlay.json");
-    internal OverlayOptions DisplayOptions => _overlayOptions;
+    private bool ManualOverlay => !CodexActive && (!_engine.Active || _engine.ActivePlugin == "explore");
+    private AtlasInfo OverlayAtlas
+    {
+        get
+        {
+            var library = _library;
+            return _overlayRegion is { } region && region.Library == library && region.Capture == Capture
+                ? region.Atlas : library.Atlas;
+        }
+    }
+    internal OverlayOptions DisplayOptions => DisplayOverlay(_overlayOptions);
+    private OverlayOptions DisplayOverlay(OverlayOptions options) =>
+        ManualOverlay ? options.View(OverlayAtlas, _susu) : options;
     internal CommunityLayer[] CommunityLayers => _communityLayers;
     internal OverlaySample? Sample => _sample;
     internal long Capture => _device.Status.CaptureId;
@@ -150,18 +227,18 @@ internal sealed partial class Workbench
         }
     }
 
-    private (OverlayPin Pin, long PressedAt, long Capture, string Map)? _customUndo;
+    private (OverlayPin Pin, long PressedAt, long Capture, string Map, bool Susu)? _customUndo;
 
     private void MarkCustom(OverlaySample sample, WorldPoint player, long pressedAt)
     {
         var last = _customUndo;
-        if (last?.Capture != sample.Capture || last?.Map != sample.MapId) last = null;
+        if (last?.Capture != sample.Capture || last?.Map != sample.MapId || last?.Susu != sample.Options.IsSusuProfile) last = null;
         var pin = OverlayPin.CustomMark(sample.Nearest, last?.Pin, pressedAt - (last?.PressedAt ?? pressedAt),
             sample.View.Player!.Value, player);
         if (pin == null) return;
         // A second press can precede the first redraw; undo refers to the confirmed mark.
         if (CollectPin(pin, pin.Done ? sample with { WikiMarks = Collected } : sample))
-            _customUndo = pin.Done ? null : (pin, pressedAt, sample.Capture, sample.MapId);
+            _customUndo = pin.Done ? null : (pin, pressedAt, sample.Capture, sample.MapId, sample.Options.IsSusuProfile);
     }
 
     private void OverlayShortcut(int action, long capture)
@@ -175,22 +252,23 @@ internal sealed partial class Workbench
                 lock (_control)
                 {
                     if (_closed || _child) return;
+                    var options = DisplayOptions;
                     if (action == 0)
                     {
                         if (GameDevice.IsGameForeground(_settings.Device))
-                            SaveOverlay(_overlayOptions with { Enabled = !_overlayOptions.Enabled });
+                            SaveOverlay(options with { Enabled = !options.Enabled });
                         return;
                     }
                     if (sample?.Capture != capture ||
                         sample.View is not { Large: false, Player: not null, Located: true, Dim: false }) return;
                     var state = _device.Status;
                     var current = _sample;
-                    if (!_overlayOptions.Enabled || !state.Foreground || state.CaptureId != capture ||
+                    if (!options.Enabled || !state.Foreground || state.CaptureId != capture ||
                         current?.Capture != capture || current.MapId != sample.MapId || sample.Japanese != IsJapanese ||
                         current.View is not { Large: false, Player: not null, Located: true, Dim: false }) return;
-                    if (action == 2) SaveOverlay(_overlayOptions with { TargetMode = OverlayPin.NextMode(_overlayOptions.TargetMode,
-                        _overlayOptions.CustomTargets?.Any(t => t.Length > 0) == true) });
-                    else if (current.Options != _overlayOptions || sample.Options != current.Options) return;
+                    if (action == 2) SaveOverlay(options with { TargetMode = OverlayPin.NextMode(options.TargetMode,
+                        options.CustomTargets?.Any(t => t.Length > 0) == true) });
+                    else if (current.Options != options || sample.Options != current.Options) return;
                     else if (current.Options.TargetMode == "custom") MarkCustom(sample, current.View.Player.Value, pressedAt);
                     else if (OverlayPin.Nearest(current.CapturePins ?? [], current.View.Player.Value, maxMeters: 75) is { Scan: not null } pin)
                         CollectPin(pin, current, toggle: true);
@@ -240,11 +318,12 @@ internal sealed partial class Workbench
         return icons;
     }
 
-    private bool OverlayCapture => _overlayOptions.Enabled || _overlayOptions.Combat?.Enabled == true;
     private void BindIdle()
     {
         var settings = _settings;
-        if (!_previewRequested && !OverlayCapture && ChildGame is { } game)
+        var options = _overlayOptions;
+        bool overlayCapture = options.ViewEnabled || options.Combat?.Enabled == true;
+        if (!_previewRequested && !overlayCapture && ChildGame is { } game)
         {
             _local.SetOverlayInterval(500);
             _device.Configure(settings.Device with
@@ -253,9 +332,9 @@ internal sealed partial class Workbench
             }, previewOnly: true, overlayOnly: true);
             return;
         }
-        _device.Configure(OverlayCapture || _previewRequested ? settings.Device : new DeviceOptions(StopKey: settings.Device.StopKey),
-            previewOnly: _previewRequested && !OverlayCapture,
-            overlayOnly: !_previewRequested && !Automating && _overlayOptions.Enabled && _overlayOptions.Combat?.Enabled != true);
+        _device.Configure(overlayCapture || _previewRequested ? settings.Device : new DeviceOptions(StopKey: settings.Device.StopKey),
+            previewOnly: _previewRequested && !overlayCapture,
+            overlayOnly: !_previewRequested && !Automating && options.ViewEnabled && options.Combat?.Enabled != true);
     }
 
     private void LoadOverlay()
@@ -266,6 +345,7 @@ internal sealed partial class Workbench
         }
         catch (Exception e) when (e is IOException or DataError or JsonException or UnauthorizedAccessException or OpenCvSharp.OpenCVException) { NoteFault(e); }
         LoadWikiMarks();
+        LoadSusu();
         if (_child) { BindIdle(); return; }
         try
         {
@@ -277,36 +357,50 @@ internal sealed partial class Workbench
                     var names = WikiMap.Suggestions(SpeciesNames(), saved.Species, []).Take(WikiMap.SlotCount).ToArray();
                     saved = saved with { ShowAllSpecies = false, SpeciesSlots = names.Length > 0 ? names : [saved.Species] };
                 }
-                _overlayOptions = saved.Normalize();
+                _overlayOptions = saved.LoadProfiles();
             }
             GameDevice.CheckShortcuts(_overlayOptions.Shortcuts, _settings.Device.StopKey);
             _device.ConfigureShortcuts(_overlayOptions.ActiveShortcuts, OverlayShortcut);
         }
         catch (Exception e) when (e is IOException or DataError or JsonException or UnauthorizedAccessException) { NoteFault(e); }
         BindIdle();
-        if (_overlayOptions.Enabled) _overlayTask = Task.Run(ObserveOverlay);
+        if (_overlayOptions.ViewEnabled) _overlayTask = Task.Run(ObserveOverlay);
         if (_overlayOptions.Combat?.Enabled == true) _combatTask = Task.Run(ObserveCombat);
     }
 
-    internal void SaveOverlay(OverlayOptions options, bool reset = false, Pixel? offset = null, CombatDisplay? combat = null)
+    internal void EditOverlay(bool susu, Func<OverlayOptions, OverlayOptions> edit, bool reset = false)
+    {
+        lock (_control)
+        {
+            var prior = susu ? _overlayOptions.SusuProfile ?? throw new DataError("susu.reload") : _overlayOptions;
+            SaveOverlay(edit(prior), reset);
+        }
+    }
+
+    internal void SaveOverlay(OverlayOptions options, bool reset = false, Pixel? offset = null, CombatDisplay? combat = null,
+        SusuSegmentSelection[]? susuSegments = null)
     {
         if (_child) throw new DataError("session.guard.overlay");
         lock (_control)
         {
             if (_closed) return;
             var old = _overlayOptions;
-            if (offset.HasValue || combat != null) options = old;
-            var next = options.Normalize() with { Left = reset ? 20 : offset?.X ?? old.Left,
-                Bottom = reset ? 20 : offset?.Y ?? old.Bottom, Combat = combat ?? old.Combat };
+            bool susu = options.IsSusuProfile && (old.SusuProfile != null || susuSegments != null);
+            var prior = susu ? old.SusuProfile ?? old : old;
+            if (offset.HasValue || combat != null) options = prior;
+            var edited = options.Normalize() with { Left = reset ? 20 : offset?.X ?? prior.Left,
+                Bottom = reset ? 20 : offset?.Y ?? prior.Bottom, Combat = combat ?? old.Combat,
+                IsSusuProfile = susu, SusuSegments = null, SusuProfile = null, SusuDefaultsApplied = false };
+            var next = old.WithEditedView(edited, susuSegments);
             GameDevice.CheckShortcuts(next.Shortcuts, _settings.Device.StopKey);
             JsonFile.Save(OverlayFile, next);
-            if (!next.Enabled || next.TargetMode != "custom" || !(old.CustomTargets ?? []).SequenceEqual(next.CustomTargets ?? []))
+            if (!edited.Enabled || edited.TargetMode != "custom" || !(prior.CustomTargets ?? []).SequenceEqual(edited.CustomTargets ?? []))
                 _customUndo = null;
             _overlayOptions = next;
             _device.ConfigureShortcuts(next.ActiveShortcuts, OverlayShortcut);
             if (!Automating) BindIdle();
-            if (next.Enabled && _overlayTask.IsCompleted) _overlayTask = Task.Run(ObserveOverlay);
-            else if (old.Enabled != next.Enabled)
+            if (next.ViewEnabled && _overlayTask.IsCompleted) _overlayTask = Task.Run(ObserveOverlay);
+            else if (!_overlayTask.IsCompleted)
                 lock (_mapGate) if (_overlayWake.CurrentCount == 0) _overlayWake.Release();
             if (next.Combat?.Enabled == true && _combatTask.IsCompleted) _combatTask = Task.Run(ObserveCombat);
         }
@@ -324,6 +418,8 @@ internal sealed partial class Workbench
         var token = _overlayStop.Token;
         OverlayReader? reader = null;
         GameAssets? assets = null;
+        int atlasRevision = -1;
+        SusuLayer? susu = null;
         Settings? settings = null;
         long sequence = -1, capture = -1, revision = -1;
         OverlayPin[] pins = [];
@@ -350,6 +446,7 @@ internal sealed partial class Workbench
         long lastRun = -1, lastCount = -1, lastPose = -1;
         OverlayView? view = null;
         OverlayOptions? prior = null;
+        (bool Mini, bool Large) lastReadViews = default;
         int delay = 0;
         long handledGesture = 0;
         try
@@ -358,8 +455,16 @@ internal sealed partial class Workbench
             {
                 if (delay != 0) await _overlayWake.WaitAsync(delay, token).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
-                var options = _overlayOptions;
-                delay = options.Enabled ? 120 : Timeout.Infinite;
+                var profiles = _overlayOptions;
+                var catalog = _susu;
+                var selection = profiles.SusuSegments;
+                bool manual = ManualOverlay;
+                var options = manual ? profiles.View(OverlayAtlas, catalog) : profiles;
+                // Keep locating the map if either profile could become active on the next region.
+                bool trackRegion = manual && profiles.SusuProfile != null && catalog != null &&
+                    selection is { Length: > 0 } && profiles.ViewEnabled;
+                bool observing = options.Enabled || trackRegion;
+                delay = options.Enabled ? 120 : profiles.ViewEnabled ? 400 : Timeout.Infinite;
                 try
                 {
                     var state = _device.Status;
@@ -375,18 +480,18 @@ internal sealed partial class Workbench
                         reader?.ResetPose();
                         sequence = -1;
                     }
-                    using var frame = options.Enabled && state.Foreground ? _device.Acquire() : null;
-                    if (!options.Enabled || !state.Foreground || frame == null ||
+                    using var frame = observing && state.Foreground ? _device.Acquire() : null;
+                    if (!observing || !state.Foreground || frame == null ||
                         frame.CaptureId != state.CaptureId)
                     {
                         _sample = null;
-                        _device.SetOverlayInterval(options.Enabled && !state.Foreground ? 400 : 0);
+                        _device.SetOverlayInterval(observing && !state.Foreground ? 400 : 0);
                         reader?.ResetPose();
                         if (!options.Enabled) _overlayStatus = "";
                         else if (!(options.Mini || options.Large)) _overlayStatus = "hud.none";
                         else if (!state.Foreground && _overlayStatus is not ("hud.error" or "atlas.required")) _overlayStatus = "hud.wait";
                         sequence = -1;
-                        if (!options.Enabled && (reader != null || assets != null))
+                        if (!observing && (reader != null || assets != null))
                         {
                             reader?.Dispose(); reader = null;
                             decoded = null; icons = null; lastCount = -1;
@@ -437,7 +542,8 @@ internal sealed partial class Workbench
                     }
                     var route = daily ? chest?.Segment : patrol ? _patrolRoutes.GetValueOrDefault(line) : null;
                     if (string.IsNullOrEmpty(id)) id = library.Atlas.Id;
-                    if (reader == null || settings != _settings || capture != frame.CaptureId || assets?.Atlas.Id != id ||
+                    int currentAtlasRevision = Volatile.Read(ref _overlayAtlasRevision);
+                    if (reader == null || atlasRevision != currentAtlasRevision || settings != _settings || capture != frame.CaptureId || assets?.Atlas.Id != id ||
                         (library.Atlas.Id == id && (library.Atlas != assets.Atlas || library.MapPath != assets.MapPath)))
                     {
                         _sample = null;
@@ -461,6 +567,7 @@ internal sealed partial class Workbench
                         reader = new(assets, settings, GameDevice.ReadTextAsync, other);
                         reader.RegionChanging += () => _sample = null;
                         capture = frame.CaptureId;
+                        atlasRevision = currentAtlasRevision;
                         sequence = revision = -1;
                     }
                     var map = _wiki;
@@ -471,7 +578,10 @@ internal sealed partial class Workbench
                     }
                     var done = Collected;
                     var scanDay = DiscoverySnapshot.ScanDay(DateTimeOffset.Now);
-                    bool read = sequence != frame.Sequence || reader.NeedsUpdate || prior?.Mini != options.Mini || prior.Large != options.Large ||
+                    var readViews = (Mini: options.Mini || trackRegion, Large: !patrol && (trackRegion
+                        ? profiles is { Enabled: true, Large: true } || profiles.SusuProfile is { Enabled: true, Large: true }
+                        : options.Large));
+                    bool read = sequence != frame.Sequence || reader.NeedsUpdate || readViews != lastReadViews ||
                         (patrol || scanning) && view?.Player != null && Environment.TickCount64 - run.Live.PoseMs >= (view.Dim ? 1000 : 500) ||
                         lastState != run.State || lastRun != run.RunId || lastPose != run.Live.PoseMs || lastCount != run.MeasuredCount;
                     if (read)
@@ -479,22 +589,44 @@ internal sealed partial class Workbench
                         // During manual return the task no longer updates its position. Use the
                         // normal read-only mini-map locator while the player looks for a pad.
                         view = await reader.Read(frame, active && areas == null ? run.Live : null,
-                            options.Mini, options.Large && !patrol, token, (patrol && areas == null) || scanning && run.Live.Page == "ap.world").ConfigureAwait(false);
+                            readViews.Mini, readViews.Large, token, (patrol && areas == null) || scanning && run.Live.Page == "ap.world").ConfigureAwait(false);
+                        lastReadViews = readViews;
                         sequence = frame.Sequence;
                         lastState = run.State;
                         lastRun = run.RunId;
                         lastPose = run.Live.PoseMs;
                     }
                     bool large = view?.Large == true;
+                    var display = reader.DisplayAssets;
+                    if (read && view is { Player: not null, Located: true } or { Large: true })
+                    {
+                        if (library != _library || frame.CaptureId != Capture) continue;
+                        var region = _overlayRegion;
+                        if (region?.Library != library || region.Capture != capture || region.Atlas != display.Atlas)
+                            _overlayRegion = new(library, capture, display.Atlas);
+                        if (manual) options = profiles.View(display.Atlas, catalog);
+                    }
                     delay = large ? (reader.Settling ? 80 : 350) : route != null ? 65 : view?.Player != null ? 85 : 150;
+                    bool hidden = !options.Enabled || !large && !options.Mini;
                     lock (_mapGate)
                     {
                         if (gesture != GestureUntil) continue;
-                        _device.SetOverlayInterval(large ? (reader.Settling ? 60 : 320) : 0);
+                        _device.SetOverlayInterval(hidden ? 250 : large ? (reader.Settling ? 60 : 320) : 0);
+                    }
+                    if (hidden)
+                    {
+                        _sample = null;
+                        _overlayStatus = options.Enabled ? options.Large ? "hud.wait" : "hud.none" : "";
+                        lastCount = run.MeasuredCount;
+                        delay = 250;
+                        continue;
                     }
                     long currentRevision = DiscoveryRevision;
-                    if (!read && pinSource == source && pinDay == scanDay && revision == currentRevision && prior == options && lastMap == map && lastDone == done) continue;
-                    var display = reader.DisplayAssets;
+                    if (large || !manual || CodexActive || !display.Atlas.StandardBounds || catalog == null || selection is not { Length: > 0 }) susu = null;
+                    else if (susu == null || susu.Catalog != catalog || susu.Selection != selection || susu.Atlas != display.Atlas)
+                        susu = new(catalog, display.Atlas, selection);
+                    if (!read && pinSource == source && pinDay == scanDay && revision == currentRevision && prior == options &&
+                        lastMap == map && lastDone == done && _sample?.Susu == susu) continue;
                     var receiptScope = (eggMaps[display.Atlas.Id], display.Atlas, eggFile);
                     if (pinSource != source || pinDay != scanDay || pinRegion != display.Atlas.Id || prior == null || !SameLayers(prior, options, large) ||
                         revision != currentRevision || lastMap != map || lastDone != done || wasLarge != large)
@@ -568,22 +700,25 @@ internal sealed partial class Workbench
                     if (gesture != GestureUntil) continue;
                     var nearest = view is { Large: false, Player: { } position, Located: true, Dim: false }
                         ? OverlayPin.Nearest(capturePins, position, options.TargetMode) : null;
-                    var next = view == null ? null : new OverlaySample(frame.WindowId, capture, frame.Width, frame.Height,
-                        frame.Content, frame.Source, view, terrain, pins, options, show && options.Planned ? plan : null, show ? path : null,
+                    var visibleView = large && !options.Large ? new OverlayView(null, null, null, SettingsOnly: true) : view;
+                    var next = visibleView == null ? null : new OverlaySample(frame.WindowId, capture, frame.Width, frame.Height,
+                        frame.Content, frame.Source, visibleView, terrain, pins, options, show && options.Planned ? plan : null, show ? path : null,
                         show && options.Planned ? run.Live.Target : null, icons, terrain == null ? null : terrainCache.Center,
                         show && shiny && options.Planned ? combatStops : null, capturePins, nearest,
-                        nearest != null && nearest.PreferTeleport(view!.Player!.Value, display.Teleports, display.Atlas.MetersPerPixel), display.Atlas.Id, gesture, display.Atlas.Id == id ? areas : null, done, japanese, receiptScope, display.Atlas);
+                        nearest != null && nearest.PreferTeleport(view!.Player!.Value, display.Teleports, display.Atlas.MetersPerPixel),
+                        display.Atlas.Id, gesture, display.Atlas.Id == id ? areas : null, done, japanese, receiptScope, display.Atlas, susu);
                     if (previous != next)
                     {
                         lock (_control)
                         {
-                            if (library != _library || japanese != IsJapanese || done != _wikiActive || map != _wiki) continue;
+                            if (library != _library || japanese != IsJapanese || done != _wikiActive || map != _wiki ||
+                                profiles != _overlayOptions || options != DisplayOptions) continue;
                             _sample = next;
                         }
                     }
                     _overlayStatus = display.MapPath == null ? "atlas.required" : patrol && options.Large ? "hud.suspended" :
-                        !options.Mini && !options.Large ? "hud.none" : view == null || view.SettingsOnly ? "hud.wait" :
-                        view.Map != null ? "hud.large" : view.Player != null ? "hud.mini" : "nav.searching";
+                        !options.Mini && !options.Large ? "hud.none" : visibleView == null || visibleView.SettingsOnly ? "hud.wait" :
+                        visibleView.Map != null ? "hud.large" : visibleView.Player != null ? "hud.mini" : "nav.searching";
                 }
                 catch (Exception e) when (e is not OperationCanceledException)
                 {

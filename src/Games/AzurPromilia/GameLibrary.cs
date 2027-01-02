@@ -147,12 +147,12 @@ public sealed class GameLibrary
         if (id == Atlas.Id) return Assets();
         var dir = Path.Combine(_home, "maps", id);
         var path = Path.Combine(dir, "active.json");
-        if (!File.Exists(path)) return Assets(new(Id:id), null);
+        if (!File.Exists(path)) return Assets(new(Id: id, StandardBounds: true), null);
         var local = JsonFile.Read<LocalAtlas>(path);
         if (local.Data?.Id != id) throw new DataError("atlas.invalid");
         var image = PackFiles.ValidName(local.Image) ? Path.Combine(dir, local.Image) : null;
         if (!File.Exists(image)) image = null;
-        return Assets(ValidateAtlas(local.Data) with { HasImage = image != null }, image);
+        return Assets(ReadLocalAtlas(local, image != null), image);
     }
 
     public NavMeshPack? NavMeshFor(string id)
@@ -176,7 +176,7 @@ public sealed class GameLibrary
         catch (Exception e) when (e is JsonException or DataError or IOException)
         {
             _log.Add("atlas.invalid", id);
-            return new AtlasInfo(Id: id);
+            return new AtlasInfo(Id: id, StandardBounds: true);
         }
     }).ToArray();
 
@@ -184,6 +184,21 @@ public sealed class GameLibrary
     {
         var data = JsonFile.Read<AtlasInfo>(Path.Combine(directory, "atlas.json"));
         return ValidateAtlas(data) with { Revision = hash, HasImage = true };
+    }
+
+    private static AtlasInfo ReadLocalAtlas(LocalAtlas local, bool hasImage)
+    {
+        var atlas = ValidateAtlas(local.Data);
+        return atlas with { HasImage = hasImage,
+            StandardBounds = StandardBounds(atlas, Path.GetFileNameWithoutExtension(local.Image), atlas.StandardBounds) };
+    }
+
+    // An imported image can have the standard dimensions and still be cropped or rotated.
+    private static bool StandardBounds(AtlasInfo atlas, string? digest, bool downloaded = false)
+    {
+        var standard = new AtlasInfo(Id: atlas.Id);
+        return atlas.Width == standard.Width && atlas.Height == standard.Height &&
+            (downloaded || (digest != null && AtlasDownload.IsStandardPng(atlas.Id, digest)));
     }
 
     private static AtlasInfo ValidateAtlas(AtlasInfo data)
@@ -274,12 +289,13 @@ public sealed class GameLibrary
     {
         _navMeshes.Clear();
         PreferredRoute = null;
-        Atlas = new(Id: _localMap);
+        Atlas = new(Id: _localMap, StandardBounds: true);
         MapPath = null;
         var selected = Workshop.Active("map").LastOrDefault();
         if (selected.Item != null)
         {
-            Atlas = ReadAtlas(selected.Directory, selected.Item.Hash);
+            var atlas = ReadAtlas(selected.Directory, selected.Item.Hash);
+            Atlas = atlas with { StandardBounds = StandardBounds(atlas, selected.Item.Manifest.Files.GetValueOrDefault("atlas.png")) };
             MapPath = Path.Combine(selected.Directory, "atlas.png");
         }
         else if (File.Exists(AtlasConfig))
@@ -291,7 +307,7 @@ public sealed class GameLibrary
                 PreferredRoute = local.PreferredRoute;
                 string? path = PackFiles.ValidName(local.Image) ? Path.Combine(_atlasDirectory, local.Image) : null;
                 MapPath = File.Exists(path) ? path : null;
-                Atlas = ValidateAtlas(local.Data) with { HasImage = MapPath != null };
+                Atlas = ReadLocalAtlas(local, MapPath != null);
             }
             catch (Exception e) when (e is JsonException or DataError or IOException)
             {
@@ -635,6 +651,7 @@ public sealed class GameLibrary
         }
         var info = new AtlasInfo(Id: id, HasImage: true);
         if (image != null) info = info with { Width = image.Width, Height = image.Height };
+        info = info with { StandardBounds = StandardBounds(info, Path.GetFileNameWithoutExtension(imageName), image == null) };
         return SaveAtlas(info, imageName, metersPerPixel, version);
     }
 

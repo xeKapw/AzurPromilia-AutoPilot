@@ -58,7 +58,7 @@ function Rail({ folded, toggle, logo }: { folded: boolean; toggle: () => void; l
   function item(key: Page, label: string, Glyph: Icon, tab?: 'history' | 'discoveries') {
     const name = t('nav.' + label)
     return <button key={label} aria-label={name} title={folded ? name : undefined}
-      aria-current={(page === key || (key === 'resources' && page === 'workshop')) && (!tab || tab === historyTab) ? 'page' : undefined}
+      aria-current={(page === key || (key === 'resources' && (page === 'workshop' || page === 'susu'))) && (!tab || tab === historyTab) ? 'page' : undefined}
       onClick={() => tab ? setHistory(tab) : go(key)}>
       <Glyph size={18} /><span>{name}</span>
       {key === 'editor' && draftChanged && <i aria-label={t('editor.unsaved')} />}
@@ -199,10 +199,10 @@ function Header({ appearance }: { appearance: AppearanceProps }) {
     {page === 'home' ? <div className="home-title">
       <h1>AzurPromilia-AutoPilot <small>NEXT</small></h1>
       <p>{t('home.sub')}</p>
-    </div> : page === 'resources' || page === 'workshop' ? <>
+    </div> : page === 'resources' || page === 'workshop' || page === 'susu' ? <>
       <h1>{t('nav.resources')}</h1>
       <div className="segments hub-tabs" role="group" aria-label={t('nav.resources')}>
-        <button aria-pressed={page === 'resources'} onClick={() => go('resources')}>{t('hub.browse')}</button>
+        <button aria-pressed={page !== 'workshop'} onClick={() => go('resources')}>{t('hub.browse')}</button>
         <button aria-pressed={page === 'workshop'} onClick={() => go('workshop')}>{t('nav.workshop')}</button>
       </div>
     </> : page === 'community' ? <h1>{board?.row.item.title}</h1> : <h1>{t('nav.' + (page === 'map' ? 'patrol' : page === 'history' ? historyTab === 'discoveries' ? 'discover' : 'runs' : page))}</h1>}
@@ -302,7 +302,7 @@ function Shell() {
           <div className="map-screen" hidden={!isMap}>
             <ViewBoundary><Suspense fallback={<Loading />}><MapWorkspace key={home?.atlas.id} visible={isMap} /></Suspense></ViewBoundary>
           </div>
-          {!isMap && <ViewBoundary key={page === 'workshop' ? 'resources' : page}><Suspense fallback={<Loading />}>
+          {!isMap && <ViewBoundary key={page === 'workshop' || page === 'susu' ? 'resources' : page}><Suspense fallback={<Loading />}>
             {home?.awaitingStartup && <ConfirmStartup />}
             {page === 'home' && <Dashboard />}
             {page === 'archive' && <ExplorationArchive />}
@@ -316,7 +316,8 @@ function Shell() {
             {page === 'workflow' && <Workflow />}
             {page === 'tools' && <Tools />}
             {page === 'plugins' && <Plugins />}
-            {(page === 'resources' || page === 'workshop') && <ResourceHub installed={page === 'workshop'} />}
+            {(page === 'resources' || page === 'workshop' || page === 'susu') &&
+              <ResourceHub installed={page === 'workshop'} susu={page === 'susu'} />}
             {page === 'settings' && <Preferences appearance={controls} />}
             {page === 'diagnostics' && <Diagnostics />}
           </Suspense></ViewBoundary>}

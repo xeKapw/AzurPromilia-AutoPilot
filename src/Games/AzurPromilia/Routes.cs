@@ -6,7 +6,7 @@ namespace Apap.Games.AzurPromilia;
 
 public sealed record AtlasInfo(
     string Id = "sprout-valley", string Version = "1", int Width = 8192, int Height = 8192,
-    double MetersPerPixel = 0.256348, bool HasImage = false, string Revision = "0")
+    double MetersPerPixel = 0.256348, bool HasImage = false, string Revision = "0", bool StandardBounds = false)
 {
     // Preserve saved XY. One scene metre spans this many legacy map units.
     public double UnitsPerMeter

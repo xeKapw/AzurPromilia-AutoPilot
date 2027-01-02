@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { Radar, RotateCcw, Layers } from 'lucide-react'
-import { desktop, receive, request, useSnapshot } from './bridge'
+import { MapPinned, Radar, RotateCcw, Layers } from 'lucide-react'
+import { desktop, receive, request, updateWikiResources, useSnapshot, useWikiUpdate } from './bridge'
 import type { Commands, OverlayOptions } from './model'
 import { mapName, message, t } from './text'
 import { Dialog, notify, useAction } from './ui'
 import { KeyCapture } from './Preferences'
 import { useWorkspace } from './workspace'
+import SusuRoutes from './SusuRoutes'
 
 const groups = {
   collect: ['chest', 'daily_chest', 'astraxiom', 'wumi', 'viewpoint', 'reading'],
@@ -76,8 +77,21 @@ function TargetSlots({ draft, set, updated, custom = false }: {
 
 function Resources({ options, close, custom }: { options: OverlayOptions; close: () => void; custom: boolean }) {
   const wiki = useSnapshot()?.wiki
-  const [draft, set] = useState(options)
+  const wikiUpdate = useWikiUpdate()
+  const [initial] = useState(options)
+  const [draft, set] = useState(initial)
   const { run, busy } = useAction()
+  async function apply() {
+    const fields = custom ? ['customTargets', 'customMini', 'customLarge'] as const
+      : [...columns, 'speciesSlots', 'showAllSpecies', 'hideCollected'] as const
+    const changed = Object.fromEntries(fields.filter(key => JSON.stringify(draft[key]) !== JSON.stringify(initial[key]))
+      .map(key => [key, draft[key]]))
+    const mode = custom && initial.targetMode !== 'custom' ? { targetMode: 'custom' as const } : {}
+    if (Object.keys(changed).length || mode.targetMode) {
+      receive(await request('mapOverlay', { isSusuProfile: initial.isSusuProfile, ...changed, ...mode }))
+    }
+    close()
+  }
   function boxes(ids: string[], label: string) {
     return columns.map(key => {
       const list = draft[key] ?? []
@@ -89,10 +103,7 @@ function Resources({ options, close, custom }: { options: OverlayOptions; close:
   }
   return <div className="hud-resources"><Dialog title={t(custom ? 'hud.customTargets' : 'hud.resources')} close={close} busy={busy} footer={<>
     <button className="button" disabled={busy} onClick={close}>{t('common.cancel')}</button>
-    <button className="button primary" disabled={busy || (!custom && !wiki)} onClick={() => void run(async () => {
-      receive(await request('mapOverlay', custom ? { ...options, targetMode: 'custom', customTargets: draft.customTargets,
-        customMini: draft.customMini, customLarge: draft.customLarge } : draft)); close()
-    })}>{t('common.apply')}</button>
+    <button className="button primary" disabled={busy || (!custom && !wiki)} onClick={() => void run(apply)}>{t('common.apply')}</button>
   </>}>
     {custom ? <>
       <fieldset disabled={busy}>
@@ -111,8 +122,9 @@ function Resources({ options, close, custom }: { options: OverlayOptions; close:
       <small className="hud-attribution">{t('hud.attribution')}</small>
       <small>{t('hud.source')}</small>
       <small role="status">{wiki ? `${wiki.version} · ${new Date(wiki.updated).toLocaleString()} · ${t('hud.count', { n: wiki.count, done: wiki.done })}` : t('hud.offline')}</small>
-    </div><button className="button" disabled={busy} onClick={() => void run(async () => receive(await request('updateWiki')))}>
-      {t(busy ? 'hud.loading' : wiki ? 'hud.update' : 'hud.download')}</button></div>
+    </div><button className="button" disabled={busy || wikiUpdate.pending} onClick={() => void updateWikiResources()}>
+      {t(wikiUpdate.pending ? 'susu.loadingResources' : wikiUpdate.error ? 'common.retry' : wiki ? 'hud.update' : 'hud.download')}</button></div>
+    {!!wikiUpdate.error && <small role="alert" className="danger">{message(wikiUpdate.error)}</small>}
     <small>{t('hud.explain')}</small>
     <fieldset disabled={busy || !wiki}>
       <div className="hud-row hud-head"><b>{t('hud.layer')}</b>{columns.map(k => <span key={k}>{t('hud.' + k)}</span>)}</div>
@@ -208,11 +220,11 @@ export default function OverlayTool() {
       setPluginFocus('')
     }
   }, [pluginFocus, setPluginFocus, !!options])
-  const [open, setOpen] = useState<'resources' | 'custom' | 'marks'>()
+  const [open, setOpen] = useState<'resources' | 'custom' | 'marks' | 'susu'>()
   const { run, busy } = useAction()
   if (!options) return null
   const save = (patch: Partial<OverlayOptions> & { reset?: boolean }) => void run(async () => {
-    receive(await request('mapOverlay', { ...options, ...patch }))
+    receive(await request('mapOverlay', { isSusuProfile: options.isSusuProfile, ...patch }))
   })
   const toggle = (key: 'mini' | 'large' | 'locked' | 'enabled' | 'planned' | 'trail') =>
     <label className="switch-field">{t('hud.' + key)}
@@ -227,11 +239,12 @@ export default function OverlayTool() {
     </label>
   return <section ref={card} className="panel tool-card hud-card" aria-label={t('hud.title')}>
     <header className="h-stack"><span className="tool-icon"><Radar size={21}/></span>
-      <div className="fill"><h2>{t('hud.title')}</h2>
+      <div className="fill"><h2>{t(options.isSusuProfile ? 'hud.susuTitle' : 'hud.title')}</h2>
         <p role="status">{t(options.enabled && snapshot.overlayStatus || 'wf.hint.overlay')}</p></div>
       {toggle('enabled')}
     </header>
-    {open === 'marks' ? <WikiMarks options={options} close={() => setOpen(undefined)}/>
+    {open === 'susu' ? <SusuRoutes close={() => setOpen(undefined)}/>
+      : open === 'marks' ? <WikiMarks options={options} close={() => setOpen(undefined)}/>
       : open && <Resources options={options} custom={open === 'custom'} close={() => setOpen(undefined)}/>}
     <div className="hud-panels">
     <fieldset className="plugin-options hud-options" disabled={busy || !desktop}>
@@ -281,6 +294,10 @@ export default function OverlayTool() {
       <small>{t(options.targetMode === 'custom' ? 'hud.customShortcut' : 'hud.shortcutHelp')}</small>
     </fieldset>
     <div className="hud-management">
+    <button className="button h-stack" disabled={busy || !desktop} onClick={() => setOpen('susu')}>
+      <MapPinned size={16}/>{t('susu.title')}<span className="fill"/>
+      <small>{snapshot.susuCount == null ? t('susu.download') : t('susu.chosen', { n: snapshot.susuCount })}</small>
+    </button>
     <button className="button h-stack" disabled={busy || !desktop} onClick={() => setOpen('resources')}><Layers size={16}/>{t('hud.resources')}
       <span className="fill"/><small>{snapshot.wiki ? t('hud.selected', { m: options.miniLayers?.length ?? 0, l: options.largeLayers?.length ?? 0 }) : t('hud.download')}</small>
     </button>

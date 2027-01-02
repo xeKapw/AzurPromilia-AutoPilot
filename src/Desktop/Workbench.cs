@@ -320,6 +320,7 @@ internal sealed partial class Workbench : IAsyncDisposable
         }
         var collected = Collected;
         var cache = _calibration;
+        var overlay = OverlaySnapshot();
         return new
         {
             CommunityRun = _communityRun, CodexActive, TakenNests = _takenNests, ChestRevision = _chestLedger.Revision + Volatile.Read(ref _chestViewRevision),
@@ -333,7 +334,8 @@ internal sealed partial class Workbench : IAsyncDisposable
             HomeBuildings = _homeSchedule.Index.Buildings ?? [],
             SeedBought = _homeSchedule.Index.SeedDay == GameDay.Today, _homeSchedule.Index.SeedAdded,
             SeedPartial = _homeSchedule.Index.SeedPurchaseDay == GameDay.Today,
-            OverlayOptions = _overlayOptions, OverlayStatus = _overlayStatus, UidOverlayFailed,
+            OverlayOptions = overlay.Options, OverlayStatus = _overlayStatus, UidOverlayFailed,
+            overlay.SusuOverlayEnabled, overlay.SusuCount,
             Wiki = _wiki is { } wiki ? new { wiki.Version, wiki.Updated, Count = wiki.Points.Length, Done = collected.Count } : null,
             state.SnapshotSequence, state.RunId, state.State, state.Workflow, StoppedFlow = withPreview && !fullLogs ? null : state.StoppedFlow,
             state.Plugin, state.RouteId, MapId = state.Plugin == EggActivity.Spec.Id ? CurrentEggs?.MapId ?? "" : chest?.Map ?? (state.Plugin == DailyChestsActivity.Spec.Id ? _communityRun?.MapId : null) ?? _runMaps.GetValueOrDefault(state.RouteId, ""),

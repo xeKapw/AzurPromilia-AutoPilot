@@ -76,6 +76,28 @@ async function restoreTrack(id: number, first: TrackPoint, through: number) {
 export function useSnapshot() {
   return useSyncExternalStore(subscribe, () => last)
 }
+
+let wikiUpdate: { pending: boolean; error?: unknown } = { pending: false }
+
+export function useWikiUpdate() {
+  return useSyncExternalStore(subscribe, () => wikiUpdate)
+}
+
+export async function updateWikiResources() {
+  // The workshop and map resources dialog share the same background download.
+  if (wikiUpdate.pending) return
+  wikiUpdate = { pending: true }
+  for (const notify of listeners) notify()
+  try {
+    const snapshot = await request('updateWiki')
+    if (last) last = { ...last, wiki: snapshot.wiki }
+    else receive(snapshot)
+    wikiUpdate = { pending: false }
+  } catch (error) {
+    wikiUpdate = { pending: false, error }
+  }
+  for (const notify of listeners) notify()
+}
 export function useDiscoveryRevision() {
   return useSyncExternalStore(subscribe, () => last?.discoveryRevision)
 }
@@ -167,7 +189,7 @@ window.addEventListener('pagehide', event => {
 
 // 原生文件选择、控制及写入命令等待宿主回执，避免界面超时后操作仍被执行。
 const timedReads = new Set<keyof Commands>([
-  'notifySettings', 'patrolEstimates', 'sessionCheck', 'planFlight', 'flightLayers', 'planSpawns', 'wikiRestorePreview', 'visitedSites',
+  'notifySettings', 'patrolEstimates', 'sessionCheck', 'planFlight', 'flightLayers', 'planSpawns', 'susuRoutes', 'wikiRestorePreview', 'visitedSites',
   'cloudStatus', 'explorationArchive', 'observedSites',
   'init', 'shareRoute', 'convertRoutes', 'relief', 'kiboCatalog', 'kiboDetail', 'cursorCatalog', 'readiness', 'windows', 'route', 'suggestCircuit', 'preview', 'ping', 'patrolResults', 'lastPatrol', 'batches', 'batchPlan', 'lineEvents', 'history', 'discoveries', 'track', 'playlist', 'cycles',
 ])

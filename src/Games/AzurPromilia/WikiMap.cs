@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Apap.Core;
@@ -135,8 +136,10 @@ public sealed record WikiMap(string Version, DateTimeOffset Updated, WikiPoint[]
 public static class WikiDownload
 {
     private const string Base = "https://promilia.wiki/interactive-map/";
-    private static readonly HttpClient Web = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
-        { Timeout = TimeSpan.FromSeconds(25), MaxResponseContentBufferSize = 4 * 1024 * 1024 };
+    private static readonly HttpClient Web = new(new HttpClientHandler
+    {
+        AllowAutoRedirect = false, UseCookies = false, AutomaticDecompression = DecompressionMethods.All
+    }) { Timeout = TimeSpan.FromSeconds(25), MaxResponseContentBufferSize = 4 * 1024 * 1024 };
 
     // Data scripts are containers only. Never evaluate remote JavaScript.
     private static async Task<JsonElement> Metadata(string file, CancellationToken cancel)
@@ -201,7 +204,11 @@ public static class WikiDownload
                         data.AsSpan(1, 3).SequenceEqual("PNG"u8))) throw new InvalidDataException();
                     lock (icons) icons.Add(name, data);
                 }
-                catch (HttpRequestException) when (pet) { /* Use the Wiki's generic Kibo pin. */ }
+                catch (Exception error) when (pet && !token.IsCancellationRequested &&
+                    error is HttpRequestException or OperationCanceledException or InvalidDataException)
+                {
+                    // Use the Wiki's generic Kibo pin when the optional portrait is unavailable.
+                }
             });
         return new(string.Join(" / ", versions.Distinct()), DateTimeOffset.UtcNow, points.ToArray(), icons);
     }
